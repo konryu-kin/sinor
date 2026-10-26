@@ -356,7 +356,25 @@ ${body}
   private cond(c: Cond, params: Param[]): string {
     const items = c.items.map((n) => this.scalar(n, params));
     if (c.ops.length === 0) return `(${items[0]} != 0.0)`;
-    const parts = c.ops.map((op, i) => `(${items[i]} ${op === '=' ? '==' : op} ${items[i + 1]})`);
+    // 許容誤差は CPU の compare と同じ意味（eps 以内のずれなら成り立つ）
+    const eps = this.c.tolerance;
+    const e = lit(eps);
+    const parts = c.ops.map((op, i) => {
+      const [a, b] = [items[i], items[i + 1]];
+      if (eps === 0) return `(${a} ${op === '=' ? '==' : op} ${b})`;
+      switch (op) {
+        case '=':
+          return `(abs(${a} - ${b}) <= ${e})`;
+        case '!=':
+          return `(abs(${a} - ${b}) > ${e})`;
+        case '<':
+        case '<=':
+          return `(${a} ${op} ${b} + ${e})`;
+        case '>':
+        case '>=':
+          return `(${a} ${op} ${b} - ${e})`;
+      }
+    });
     return `(${parts.join(' && ')})`;
   }
 }

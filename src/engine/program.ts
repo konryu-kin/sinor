@@ -65,7 +65,8 @@ export type Plot =
   | (PlotBase & {
       // 陰関数・不等式。すべての条件 g(x, y) rel 0 を満たす場所を描く
       kind: 'implicit';
-      conds: { g: IvEvaluator; rel: ImplicitRel }[];
+      // g: 区間版（見落とさないための判定）、fn: 数値版（線を細く引く位置の計算）
+      conds: { g: IvEvaluator; fn: Evaluator; rel: ImplicitRel }[];
     })
   | (PlotBase & {
       // 媒介変数表示。各成分は t を引数 a[0] として受け取る
@@ -99,6 +100,8 @@ export type Value = number | number[];
 export interface BuildOptions {
   // 再帰の深さの上限
   maxDepth?: number;
+  // 許容誤差。条件分岐の比較と陰関数・不等式の判定で、これ以内のずれなら成り立つとみなす
+  tolerance?: number;
 }
 
 export type RowResult =
@@ -118,6 +121,8 @@ export interface Program {
   axes: [number, number];
   // 時間 t に依存する描画があるか（再生中に描き直す必要があるか）
   animated: boolean;
+  // 許容誤差（描画時の陰関数・不等式の判定に使う）
+  tolerance: number;
   // 色マッピングのシェーダー。GPU で描けないときは null
   shader: string | null;
   shaderError: string | null;
@@ -147,6 +152,7 @@ export function buildProgram(files: SourceFile[], activeName: string, options: B
     tones: [],
     axes: [0, 1],
     animated: false,
+    tolerance: options.tolerance ?? 0,
     shader: null,
     shaderError: null,
     words: [],
@@ -215,7 +221,7 @@ export function buildProgram(files: SourceFile[], activeName: string, options: B
     }
   }
 
-  const compiler = new Compiler(fns, vars, options.maxDepth ?? DEFAULT_MAX_DEPTH);
+  const compiler = new Compiler(fns, vars, options.maxDepth ?? DEFAULT_MAX_DEPTH, program.tolerance);
 
   // 定義そのものにエラーがないか確かめる（表示中のファイルの行だけ報告する）
   const isActiveRow = new Set(active.rows.map((r) => r.id));
@@ -653,9 +659,10 @@ function compileRow(
     const [a, b] = [items[i], items[i + 1]];
     const flip = op === '<' || op === '<=';
     const body = flip ? bin('-', b, a) : bin('-', a, b);
-    cost += c.compileScalar(body, [], '陰関数・不等式の両辺').cost;
+    const numeric = c.compileScalar(body, [], '陰関数・不等式の両辺');
+    cost += numeric.cost;
     const rel: ImplicitRel = op === '=' ? '=' : op === '<' || op === '>' ? '>' : '>=';
-    return { g: c.compileIntervalScalar(body, []), rel };
+    return { g: c.compileIntervalScalar(body, []), fn: numeric.fn, rel };
   });
   push({ ...base(cost), kind: 'implicit', conds }, deps);
   return { kind: 'plot', message: ops.every((o) => o === '=') ? '陰関数' : '不等式' };

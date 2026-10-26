@@ -436,3 +436,13 @@ math-field::part(menu-toggle) {
   font-variant-numeric: tabular-nums;
   color: var(--muted);
 }
+
+.meta-controls .tolerance input[type='range'] {
+  width: 110px;
+}
+
+.tol-value {
+  min-width: 44px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text);
+}

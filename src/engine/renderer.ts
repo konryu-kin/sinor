@@ -87,7 +87,7 @@ export function render(
       let factor = 1;
       switch (plot.kind) {
         case 'implicit':
-          n = drawImplicit(ctx, width, height, view, plot, opts.step);
+          n = drawImplicit(ctx, width, height, view, plot, opts.step, program.tolerance);
           // 区間演算は1演算あたり通常の数倍重いので、目安として4倍で数える
           factor = 4;
           break;
@@ -441,40 +441,120 @@ function drawPoint(ctx: CanvasRenderingContext2D, w: number, h: number, view: Vi
 // 誤差の範囲内で条件を満たしうる場所なので「成り立つ」とみなして描く。
 // cos x ≥ 1 のように解が線や点しかない式も、これで見落とさずに描ける。
 // 0 < y < sin x のような連続した不等式は、すべての条件の判定を組み合わせる。
+//
+// 許容誤差 eps（メタ情報で設定）を大きくすると、「g = 0」は |g| ≤ eps、
+// 「g > 0」「g ≥ 0」は g > −eps、g ≥ −eps として判定する（そのぶん線が太く・領域が広くなる）。
 
 type Verdict = 'no' | 'yes' | 'maybe';
 
-function judge(g: Iv, rel: ImplicitRel): Verdict {
+export function judge(g: Iv, rel: ImplicitRel, eps: number): Verdict {
   if (g.def === 0) return 'no';
   switch (rel) {
     case '=':
-      return g.lo > 0 || g.hi < 0 ? 'no' : 'maybe';
+      if (g.lo > eps || g.hi < -eps) return 'no';
+      // マス全体で |g| ≤ eps なら、マス全体が「誤差の範囲で成り立つ」
+      return eps > 0 && g.def === 2 && g.lo >= -eps && g.hi <= eps ? 'yes' : 'maybe';
     case '>=':
-      if (g.hi < 0) return 'no';
-      return g.def === 2 && g.lo >= 0 ? 'yes' : 'maybe';
+      if (g.hi < -eps) return 'no';
+      return g.def === 2 && g.lo >= -eps ? 'yes' : 'maybe';
     case '>':
-      if (g.hi <= 0) return 'no';
-      return g.def === 2 && g.lo > 0 ? 'yes' : 'maybe';
+      if (g.hi <= -eps) return 'no';
+      return g.def === 2 && g.lo > -eps ? 'yes' : 'maybe';
   }
+}
+
+// 数値で条件を満たすか（塗る位置の判定用）
+function satisfies(v: number, rel: ImplicitRel, eps: number): boolean {
+  if (v !== v) return false;
+  switch (rel) {
+    case '=':
+      return Math.abs(v) <= eps;
+    case '>=':
+      return v >= -eps;
+    case '>':
+      return v > -eps;
+  }
+}
+
+// マーチングスクエア法: マスの4隅の値から、g = 0 になる線分を補間して path に足す。
+// 隅の並びは 左上 v00、右上 v10、右下 v11、左下 v01。vc は中央の値（鞍点の判定用）。
+// 線分を足したら true
+export function marchingSquares(
+  path: Path2D | { moveTo(x: number, y: number): void; lineTo(x: number, y: number): void },
+  px: number,
+  py: number,
+  s: number,
+  v00: number,
+  v10: number,
+  v11: number,
+  v01: number,
+  vc: number,
+): boolean {
+  if (![v00, v10, v11, v01].every(Number.isFinite)) return false;
+  const pos = (v: number) => v >= 0;
+  // 上・右・下・左の辺で符号が変わる位置（なければ null）
+  const cross = (va: number, vb: number, ax: number, ay: number, bx: number, by: number): [number, number] | null => {
+    if (pos(va) === pos(vb)) return null;
+    const t = va / (va - vb);
+    return [ax + (bx - ax) * t, ay + (by - ay) * t];
+  };
+  const top = cross(v00, v10, px, py, px + s, py);
+  const right = cross(v10, v11, px + s, py, px + s, py + s);
+  const bottom = cross(v11, v01, px + s, py + s, px, py + s);
+  const left = cross(v01, v00, px, py + s, px, py);
+  const seg = (a: [number, number] | null, b: [number, number] | null) => {
+    if (!a || !b) return;
+    path.moveTo(a[0], a[1]);
+    path.lineTo(b[0], b[1]);
+  };
+  const pts = [top, right, bottom, left].filter((p) => p !== null);
+  if (pts.length === 0) return false;
+  if (pts.length === 4) {
+    // 鞍点: 中央の符号が左上と同じなら、右上と左下の隅を囲むようにつなぐ
+    if (pos(vc) === pos(v00)) {
+      seg(top, right);
+      seg(bottom, left);
+    } else {
+      seg(top, left);
+      seg(right, bottom);
+    }
+    return true;
+  }
+  seg(pts[0], pts[1]);
+  return true;
 }
 
 // 1回の描画で評価する回数の上限（激しく振動する式で固まらないように）
 const IMPLICIT_BUDGET = 3_000_000;
+// 符号が変わらないのに「成り立つかもしれない」マスを、何段まで細かく調べ直すか（3 段 = 1/8 マス）
+const REFINE_LEVELS = 3;
 
-function drawImplicit(ctx: CanvasRenderingContext2D, w: number, h: number, view: View, plot: ImplicitPlot, step: number): number {
+function drawImplicit(
+  ctx: CanvasRenderingContext2D,
+  w: number,
+  h: number,
+  view: View,
+  plot: ImplicitPlot,
+  step: number,
+  eps: number,
+): number {
   const conds = plot.conds;
+  // 許容誤差 0 の等式は「線」、不等式と許容誤差つきの等式（|g| ≤ eps の帯）は「領域」として描く
+  const isCurve = (c: ImplicitPlot['conds'][number]) => c.rel === '=' && eps === 0;
+  const allRegion = !conds.some(isCurve);
+  // 等式だけの式で「必ず成り立つ」マスは、許容誤差の帯としての線なので、薄くせずに塗る
+  const onlyEquations = conds.every((c) => c.rel === '=');
   const noArgs: Iv[] = [];
+  const noNum: number[] = [];
   const toX = (px: number) => view.cx + (px - w / 2) / view.scale;
   const toY = (py: number) => view.cy - (py - h / 2) / view.scale;
-  // 内側（塗り）と、解像度まで分割しても決まらなかった場所（線）を別々に集めて最後にまとめて描く
-  const inside = new Path2D();
-  const edge = new Path2D();
-  // 線が細くなりすぎないように、最小のマスは 2px 程度に広げて描く
-  const pad = Math.max(0, (2 - step) / 2);
+  const inside = new Path2D(); // 塗り（領域の内側）
+  const lines = new Path2D(); // 細い線（マーチングスクエア）
+  const dots = new Path2D(); // 接するだけの解（cos x ≥ 1 など）を細かく調べて残った点
   let evals = 0;
 
-  const visit = (px: number, py: number, size: number) => {
-    if (evals >= IMPLICIT_BUDGET) return;
+  // マス全体の判定（区間演算）。絶対に満たさなければ null
+  const cellVerdict = (px: number, py: number, size: number): { verdict: Verdict; cont: boolean } | null => {
     const X = range(toX(px), toX(px + size));
     const Y = range(toY(py + size), toY(py));
     let verdict: Verdict = 'yes';
@@ -482,20 +562,83 @@ function drawImplicit(ctx: CanvasRenderingContext2D, w: number, h: number, view:
     for (const c of conds) {
       const v = c.g(X, Y, noArgs);
       evals++;
-      const j = judge(v, c.rel);
-      if (j === 'no') return;
+      const j = judge(v, c.rel, eps);
+      if (j === 'no') return null;
       if (j === 'maybe') {
         verdict = 'maybe';
         cont = cont && v.cont;
       }
     }
-    if (verdict === 'yes') {
+    return { verdict, cont };
+  };
+
+  // 符号が変わらないのに区間演算では「かもしれない」マス。
+  // 区間演算の見積もりの広がりはマスが小さいほど小さくなるので、細かく調べ直すと
+  // 見積もりが広かっただけのマスは「満たさない」になり、本当に接している解（cos x ≥ 1）だけが残る
+  const refine = (px: number, py: number, size: number, level: number) => {
+    if (evals >= IMPLICIT_BUDGET) return;
+    const r = cellVerdict(px, py, size);
+    if (!r || !r.cont) return;
+    if (r.verdict === 'yes') {
+      (allRegion ? inside : dots).rect(px, py, size, size);
+      return;
+    }
+    if (level === 0) {
+      // 点が見えなくならないように 1.5px 程度に広げる
+      const d = Math.max(0, (1.5 - size) / 2);
+      dots.rect(px - d, py - d, size + d * 2, size + d * 2);
+      return;
+    }
+    const half = size / 2;
+    refine(px, py, half, level - 1);
+    refine(px + half, py, half, level - 1);
+    refine(px, py + half, half, level - 1);
+    refine(px + half, py + half, half, level - 1);
+  };
+
+  // 解像度の大きさのマス。数値で線の位置を計算し、線が引けなければ細かく調べ直す
+  const finest = (px: number, py: number, size: number) => {
+    const [x0, x1] = [toX(px), toX(px + size)];
+    const [y0, y1] = [toY(py), toY(py + size)];
+    const xc = toX(px + size / 2);
+    const yc = toY(py + size / 2);
+    const center = conds.map((c) => c.fn(xc, yc, noNum));
+    // 各条件の4隅の値（左上・右上・右下・左下）
+    const corners = conds.map((c) => [c.fn(x0, y0, noNum), c.fn(x1, y0, noNum), c.fn(x1, y1, noNum), c.fn(x0, y1, noNum)]);
+    evals += conds.length * 5;
+    const okAt = (vals: number[]) => conds.every((c, i) => satisfies(vals[i], c.rel, eps));
+    let drew = false;
+
+    // 中央だけが満たして4隅はどれも満たさないなら、マスより細い解（cos x ≥ 1 の x = 0 など）。
+    // 薄い塗りでは見えないので、塗らずに下の refine で点として描く
+    const cornerOk = [0, 1, 2, 3].some((k) => okAt(corners.map((v) => v[k])));
+    if (allRegion && okAt(center) && cornerOk) {
+      inside.rect(px, py, size, size);
+      drew = true;
+    }
+    conds.forEach((c, i) => {
+      // 許容誤差つきの等式は帯として塗るだけで、線は引かない
+      if (c.rel === '=' && eps > 0) return;
+      // 連続した不等式では、他の条件を満たす場所の境界だけを引く
+      if (!conds.every((o, j) => j === i || satisfies(center[j], o.rel, eps))) return;
+      const [v00, v10, v11, v01] = corners[i];
+      if (marchingSquares(lines, px, py, size, v00, v10, v11, v01, center[i])) drew = true;
+    });
+
+    if (!drew) refine(px, py, size, REFINE_LEVELS);
+  };
+
+  const visit = (px: number, py: number, size: number) => {
+    if (evals >= IMPLICIT_BUDGET) return;
+    const r = cellVerdict(px, py, size);
+    if (!r) return;
+    if (r.verdict === 'yes') {
       inside.rect(px, py, size, size);
       return;
     }
     if (size <= step) {
       // 段差（floor など）や極をまたぐマスは、値が 0 を「飛び越えた」だけかもしれないので描かない
-      if (cont) edge.rect(px - pad, py - pad, size + pad * 2, size + pad * 2);
+      if (r.cont) finest(px, py, size);
       return;
     }
     const half = size / 2;
@@ -512,9 +655,14 @@ function drawImplicit(ctx: CanvasRenderingContext2D, w: number, h: number, view:
   }
 
   ctx.fillStyle = plot.color;
-  ctx.globalAlpha = 0.3;
+  ctx.globalAlpha = onlyEquations ? 1 : 0.3;
   ctx.fill(inside);
   ctx.globalAlpha = 1;
-  ctx.fill(edge);
+  ctx.fill(dots);
+  ctx.strokeStyle = plot.color;
+  ctx.lineWidth = 2.5;
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  ctx.stroke(lines);
   return evals;
 }

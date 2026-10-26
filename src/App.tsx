@@ -31,6 +31,9 @@ export function App() {
   const [history, setHistory] = useState<Snapshot[]>(initial.history);
   const [step, setStep] = useState(1);
   const [maxDepth, setMaxDepth] = useState(DEFAULT_MAX_DEPTH);
+  // 許容誤差の指数（10 のべき）。null は 0（丸め誤差だけ）
+  const [tolExp, setTolExp] = useState<number | null>(null);
+  const tolerance = tolExp === null ? 0 : Math.pow(10, tolExp);
   const [mode, setMode] = useState<RenderMode>('gpu');
   const [playing, setPlaying] = useState(false);
   const [t, setT] = useState(0);
@@ -60,7 +63,10 @@ export function App() {
   const shownActive = snap ? snap.file : activeFile.name;
   const shownRows = shownFiles.find((f) => f.name === shownActive)?.rows ?? [];
 
-  const program = useMemo(() => buildProgram(shownFiles, shownActive, { maxDepth }), [shownFiles, shownActive, maxDepth]);
+  const program = useMemo(
+    () => buildProgram(shownFiles, shownActive, { maxDepth, tolerance }),
+    [shownFiles, shownActive, maxDepth, tolerance],
+  );
   const programRef = useRef(program);
   programRef.current = program;
 
@@ -245,6 +251,8 @@ export function App() {
           onStepChange={setStep}
           maxDepth={maxDepth}
           onMaxDepthChange={setMaxDepth}
+          tolExp={tolExp}
+          onTolExpChange={setTolExp}
           onModeChange={setMode}
           onTogglePlay={togglePlay}
           onResetTime={resetTime}

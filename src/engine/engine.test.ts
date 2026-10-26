@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { clock } from './compiler';
+import { judge, marchingSquares } from './renderer';
 import { buildProgram, type Program, type Row, type SourceFile, type Value } from './program';
 
 const rows = (...latex: string[]): Row[] => latex.map((l, i) => ({ id: String(i), latex: l, color: '#ff0000' }));
@@ -274,6 +275,77 @@ describe('数学記号', () => {
     const p = build('\\sum_{k=1}^{3}\\frac{\\sin(kx)\\sin(ky)}{k}', '\\frac{d}{dx}\\sin(xy)');
     expect(p.shaderError).toBeNull();
     expect(p.shader).toContain('for (float');
+  });
+});
+
+describe('許容誤差', () => {
+  const withTol = (tolerance: number, ...latex: string[]) => {
+    const p = buildProgram([{ name: 'main', rows: rows(...latex) }], 'main', { tolerance });
+    return p.results.get(last(latex));
+  };
+
+  it('条件分岐の比較', () => {
+    // 0.1 + 0.2 は浮動小数点数では 0.3 にならない
+    expect(withTol(0, '\\{0.1+0.2=0.3:1,0\\}')).toEqual({ status: 'value', values: [0] });
+    expect(withTol(1e-12, '\\{0.1+0.2=0.3:1,0\\}')).toEqual({ status: 'value', values: [1] });
+    expect(withTol(0.5, '\\{1<0.8:1,0\\}')).toEqual({ status: 'value', values: [1] });
+    expect(withTol(0.1, '\\{1<0.8:1,0\\}')).toEqual({ status: 'value', values: [0] });
+  });
+
+  it('陰関数・不等式の判定', () => {
+    const cell = (lo: number, hi: number) => ({ lo, hi, def: 2 as const, cont: true });
+    // 許容誤差 0: これまでと同じ
+    expect(judge(cell(-1e-9, -1e-10), '>', 0)).toBe('no');
+    expect(judge(cell(-0.5, 0), '>', 0)).toBe('no');
+    expect(judge(cell(-0.5, 0), '>=', 0)).toBe('maybe');
+    expect(judge(cell(1e-9, 2e-9), '=', 0)).toBe('no');
+    // 許容誤差 1e-8: わずかに外れていても「成り立つ」
+    expect(judge(cell(-1e-9, -1e-10), '>', 1e-8)).toBe('yes');
+    expect(judge(cell(1e-9, 2e-9), '=', 1e-8)).toBe('yes');
+    expect(judge(cell(-1, 1), '=', 1e-8)).toBe('maybe');
+    expect(judge(cell(0.1, 0.2), '=', 1e-8)).toBe('no');
+  });
+
+  it('GPU のコードにも反映される', () => {
+    const p = buildProgram([{ name: 'main', rows: rows('\\{x=y:1,0\\}') }], 'main', { tolerance: 0.01 });
+    expect(p.shader).toContain('abs(x - y) <= 0.01');
+  });
+});
+
+describe('マーチングスクエア（細い線）', () => {
+  const record = () => {
+    const segs: number[][] = [];
+    let start: number[] = [];
+    return {
+      segs,
+      path: {
+        moveTo: (x: number, y: number) => (start = [x, y]),
+        lineTo: (x: number, y: number) => segs.push([...start, x, y]),
+      },
+    };
+  };
+
+  it('符号が変わる辺の上で、0 になる位置を補間する', () => {
+    const r = record();
+    // 左の2隅が負、右の2隅が正 → 縦線。左上 -1、右上 3 → 上の辺の 1/4 の位置
+    expect(marchingSquares(r.path, 0, 0, 4, -1, 3, 3, -1, 1)).toBe(true);
+    expect(r.segs).toEqual([[1, 0, 1, 4]]);
+  });
+
+  it('符号が変わらなければ何もしない', () => {
+    const r = record();
+    expect(marchingSquares(r.path, 0, 0, 1, 1, 2, 3, 4, 2)).toBe(false);
+    expect(marchingSquares(r.path, 0, 0, 1, NaN, 2, 3, 4, 2)).toBe(false);
+    expect(r.segs).toEqual([]);
+  });
+
+  it('鞍点は中央の値で向きを決める', () => {
+    const a = record();
+    marchingSquares(a.path, 0, 0, 2, 1, -1, 1, -1, 1);
+    expect(a.segs.length).toBe(2);
+    const b = record();
+    marchingSquares(b.path, 0, 0, 2, 1, -1, 1, -1, -1);
+    expect(b.segs).not.toEqual(a.segs);
   });
 });
 

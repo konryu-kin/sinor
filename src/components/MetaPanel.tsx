@@ -13,6 +13,9 @@ interface Props {
   onStepChange: (step: number) => void;
   maxDepth: number;
   onMaxDepthChange: (depth: number) => void;
+  // 許容誤差の指数（10^tolExp）。null は 0
+  tolExp: number | null;
+  onTolExpChange: (exp: number | null) => void;
   onModeChange: (mode: RenderMode) => void;
   onTogglePlay: () => void;
   onResetTime: () => void;
@@ -125,6 +128,32 @@ export function MetaPanel(p: Props) {
             ))}
           </select>
         </label>
+        <label
+          className="tolerance"
+          title="陰関数・不等式と条件分岐の比較で、このずれ以内なら成り立つとみなす（対数目盛。左端は 0 = 丸め誤差だけ）"
+        >
+          許容誤差
+          <input
+            type="range"
+            min={TOL_MIN - 1}
+            max={0}
+            step={1}
+            value={p.tolExp ?? TOL_MIN - 1}
+            onChange={(e) => {
+              const v = Number(e.target.value);
+              p.onTolExpChange(v < TOL_MIN ? null : v);
+            }}
+          />
+          <span className="tol-value">
+            {p.tolExp === null ? (
+              '0'
+            ) : (
+              <>
+                10<sup>{p.tolExp}</sup>
+              </>
+            )}
+          </span>
+        </label>
         <button onClick={p.onResetView}>原点に戻す</button>
         <span className="sep" />
         <button onClick={p.onExport} title=".photon.json として保存">
@@ -140,6 +169,9 @@ export function MetaPanel(p: Props) {
     </div>
   );
 }
+
+// 許容誤差のスライダーの左端（10^-15）。その1つ左は 0
+const TOL_MIN = -15;
 
 function fmt(v: number, digits: number): string {
   return String(parseFloat(v.toPrecision(digits)));

@@ -126,6 +126,8 @@ export class Compiler {
     readonly fns: Map<string, FnDef>,
     readonly vars: Map<string, VarDef>,
     readonly maxDepth = DEFAULT_MAX_DEPTH,
+    // 許容誤差。比較でこれ以内のずれなら成り立つとみなす（0 なら丸め誤差だけ）
+    readonly tolerance = 0,
   ) {}
 
   // ---- 依存関係 ----
@@ -685,6 +687,7 @@ export class Compiler {
     const items = c.items.map((n) => this.compileScalar(n, params, '条件'));
     const fs = items.map((i) => i.fn);
     const ops = c.ops;
+    const eps = this.tolerance;
     const cost = items.reduce((s, i) => s + i.cost, ops.length);
     if (ops.length === 0) {
       // 比較のない条件は「0 でなく、定義されている」とみなす
@@ -702,7 +705,7 @@ export class Compiler {
         let a = fs[0](x, y, p);
         for (let i = 0; i < ops.length; i++) {
           const b = fs[i + 1](x, y, p);
-          if (!compare(ops[i], a, b)) return false;
+          if (!compare(ops[i], a, b, eps)) return false;
           a = b;
         }
         return true;
@@ -1007,6 +1010,7 @@ export class Compiler {
   private compileIvCond(c: Cond, params: Param[]): (x: Iv, y: Iv, a: Iv[]) => 'yes' | 'no' | 'maybe' {
     const fs = c.items.map((n) => this.compileInterval(n, params)[0]);
     const ops = c.ops;
+    const eps = this.tolerance;
     if (ops.length === 0) {
       const f = fs[0];
       return (x, y, p) => {
@@ -1020,7 +1024,7 @@ export class Compiler {
       let a = fs[0](x, y, p);
       for (let i = 0; i < ops.length; i++) {
         const b = fs[i + 1](x, y, p);
-        const v = compareIv(ops[i], a, b);
+        const v = compareIv(ops[i], a, b, eps);
         if (v === 'no') return 'no';
         if (v === 'maybe') result = 'maybe';
         a = b;
@@ -1056,42 +1060,45 @@ export function displayName(def: FnDef): string {
   return `${def.name}_{${subs.join(',')}}`;
 }
 
-export function compare(op: CmpOp, a: number, b: number): boolean {
+// 比較。eps（許容誤差）以内のずれなら成り立つとみなす。eps = 0 なら普通の比較
+export function compare(op: CmpOp, a: number, b: number, eps = 0): boolean {
   switch (op) {
     case '=':
-      return a === b;
+      return eps === 0 ? a === b : Math.abs(a - b) <= eps;
     case '!=':
-      return a !== b && a === a && b === b;
+      return a === a && b === b && !(eps === 0 ? a === b : Math.abs(a - b) <= eps);
     case '<':
-      return a < b;
+      return a < b + eps;
     case '>':
-      return a > b;
+      return a > b - eps;
     case '<=':
-      return a <= b;
+      return a <= b + eps;
     case '>=':
-      return a >= b;
+      return a >= b - eps;
   }
 }
 
-function compareIv(op: CmpOp, a: Iv, b: Iv): 'yes' | 'no' | 'maybe' {
+// 区間どうしの比較。eps の意味は compare と同じ
+function compareIv(op: CmpOp, a: Iv, b: Iv, eps: number): 'yes' | 'no' | 'maybe' {
   if (a.def === 0 || b.def === 0) return 'no';
   const sure = a.def === 2 && b.def === 2;
+  // 「どの2点を選んでも差が eps 以内」と「どの2点を選んでも差が eps より大きい」
+  const allClose = a.hi - b.lo <= eps && b.hi - a.lo <= eps;
+  const allFar = a.lo - b.hi > eps || b.lo - a.hi > eps;
   const v = ((): 'yes' | 'no' | 'maybe' => {
     switch (op) {
       case '<':
-        return a.hi < b.lo ? 'yes' : a.lo >= b.hi ? 'no' : 'maybe';
+        return a.hi < b.lo + eps ? 'yes' : a.lo >= b.hi + eps ? 'no' : 'maybe';
       case '<=':
-        return a.hi <= b.lo ? 'yes' : a.lo > b.hi ? 'no' : 'maybe';
+        return a.hi <= b.lo + eps ? 'yes' : a.lo > b.hi + eps ? 'no' : 'maybe';
       case '>':
-        return a.lo > b.hi ? 'yes' : a.hi <= b.lo ? 'no' : 'maybe';
+        return a.lo > b.hi - eps ? 'yes' : a.hi <= b.lo - eps ? 'no' : 'maybe';
       case '>=':
-        return a.lo >= b.hi ? 'yes' : a.hi < b.lo ? 'no' : 'maybe';
+        return a.lo >= b.hi - eps ? 'yes' : a.hi < b.lo - eps ? 'no' : 'maybe';
       case '=':
-        if (a.lo === a.hi && b.lo === b.hi && a.lo === b.lo) return 'yes';
-        return a.hi < b.lo || b.hi < a.lo ? 'no' : 'maybe';
+        return allClose ? 'yes' : allFar ? 'no' : 'maybe';
       case '!=':
-        if (a.lo === a.hi && b.lo === b.hi && a.lo === b.lo) return 'no';
-        return a.hi < b.lo || b.hi < a.lo ? 'yes' : 'maybe';
+        return allClose ? 'no' : allFar ? 'yes' : 'maybe';
     }
   })();
   return v === 'yes' && !sure ? 'maybe' : v;
