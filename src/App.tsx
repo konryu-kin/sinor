@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { ExportDialog, type ExportTab } from './components/ExportDialog';
 import { ExpressionList } from './components/ExpressionList';
 import { FileTabs } from './components/FileTabs';
 import { GraphCanvas } from './components/GraphCanvas';
@@ -10,7 +11,7 @@ import { clock, DEFAULT_MAX_DEPTH } from './engine/compiler';
 import { buildProgram, PRELUDE, type Row, type SourceFile } from './engine/program';
 import { DEFAULT_VIEW, type RenderMode, type RenderStats, type View } from './engine/renderer';
 import type { GraphStyle, RowStyle } from './engine/style';
-import { exportCmykTiff, exportPng } from './exporters';
+import type { SnapshotFn } from './renderProtocol';
 import { Throughput } from './timeOrder';
 import {
   downloadProject,
@@ -52,6 +53,9 @@ export function App() {
   const leftRef = useRef<HTMLElement>(null);
   const graphAreaRef = useRef<HTMLDivElement>(null);
   const [layout, setLayout] = useState<Layout>(loadLayout);
+  // 再生ループから最新の速度を読むため
+  const layoutRef = useRef(layout);
+  layoutRef.current = layout;
   useEffect(() => saveLayout(layout), [layout]);
   const [fullscreen, setFullscreen] = useState(false);
   useEffect(() => {
@@ -73,6 +77,11 @@ export function App() {
     else graphAreaRef.current?.requestFullscreen().catch(() => {});
   };
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const snapshotRef = useRef<SnapshotFn | null>(null);
+  // 開いている書き出しのダイアログ
+  const [exporting, setExporting] = useState<ExportTab | null>(null);
+  // グラフが描き終わるたびに増える（タイムラプスの再生が、描き終わりを待つのに使う）
+  const [frameSeq, setFrameSeq] = useState(0);
   const audio = useRef<ToneEngine | null>(null);
   audio.current ??= new ToneEngine();
 
@@ -128,7 +137,7 @@ export function App() {
     let raf = 0;
     const tick = (now: number) => {
       // 前のフレームからの経過時間だけ進める（再生中に t を書き換えても、そこから続けて進む）
-      const tt = tRef.current + (now - last) / 1000;
+      const tt = tRef.current + ((now - last) / 1000) * layoutRef.current.speed;
       last = now;
       tRef.current = tt;
       clock.t = tt;
@@ -197,6 +206,7 @@ export function App() {
   const onStats = useCallback((s: RenderStats, size: { w: number; h: number }) => {
     throughput.current.update(s.cpuOps, s.ms);
     setStats(s);
+    setFrameSeq((n) => n + 1);
     setCanvasSize((prev) => (prev.w === size.w && prev.h === size.h ? prev : size));
   }, []);
 
@@ -315,6 +325,7 @@ export function App() {
           t={t}
           graph={graph}
           canvasRef={canvasRef}
+          snapshotRef={snapshotRef}
           onStats={onStats}
         />
           <div className="graph-tools">
@@ -371,13 +382,15 @@ export function App() {
           onTogglePlay={togglePlay}
           onResetTime={resetTime}
           onSetTime={setTime}
+          speed={layout.speed}
+          onSpeedChange={(speed) => setLayout((l) => ({ ...l, speed }))}
           graph={graph}
           onGraphChange={setGraph}
           onResetView={() => setView(DEFAULT_VIEW)}
           onExport={() => downloadProject({ format: 'photon', version: 2, files, active, view, history, graph })}
           onImport={() => fileInput.current?.click()}
-          onExportPng={() => canvasRef.current && exportPng(canvasRef.current)}
-          onExportCmyk={() => canvasRef.current && exportCmykTiff(canvasRef.current)}
+          onExportImage={() => setExporting('image')}
+          onExportVideo={() => setExporting('video')}
           onTimelapse={() => setTimelapse(timelapse === null ? Math.max(0, history.length - 1) : null)}
         />
         </div>
@@ -422,7 +435,8 @@ export function App() {
           <Timelapse
             history={history}
             index={timelapse}
-            canvasRef={canvasRef}
+            frameSeq={frameSeq}
+            onExport={() => setExporting('timelapse')}
             onIndexChange={setTimelapse}
             onClose={() => setTimelapse(null)}
           />
@@ -457,6 +471,25 @@ export function App() {
           onAdd={addRow}
         />
       </section>
+      {exporting && snapshotRef.current && canvasSize.w > 0 && canvasSize.h > 0 && (
+        <ExportDialog
+          initialTab={exporting}
+          snapshot={snapshotRef.current}
+          view={view}
+          canvasSize={canvasSize}
+          step={step}
+          dark={dark}
+          mode={mode}
+          graph={graph}
+          t={t}
+          speed={layout.speed}
+          tones={program.tones}
+          history={history}
+          files={files}
+          options={source.options}
+          onClose={() => setExporting(null)}
+        />
+      )}
     </div>
   );
 }
@@ -470,10 +503,13 @@ interface Layout {
   metaCollapsed: boolean;
   // 式とメタ情報を隠してグラフだけにする
   graphOnly: boolean;
+  // 再生の速さ（1 = 1秒で t が 1 進む）
+  speed: number;
 }
 
 const LAYOUT_KEY = 'photon:layout';
-const DEFAULT_LAYOUT: Layout = { left: 0.5, metaHeight: null, metaCollapsed: false, graphOnly: false };
+export const SPEEDS = [0.1, 0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2];
+const DEFAULT_LAYOUT: Layout = { left: 0.5, metaHeight: null, metaCollapsed: false, graphOnly: false, speed: 1 };
 
 function loadLayout(): Layout {
   try {
@@ -484,6 +520,7 @@ function loadLayout(): Layout {
       metaHeight: typeof raw.metaHeight === 'number' ? raw.metaHeight : null,
       metaCollapsed: raw.metaCollapsed === true,
       graphOnly: raw.graphOnly === true,
+      speed: SPEEDS.includes(raw.speed) ? raw.speed : 1,
     };
   } catch {
     return DEFAULT_LAYOUT;

@@ -8,7 +8,7 @@
 import { clock } from './engine/compiler';
 import { buildProgram, type Program } from './engine/program';
 import { render } from './engine/renderer';
-import type { FrameMessage, ToWorker } from './renderProtocol';
+import type { FrameMessage, SnapshotReply, ToWorker } from './renderProtocol';
 
 let program: Program | null = null;
 let version = -1;
@@ -19,6 +19,26 @@ self.onmessage = (e: MessageEvent<ToWorker>) => {
   if (m.type === 'program') {
     program = buildProgram(m.files, m.active, m.options);
     version = m.version;
+    return;
+  }
+
+  const post = (msg: FrameMessage | SnapshotReply, transfer: Transferable[] = []) =>
+    (self as unknown as DedicatedWorkerGlobalScope).postMessage(msg, transfer);
+
+  if (m.type === 'snapshot') {
+    // 書き出し用の1枚。画面用のキャンバスとは別に描く
+    try {
+      const prog = m.source ? buildProgram(m.source.files, m.source.active, m.source.options) : program;
+      if (!prog) throw new Error('プログラムがまだ届いていません');
+      const c = new OffscreenCanvas(m.w, m.h);
+      const cctx = c.getContext('2d', { willReadFrequently: true })!;
+      clock.t = m.opts.t;
+      render(cctx, m.w, m.h, m.view, prog, { ...m.opts, dpr: 1 });
+      const img = cctx.getImageData(0, 0, m.w, m.h);
+      post({ type: 'snapshot', id: m.id, width: m.w, height: m.h, data: img.data.buffer, error: null }, [img.data.buffer]);
+    } catch (e) {
+      post({ type: 'snapshot', id: m.id, width: 0, height: 0, data: null, error: String(e instanceof Error ? e.message : e) });
+    }
     return;
   }
 
@@ -43,5 +63,5 @@ self.onmessage = (e: MessageEvent<ToWorker>) => {
     h,
     stats: { ...stats, warnings: [...stats.warnings], perRow: [...stats.perRow] },
   };
-  (self as unknown as DedicatedWorkerGlobalScope).postMessage(reply, [bitmap]);
+  post(reply, [bitmap]);
 };

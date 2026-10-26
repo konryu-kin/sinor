@@ -269,9 +269,10 @@ Desmos との一番大きな差別化ポイント（`cos x ≥ 1` を正しく�
 | ファイル分割・import | [program.ts](../src/engine/program.ts) の `buildProgram` | プロジェクト内のタブ。import をたどって定義だけ読み込み、循環を検出。フォルダの `.photon` ファイルを直接開くのは未実装（File System Access API） |
 | 標準ライブラリ | [project.ts](../src/project.ts) の `PRELUDE_ROWS` | photon の式で書かれたファイル。どこからでも自動で読み込まれ、編集できる |
 | オフライン | [public/sw.js](../public/sw.js) | 一度開いたファイルをキャッシュする最小の Service Worker。デスクトップアプリ化（Tauri）は未実装 |
-| タイムラプス | [Timelapse.tsx](../src/components/Timelapse.tsx) | 編集が止まるたびに全行を記録。`MediaRecorder` で WebM 動画に |
-| CMYK | [exporters.ts](../src/exporters.ts) | 非圧縮 TIFF を自分で組み立てる。RGB → CMYK は単純な式で、ICC プロファイルによる色管理はしていない |
-| PNG | [exporters.ts](../src/exporters.ts) | Canvas をそのまま保存。SVG は未実装 |
+| タイムラプス | [Timelapse.tsx](../src/components/Timelapse.tsx) | 編集が止まるたびに全行を記録。再生は各コマが描き終わるのを待ってから進み、最後に余韻をとる。動画は1コマずつ描いて MP4 / GIF に |
+| 動画 | [video.ts](../src/video.ts) | WebCodecs（`VideoEncoder` / `AudioEncoder`）で圧縮し `mp4-muxer` で MP4 に。GIF は `gifenc`。音は tone を1サンプルずつ計算（位相を積分して周波数の変化をつなぐ） |
+| CMYK | [exporters.ts](../src/exporters.ts)・[color.ts](../src/engine/color.ts) | 非圧縮 TIFF を自分で組み立てる。画面は「インクを掛け合わせた色」で近似表示（ソフトプルーフ）。RGB → CMYK は単純な式で、ICC プロファイルによる色管理はしていない |
+| PNG | [exporters.ts](../src/exporters.ts) | 範囲と大きさを指定して描き直して保存。SVG は未実装 |
 
 ---
 
@@ -293,6 +294,7 @@ Desmos との一番大きな差別化ポイント（`cos x ≥ 1` を正しく�
 - [x] 陰関数の線を滑らかにする（マーチングスクエアとの併用）
 - [x] 描画を Web Worker に移す（重い式でも画面が固まらないように）
 - [ ] 未定義の変数にスライダーを出す（Desmos と同じ）
-- [ ] 音を AudioWorklet で1サンプルごとに計算する
+- [x] 動画（MP4 / GIF）の書き出しと、音のオフライン合成
+- [ ] 再生中の音も AudioWorklet で1サンプルごとに計算する
 - [ ] SVG 書き出し、ICC プロファイルを使った CMYK 変換
 - [ ] フォルダの `.photon` ファイルを直接開く・保存する、Tauri でデスクトップアプリ化

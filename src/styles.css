@@ -71,6 +71,9 @@ select {
   display: flex;
   flex-direction: column;
   min-width: 0;
+  /* グリッドの中で中身の高さに引き伸ばされないようにして、式の一覧だけをスクロールさせる */
+  min-height: 0;
+  overflow: hidden;
   background: var(--panel);
 }
 
@@ -175,7 +178,10 @@ select {
 
 .expr-list {
   flex: 1;
+  min-height: 0;
   overflow-y: auto;
+  /* スタイルのメニューを開いたときのために、最後の行の下に余白をとる */
+  padding-bottom: 240px;
 }
 
 .expr-row {
@@ -779,4 +785,142 @@ body.resizing-y * {
 .app.graph-only .left > .splitter,
 .app.graph-only .meta-wrap {
   display: none;
+}
+
+.meta-play select.speed {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 3px 4px;
+  font-size: 12px;
+}
+
+/* 書き出しのダイアログ */
+.dialog-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  background: rgba(0, 0, 0, 0.35);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+}
+
+.dialog {
+  width: min(560px, 100%);
+  max-height: calc(100vh - 32px);
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.3);
+  font-size: 13px;
+}
+
+.dialog-tabs {
+  display: flex;
+  gap: 4px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--border);
+}
+
+.dialog-tabs button,
+.dialog-row button,
+.dialog-footer button {
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 4px 10px;
+  cursor: pointer;
+}
+
+.dialog-tabs button.active {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.dialog-body {
+  overflow-y: auto;
+  padding: 8px 14px;
+}
+
+.dialog-body fieldset {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  margin: 8px 0;
+  padding: 8px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.dialog-body legend {
+  color: var(--muted);
+  font-size: 12px;
+  padding: 0 4px;
+}
+
+.dialog-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.dialog-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px 12px;
+}
+
+.dialog-field {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.dialog-field input,
+.dialog-grid select {
+  font: inherit;
+  color: var(--text);
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 3px 6px;
+  width: 100%;
+}
+
+.dialog-footer {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 14px;
+  border-top: 1px solid var(--border);
+}
+
+.dialog-footer button.primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+}
+
+.dialog-footer button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.dialog-progress {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+}
+
+.dialog-progress progress {
+  width: 140px;
 }

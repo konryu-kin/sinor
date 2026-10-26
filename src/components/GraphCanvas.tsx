@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState, type RefObject } from 'react';
 import { buildProgram, type BuildOptions, type Program, type SourceFile } from '../engine/program';
+import { clock } from '../engine/compiler';
 import { graphTheme, render, type RenderMode, type RenderStats, type View } from '../engine/renderer';
 import type { GraphStyle } from '../engine/style';
-import type { FrameMessage, RenderMessage } from '../renderProtocol';
+import type { FromWorker, RenderMessage, SnapshotFn, SnapshotMessage } from '../renderProtocol';
 
 interface Props {
   view: View;
@@ -17,6 +18,8 @@ interface Props {
   t: number;
   graph: GraphStyle;
   canvasRef: RefObject<HTMLCanvasElement | null>;
+  // 書き出し用の1枚を描く関数をここに入れる（画像・動画の書き出しで使う）
+  snapshotRef: RefObject<SnapshotFn | null>;
   onStats: (s: RenderStats, size: { w: number; h: number }) => void;
 }
 
@@ -40,7 +43,7 @@ interface Frame {
 }
 
 export function GraphCanvas(props: Props) {
-  const { view, onViewChange, program, source, step, dark, mode, t, graph, canvasRef, onStats } = props;
+  const { view, onViewChange, program, source, step, dark, mode, t, graph, canvasRef, snapshotRef, onStats } = props;
   const wrap = useRef<HTMLDivElement>(null);
   const canvas = canvasRef;
   const [size, setSize] = useState({ w: 0, h: 0 });
@@ -69,6 +72,42 @@ export function GraphCanvas(props: Props) {
   const pending = useRef<RenderMessage | null>(null);
   const lastFrame = useRef<Frame | null>(null);
   const reqId = useRef(0);
+  // 書き出し用の1枚の返事を待っているもの
+  const snapshots = useRef(new Map<number, { resolve: (img: ImageData) => void; reject: (e: Error) => void }>());
+  const programRef = useRef(program);
+  programRef.current = program;
+
+  // 書き出し用の1枚。Worker があれば Worker に、なければこのスレッドで描く
+  useEffect(() => {
+    snapshotRef.current = (req) => {
+      const worker = workerRef.current;
+      if (useWorker && worker) {
+        const id = ++reqId.current;
+        return new Promise<ImageData>((resolve, reject) => {
+          snapshots.current.set(id, { resolve, reject });
+          const msg: SnapshotMessage = { type: 'snapshot', id, ...req };
+          worker.postMessage(msg);
+        });
+      }
+      return new Promise<ImageData>((resolve, reject) => {
+        try {
+          const prog = req.source ? buildProgram(req.source.files, req.source.active, req.source.options) : programRef.current;
+          const c = document.createElement('canvas');
+          c.width = req.w;
+          c.height = req.h;
+          const ctx = c.getContext('2d', { willReadFrequently: true })!;
+          clock.t = req.opts.t;
+          render(ctx, req.w, req.h, req.view, prog, { ...req.opts, dpr: 1 });
+          resolve(ctx.getImageData(0, 0, req.w, req.h));
+        } catch (e) {
+          reject(e instanceof Error ? e : new Error(String(e)));
+        }
+      });
+    };
+    return () => {
+      snapshotRef.current = null;
+    };
+  }, [useWorker, snapshotRef]);
   const version = useRef(0);
   // 最新の表示範囲と背景色（届いた画像を、今の表示範囲に合わせて貼るため）
   const latest = useRef({ view, size, bg: '#fff' });
@@ -138,8 +177,16 @@ export function GraphCanvas(props: Props) {
       setUseWorker(false);
       return;
     }
-    worker.onmessage = (e: MessageEvent<FrameMessage>) => {
+    worker.onmessage = (e: MessageEvent<FromWorker>) => {
       const f = e.data;
+      if (f.type === 'snapshot') {
+        const wait = snapshots.current.get(f.id);
+        snapshots.current.delete(f.id);
+        if (!wait) return;
+        if (f.error || !f.data) wait.reject(new Error(f.error ?? '描けませんでした'));
+        else wait.resolve(new ImageData(new Uint8ClampedArray(f.data), f.width, f.height));
+        return;
+      }
       busy.current = false;
       if (!pending.current) idle();
       const frame = { bitmap: f.bitmap, view: f.view, w: f.w, h: f.h };
@@ -166,6 +213,8 @@ export function GraphCanvas(props: Props) {
       workerRef.current = null;
       busy.current = false;
       pending.current = null;
+      for (const w of snapshots.current.values()) w.reject(new Error('描画が中断されました'));
+      snapshots.current.clear();
       idle();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps

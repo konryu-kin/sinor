@@ -374,10 +374,12 @@ describe('スタイル', () => {
 describe('陰関数の描画（画面なしで数える）', () => {
   // Path2D と Canvas の代わりに、描いた四角（点・塗り）と線分の数だけ数える
   const draw = (latex: string[], scale = 40, width = 400) => {
-    const counts = { rect: 0, line: 0 };
+    const counts = { rect: 0, line: 0, area: 0 };
     (globalThis as { Path2D?: unknown }).Path2D = class {
-      rect() {
+      rect(x: number, y: number, w: number, h: number) {
         counts.rect++;
+        // 画面の外にはみ出した分（四分木のマスは画面より大きい）は数えない
+        counts.area += Math.max(0, Math.min(x + w, width) - x) * Math.max(0, Math.min(y + h, 300) - y);
       }
       moveTo() {}
       lineTo() {
@@ -401,6 +403,21 @@ describe('陰関数の描画（画面なしで数える）', () => {
       expect(none.rect + none.line).toBe(0);
     }
     expect(draw(['\\cos x\\ge1'], 40, 401).rect).toBeGreaterThan(100);
+  });
+
+  it('段差（floor・mod）をまたぐマスも、不等式なら中央の値で塗る（段差に沿って隙間ができない）', () => {
+    // 縦じまの不等式。x の整数の境目がマスの途中に来る縮尺にする
+    const scale = 40.5;
+    const r = draw(['\\operatorname{mod}(\\operatorname{floor}(x),2)\\ge1'], scale);
+    // 画素の中央で条件を満たす列の数 × 高さ
+    let expected = 0;
+    for (let px = 0; px < 400; px++) {
+      const x = (px + 0.5 - 200) / scale;
+      if (((Math.floor(x) % 2) + 2) % 2 >= 1) expected += 300;
+    }
+    expect(Math.abs(r.area - expected)).toBeLessThan(300);
+    // 等式は、段差で値が 0 を飛び越えるところに線を引かない
+    expect(draw(['\\operatorname{floor}(x)=0.5']).line).toBe(0);
   });
 
   it('普通の曲線はマーチングスクエアの線で描く', () => {

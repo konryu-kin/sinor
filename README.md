@@ -12,7 +12,7 @@
 - R² → R¹⁻³ の色マッピング（GPU のシェーダー / CPU）
 - 時間 `t` のアニメーションと音 `tone(周波数, 音量)`
 - ファイル分割と `import`、編集できる標準ライブラリ
-- 計算の重さの表示、Web Worker での描画（重い式でも操作が止まらない）、タイムラプス（動画書き出し）、PNG / CMYK 書き出し、オフライン
+- 計算の重さの表示、Web Worker での描画（重い式でも操作が止まらない）、タイムラプス、画像（PNG / CMYK TIFF）・動画（MP4 音つき / GIF）の書き出し、CMYK の色で表示するモード、オフライン
 - 行ごとのスタイル（色・線の太さと種類・塗り・点の形）、グラフの表示設定（格子・軸・背景）、t のキーボード操作
 
 ## 起動
@@ -60,6 +60,7 @@ src/
     gpu.ts             WebGL2 でシェーダーを動かす
     audio.ts           tone を Web Audio API で鳴らす
     style.ts           行のスタイルとグラフの表示設定
+    color.ts           RGB → CMYK と、インクで刷った色の再現（ソフトプルーフ）
     *.test.ts          テスト
   components/          画面部品（React）
     MathInput.tsx      MathLive の数式入力欄
@@ -70,11 +71,13 @@ src/
     Timelapse.tsx      作業記録の再生
     StylePopover.tsx   行のスタイルのメニュー
     Splitter.tsx       パネルの境目（ドラッグで大きさを変える）
+    ExportDialog.tsx   画像・動画・タイムラプスの書き出し画面
   App.tsx              全体の状態とレイアウト
   render.worker.ts     描画用の Web Worker（Worker の中でプログラムを組み立てて描く）
   renderProtocol.ts    Worker とやりとりするメッセージの型
   project.ts           保存・読み込み・標準ライブラリの初期内容
   exporters.ts         PNG / CMYK TIFF の書き出し
+  video.ts             MP4（WebCodecs + mp4-muxer）・GIF（gifenc）の書き出しと、音のオフライン合成
 public/
   sw.js                オフライン用の Service Worker
 ```

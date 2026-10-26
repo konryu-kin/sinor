@@ -23,13 +23,16 @@ interface Props {
   onTogglePlay: () => void;
   onResetTime: () => void;
   onSetTime: (t: number) => void;
+  // 再生の速さ
+  speed: number;
+  onSpeedChange: (speed: number) => void;
   graph: GraphStyle;
   onGraphChange: (g: GraphStyle) => void;
   onResetView: () => void;
   onExport: () => void;
   onImport: () => void;
-  onExportPng: () => void;
-  onExportCmyk: () => void;
+  onExportImage: () => void;
+  onExportVideo: () => void;
   onTimelapse: () => void;
   // この端末の速さ（演算/ms）
   throughput: Throughput;
@@ -91,6 +94,18 @@ export function MetaPanel(p: Props) {
           {p.playing ? '⏸ 停止' : '▶ 再生'}
         </button>
         <TimeInput t={p.t} onSet={p.onSetTime} />
+        <select
+          className="speed"
+          value={p.speed}
+          onChange={(e) => p.onSpeedChange(Number(e.target.value))}
+          title="再生の速さ（等倍 = 1秒で t が 1 進む）"
+        >
+          {[0.1, 0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2].map((v) => (
+            <option key={v} value={v}>
+              {v === 1 ? '等倍' : `×${v}`}
+            </option>
+          ))}
+        </select>
         <button onClick={p.onResetTime} title="t を 0 に戻す">
           ⟲
         </button>
@@ -209,16 +224,28 @@ export function MetaPanel(p: Props) {
             )}
           </span>
         </label>
+        <label title="画面の色モード。CMYK にすると、インクで刷ったときに出せる色に制限して表示します（式の色のデータは RGB のまま）。画像の書き出しも PNG（RGB）/ TIFF（CMYK）が切り替わります">
+          色
+          <select
+            value={p.graph.colorMode}
+            onChange={(e) => p.onGraphChange({ ...p.graph, colorMode: e.target.value as 'rgb' | 'cmyk' })}
+          >
+            <option value="rgb">RGB</option>
+            <option value="cmyk">CMYK（印刷の色）</option>
+          </select>
+        </label>
         <GraphSettings graph={p.graph} onChange={p.onGraphChange} />
         <button onClick={p.onResetView}>原点に戻す</button>
         <span className="sep" />
         <button onClick={p.onExport} title=".photon.json として保存">
-          書き出し
+          保存
         </button>
         <button onClick={p.onImport}>読み込み</button>
-        <button onClick={p.onExportPng}>PNG</button>
-        <button onClick={p.onExportCmyk} title="印刷用の CMYK の TIFF 画像">
-          CMYK
+        <button onClick={p.onExportImage} title="範囲と大きさを選んで画像に（RGB は PNG、CMYK は TIFF）">
+          画像
+        </button>
+        <button onClick={p.onExportVideo} title="MP4（音つき）か GIF に">
+          動画
         </button>
         <button onClick={p.onTimelapse}>タイムラプス</button>
       </div>

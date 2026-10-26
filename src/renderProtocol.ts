@@ -23,7 +23,39 @@ export interface RenderMessage {
   opts: Omit<RenderOptions, 'dpr'>;
 }
 
-export type ToWorker = ProgramMessage | RenderMessage;
+// 書き出し用の1枚。画面とは別の大きさ・範囲・t で描き、画素（RGBA）を返す。
+// source があれば、そのファイルの内容で描く（タイムラプスの各コマ用）
+export interface SnapshotMessage {
+  type: 'snapshot';
+  id: number;
+  view: View;
+  w: number;
+  h: number;
+  opts: Omit<RenderOptions, 'dpr'>;
+  source?: ProgramSource;
+}
+
+export interface ProgramSource {
+  files: SourceFile[];
+  active: string;
+  options: BuildOptions;
+}
+
+export type ToWorker = ProgramMessage | RenderMessage | SnapshotMessage;
+
+export interface SnapshotReply {
+  type: 'snapshot';
+  id: number;
+  width: number;
+  height: number;
+  data: ArrayBuffer | null;
+  error: string | null;
+}
+
+export type FromWorker = FrameMessage | SnapshotReply;
+
+// 書き出し用の1枚を描く関数（Worker があれば Worker で、なければこのスレッドで）
+export type SnapshotFn = (req: Omit<SnapshotMessage, 'type' | 'id'>) => Promise<ImageData>;
 
 // 描けた画像と、計算量などの記録（Map は送れないので配列にする）
 export interface FrameMessage {

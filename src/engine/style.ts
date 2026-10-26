@@ -67,6 +67,8 @@ export interface GraphStyle {
   axes: boolean;
   labels: boolean;
   background: 'auto' | 'light' | 'dark';
+  // 画面の色モード。CMYK にすると、インクで刷ったときの色に制限して表示する（データは RGB のまま）
+  colorMode: 'rgb' | 'cmyk';
 }
 
 export const DEFAULT_GRAPH_STYLE: GraphStyle = {
@@ -75,6 +77,7 @@ export const DEFAULT_GRAPH_STYLE: GraphStyle = {
   axes: true,
   labels: true,
   background: 'auto',
+  colorMode: 'rgb',
 };
 
 export function sanitizeGraphStyle(raw: unknown): GraphStyle {
@@ -86,5 +89,6 @@ export function sanitizeGraphStyle(raw: unknown): GraphStyle {
     axes: bool(r.axes, true),
     labels: bool(r.labels, true),
     background: r.background === 'light' || r.background === 'dark' ? r.background : 'auto',
+    colorMode: r.colorMode === 'cmyk' ? 'cmyk' : 'rgb',
   };
 }

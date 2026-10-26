@@ -1,58 +1,40 @@
-import { useEffect, useRef, useState, type RefObject } from 'react';
-import { download, type Snapshot } from '../project';
+import { useEffect, useRef, useState } from 'react';
+import type { Snapshot } from '../project';
 
 interface Props {
   history: Snapshot[];
   index: number;
-  canvasRef: RefObject<HTMLCanvasElement | null>;
+  // グラフが描き終わるたびに増える数。これが増えるまで次のコマへ進まない
+  frameSeq: number;
   onIndexChange: (i: number) => void;
+  onExport: () => void;
   onClose: () => void;
 }
 
-// 1コマを表示する時間（ミリ秒）
+// 1コマを表示する時間（ミリ秒）と、最後のコマの余韻
 const FRAME_MS = 250;
+const HOLD_MS = 1000;
 
-export function Timelapse({ history, index, canvasRef, onIndexChange, onClose }: Props) {
+export function Timelapse({ history, index, frameSeq, onIndexChange, onExport, onClose }: Props) {
   const [playing, setPlaying] = useState(false);
-  const [recording, setRecording] = useState(false);
-  const recorder = useRef<MediaRecorder | null>(null);
-  const latestIndex = useRef(index);
-  latestIndex.current = index;
+  const shownAt = useRef({ index: -1, seq: -1, time: 0 });
 
-  // 再生: 一定間隔で次のコマへ。最後まで行ったら止まる（録画中なら録画も終わる）
+  // 再生: 今のコマが描き終わってから FRAME_MS 待って次のコマへ（重い式でもコマが抜けない）。
+  // 最後のコマは HOLD_MS だけ余韻をとってから止まる
   useEffect(() => {
     if (!playing) return;
-    const id = setInterval(() => {
-      const next = latestIndex.current + 1;
-      if (next >= history.length) {
-        setPlaying(false);
-        recorder.current?.stop();
-        return;
-      }
-      onIndexChange(next);
-    }, FRAME_MS);
-    return () => clearInterval(id);
-  }, [playing, history.length, onIndexChange]);
-
-  const record = () => {
-    const canvas = canvasRef.current;
-    if (!canvas || typeof MediaRecorder === 'undefined') {
-      alert('このブラウザは動画の書き出しに対応していません');
-      return;
-    }
-    const chunks: Blob[] = [];
-    const rec = new MediaRecorder(canvas.captureStream(30), { mimeType: 'video/webm' });
-    rec.ondataavailable = (e) => chunks.push(e.data);
-    rec.onstop = () => {
-      setRecording(false);
-      download(new Blob(chunks, { type: 'video/webm' }), 'photon-timelapse.webm');
-    };
-    recorder.current = rec;
-    onIndexChange(0);
-    rec.start();
-    setRecording(true);
-    setPlaying(true);
-  };
+    if (shownAt.current.index !== index) shownAt.current = { index, seq: frameSeq, time: 0 };
+    // まだ描き終わっていない
+    if (frameSeq === shownAt.current.seq) return;
+    if (shownAt.current.time === 0) shownAt.current.time = performance.now();
+    const last = index >= history.length - 1;
+    const wait = Math.max(0, (last ? FRAME_MS + HOLD_MS : FRAME_MS) - (performance.now() - shownAt.current.time));
+    const id = setTimeout(() => {
+      if (last) setPlaying(false);
+      else onIndexChange(index + 1);
+    }, wait);
+    return () => clearTimeout(id);
+  }, [playing, index, frameSeq, history.length, onIndexChange]);
 
   if (history.length === 0) {
     return (
@@ -67,7 +49,12 @@ export function Timelapse({ history, index, canvasRef, onIndexChange, onClose }:
   return (
     <div className="timelapse">
       <div className="timelapse-row">
-        <button onClick={() => setPlaying((v) => !v)} disabled={recording}>
+        <button
+          onClick={() => {
+            if (!playing && index >= history.length - 1) onIndexChange(0);
+            setPlaying((v) => !v);
+          }}
+        >
           {playing ? '⏸' : '▶'}
         </button>
         <input
@@ -75,7 +62,6 @@ export function Timelapse({ history, index, canvasRef, onIndexChange, onClose }:
           min={0}
           max={history.length - 1}
           value={index}
-          disabled={recording}
           onChange={(e) => onIndexChange(Number(e.target.value))}
         />
         <span className="timelapse-pos">
@@ -87,12 +73,10 @@ export function Timelapse({ history, index, canvasRef, onIndexChange, onClose }:
           {new Date(snap.time).toLocaleString()}（{snap.file}）
         </span>
         <span className="sep" />
-        <button onClick={record} disabled={recording}>
-          {recording ? '録画中…' : '動画で書き出し'}
+        <button onClick={onExport} title="1コマずつ描いて MP4 / GIF に（最後に余韻つき）">
+          動画で書き出し
         </button>
-        <button onClick={onClose} disabled={recording}>
-          閉じる
-        </button>
+        <button onClick={onClose}>閉じる</button>
       </div>
     </div>
   );

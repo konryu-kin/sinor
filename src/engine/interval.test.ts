@@ -60,6 +60,31 @@ describe('区間演算', () => {
     expect(g(-px / 2, px / 2).hi).toBe(0);
   });
 
+  it('整数どうしの計算は広げずに1点のまま保つ', () => {
+    const p = pow(point(2), point(10));
+    expect([p.lo, p.hi]).toEqual([1024, 1024]);
+    const s = add(point(3), mul(point(4), point(5)));
+    expect([s.lo, s.hi]).toEqual([23, 23]);
+    // 2 のべきで割るのも正確
+    const d = div(point(3), point(8));
+    expect([d.lo, d.hi]).toEqual([0.375, 0.375]);
+    // 小数は誤差を含みうるので広げる
+    const f = add(point(0.1), point(0.2));
+    expect(f.lo < f.hi).toBe(true);
+  });
+
+  it('mod は割る数が区間でも、商が変わらなければ連続', () => {
+    const r = INTERVAL_BUILTINS.mod(range(5.1, 5.2), range(4, 4.5));
+    expect(r.cont).toBe(true);
+    expect(r.lo).toBeLessThanOrEqual(0.6);
+    expect(r.hi).toBeGreaterThanOrEqual(1.2);
+    // 2^k の1点で割る（ユーザーの式 mod(n, 2^{k+1}) の形）
+    const m = INTERVAL_BUILTINS.mod(range(37.2, 37.3), pow(point(2), point(4)));
+    expect([m.cont, m.lo <= 5.2, m.hi >= 5.3]).toEqual([true, true, true]);
+    // 商が変わるときは連続でない
+    expect(INTERVAL_BUILTINS.mod(range(3.9, 4.1), point(4)).cont).toBe(false);
+  });
+
   it('段差をまたぐと連続でない', () => {
     expect(floor(range(0.5, 1.5)).cont).toBe(false);
     expect(floor(range(1.1, 1.5)).cont).toBe(true);

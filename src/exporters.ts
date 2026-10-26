@@ -1,16 +1,15 @@
-// 画像の書き出し（PNG、CMYK の TIFF）
+// 画像の書き出し（RGB の PNG、CMYK の TIFF）
 
+import { rgbToCmyk } from './engine/color';
 import { download } from './project';
 
-export function exportPng(canvas: HTMLCanvasElement) {
-  canvas.toBlob((blob) => blob && download(blob, 'photon.png'), 'image/png');
-}
+export { rgbToCmyk };
 
-// RGB → CMYK の単純な変換（ICC プロファイルによる色管理はしていない）
-export function rgbToCmyk(r: number, g: number, b: number): [number, number, number, number] {
-  const k = 1 - Math.max(r, g, b);
-  if (k >= 1) return [0, 0, 0, 1];
-  return [(1 - r - k) / (1 - k), (1 - g - k) / (1 - k), (1 - b - k) / (1 - k), k];
+// RGBA の画素を PNG にする
+export async function encodePng(img: ImageData): Promise<Blob> {
+  const c = new OffscreenCanvas(img.width, img.height);
+  c.getContext('2d')!.putImageData(img, 0, 0);
+  return c.convertToBlob({ type: 'image/png' });
 }
 
 // 非圧縮の CMYK TIFF を作る（PhotometricInterpretation = 5: Separated）
@@ -83,9 +82,12 @@ export function encodeCmykTiff(width: number, height: number, rgba: Uint8Clamped
   return buf;
 }
 
-export function exportCmykTiff(canvas: HTMLCanvasElement) {
-  const ctx = canvas.getContext('2d')!;
-  const { data } = ctx.getImageData(0, 0, canvas.width, canvas.height);
-  const tiff = encodeCmykTiff(canvas.width, canvas.height, data, Math.round(72 * (window.devicePixelRatio || 1)));
-  download(new Blob([tiff as BlobPart], { type: 'image/tiff' }), 'photon-cmyk.tif');
+// 色モードに合わせて保存する: RGB → PNG、CMYK → CMYK の TIFF
+export async function saveImage(img: ImageData, colorMode: 'rgb' | 'cmyk', name = 'photon') {
+  if (colorMode === 'cmyk') {
+    const tiff = encodeCmykTiff(img.width, img.height, img.data);
+    download(new Blob([tiff as BlobPart], { type: 'image/tiff' }), `${name}-cmyk.tif`);
+  } else {
+    download(await encodePng(img), `${name}.png`);
+  }
 }

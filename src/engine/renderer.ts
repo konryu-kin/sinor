@@ -1,5 +1,6 @@
 // Canvas 2D で格子・軸・グラフを描く。色マッピングは CPU か GPU（シェーダー）で描いて下に敷く。
 
+import { proofImage } from './color';
 import { counters, RecursionError } from './compiler';
 import { ShaderRenderer } from './gpu';
 import { range, type Iv } from './interval';
@@ -150,6 +151,14 @@ export function render(
       }
       addCost(stats, plot.rowId, n, n * Math.max(1, plot.cost) * factor, false);
     });
+  }
+
+  // CMYK モード: 描き終わった画面全体を、インクで刷ったときの色に置き換える
+  if (graph.colorMode === 'cmyk') {
+    const { width: cw, height: ch } = ctx.canvas;
+    const img = ctx.getImageData(0, 0, cw, ch);
+    proofImage(img.data);
+    ctx.putImageData(img, 0, 0);
   }
 
   stats.calls = counters.calls;
@@ -760,8 +769,15 @@ function drawImplicit(
       return;
     }
     if (size <= step) {
-      // 段差（floor など）や極をまたぐマスは、値が 0 を「飛び越えた」だけかもしれないので描かない
       if (r.cont) finest(px, py, size);
+      // 段差（floor など）や極をまたぐマスでは、線は値が 0 を「飛び越えた」だけかもしれないので引かない。
+      // 塗りだけの式は、捨てると段差に沿って隙間ができるので、マスの中央の値で塗るかどうか決める
+      else if (allRegion) {
+        const xc = toX(px + size / 2);
+        const yc = toY(py + size / 2);
+        evals += conds.length;
+        if (conds.every((c) => satisfies(c.fn(xc, yc, noNum), c.rel, eps))) inside.rect(px, py, size, size);
+      }
       return;
     }
     const half = size / 2;
