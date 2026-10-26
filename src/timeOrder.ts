@@ -20,15 +20,13 @@ export class Throughput {
   }
 }
 
-const SUP: Record<string, string> = { '-': '⁻', '0': '⁰', '1': '¹', '2': '²', '3': '³', '4': '⁴', '5': '⁵', '6': '⁶', '7': '⁷', '8': '⁸', '9': '⁹' };
-const sup = (n: number) => [...String(n)].map((c) => SUP[c] ?? c).join('');
-
-// 6.5×10⁷ のような書き方。1000 未満はそのまま
+// 6.5×10^7 のような書き方。1000 未満はそのまま。
+// 上付きの数字（10⁷）は小さくて読みにくいので ^ で書く
 export function sci(n: number): string {
   if (!Number.isFinite(n) || n < 1000) return String(Math.round(n));
   const k = Math.floor(Math.log10(n));
   const m = n / Math.pow(10, k);
-  return `${m.toFixed(1)}×10${sup(k)}`;
+  return `${m.toFixed(1)}×10^${k}`;
 }
 
 // 時間（ミリ秒）を、いちばん近い 10 のべきの桁で表す: 10ms、100µs、1s など
@@ -39,5 +37,13 @@ export function timeOrder(ms: number): string {
   if (k < 0) return `${Math.pow(10, k + 3)}µs`;
   if (k < 3) return `${Math.pow(10, k)}ms`;
   if (k < 6) return `${Math.pow(10, k - 3)}s`;
-  return `10${sup(k - 3)}s`;
+  return `10^${k - 3}s`;
+}
+
+// 回数を 48.2k のように短く表示する
+export function compact(n: number): string {
+  if (n >= 1e9) return (n / 1e9).toFixed(1) + 'G';
+  if (n >= 1e6) return (n / 1e6).toFixed(1) + 'M';
+  if (n >= 1e3) return (n / 1e3).toFixed(1) + 'k';
+  return String(Math.round(n));
 }

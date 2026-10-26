@@ -67,7 +67,9 @@ src/
     ExpressionList.tsx 右側の式の一覧
     FileTabs.tsx       ファイルのタブ
     GraphCanvas.tsx    左側のグラフ（ドラッグ・ズーム）
-    MetaPanel.tsx      左下のメタ情報と再生ボタン
+    MetaPanel.tsx      左下のメタ情報（計算量の内訳・設定・書き出し）
+    PlayBar.tsx        グラフの下の再生バー
+    StatusBar.tsx      いちばん下のステータスバー
     Timelapse.tsx      作業記録の再生
     StylePopover.tsx   行のスタイルのメニュー
     Splitter.tsx       パネルの境目（ドラッグで大きさを変える）

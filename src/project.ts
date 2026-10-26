@@ -15,6 +15,8 @@ export interface Snapshot {
 export interface Project {
   format: 'photon';
   version: 2;
+  // プロジェクトの名前。空なら無題（保存・書き出しのファイル名にも使う）
+  name: string;
   files: SourceFile[];
   active: string;
   view: View;
@@ -26,7 +28,8 @@ export interface Project {
 const STORAGE_KEY = 'photon:project';
 export const HISTORY_LIMIT = 500;
 
-export const PALETTE = ['#e5484d', '#3e63dd', '#30a46c', '#8e4ec6', '#f76b15', '#0d74ce'];
+// 行の色の順番（Ayu の色から、白地でも暗い地でも見える濃さのもの）
+export const PALETTE = ['#399ee6', '#e8833a', '#2e9e7c', '#a37acc', '#e65050', '#3a9fbf'];
 
 let nextId = 0;
 export const newId = () => `r${Date.now().toString(36)}${(nextId++).toString(36)}`;
@@ -68,6 +71,7 @@ export function newProject(): Project {
   return {
     format: 'photon',
     version: 2,
+    name: '',
     files: [
       { name: 'main', rows: SAMPLE_ROWS() },
       { name: PRELUDE, rows: PRELUDE_ROWS() },
@@ -111,16 +115,19 @@ const parseRows = (rows: unknown): Row[] =>
     style: sanitizeStyle(r.style),
   }));
 
-export function parseProject(text: string): Project {
+// 名前のないファイルを読み込んだときは、ファイル名（untitled.photon (1).json など）から名前を付ける
+export function parseProject(text: string, fileName?: string): Project {
   const data = JSON.parse(text);
   if (data?.format !== 'photon') throw new Error('photon のファイルではありません');
   const v = data.view ?? DEFAULT_VIEW;
   const view = { cx: +v.cx || 0, cy: +v.cy || 0, scale: +v.scale || 50 };
+  const name = sanitizeProjectName(typeof data.name === 'string' ? data.name : nameFromFile(fileName ?? ''));
 
   // version 1（ファイルが1つだけ）からの移行
   if (!Array.isArray(data.files)) {
     return {
       ...newProject(),
+      name,
       files: [
         { name: 'main', rows: parseRows(data.rows) },
         { name: PRELUDE, rows: PRELUDE_ROWS() },
@@ -138,11 +145,25 @@ export function parseProject(text: string): Project {
   const history: Snapshot[] = (Array.isArray(data.history) ? data.history : [])
     .filter((s: Snapshot) => typeof s?.time === 'number' && Array.isArray(s.rows))
     .slice(-HISTORY_LIMIT);
-  return { format: 'photon', version: 2, files, active, view, history, graph: sanitizeGraphStyle(data.graph) };
+  return { format: 'photon', version: 2, name, files, active, view, history, graph: sanitizeGraphStyle(data.graph) };
 }
 
 // ファイル名は import で書けるように英数字だけにする
 export const sanitizeName = (s: string) => s.replace(/[^a-zA-Z0-9]/g, '');
+
+// プロジェクトの名前は日本語も空白も使える。改行などの制御文字だけ除き、長すぎる分は切る
+export const sanitizeProjectName = (s: string) => s.replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 80);
+
+// 「untitled.photon (1).json」→「untitled」。名前のないファイルは空（無題）にする
+export function nameFromFile(fileName: string): string {
+  const base = fileName.replace(/\.json$/i, '').replace(/\s*\(\d+\)$/, '').replace(/\.photon$/i, '').replace(/\s*\(\d+\)$/, '');
+  return base === 'untitled' ? '' : base;
+}
+
+// 保存・書き出しのファイル名に使う形（Windows で使えない記号は _ に）
+export function fileBase(name: string): string {
+  return name.replace(/[\\/:*?"<>|]/g, '_').replace(/[. ]+$/, '') || 'untitled';
+}
 
 export function download(blob: Blob, filename: string) {
   const a = document.createElement('a');
@@ -153,5 +174,5 @@ export function download(blob: Blob, filename: string) {
 }
 
 export function downloadProject(p: Project) {
-  download(new Blob([JSON.stringify(p, null, 2)], { type: 'application/json' }), 'untitled.photon.json');
+  download(new Blob([JSON.stringify(p, null, 2)], { type: 'application/json' }), `${fileBase(p.name)}.photon.json`);
 }

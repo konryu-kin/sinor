@@ -4,6 +4,9 @@ import { ExpressionList } from './components/ExpressionList';
 import { FileTabs } from './components/FileTabs';
 import { GraphCanvas } from './components/GraphCanvas';
 import { MetaPanel } from './components/MetaPanel';
+import { PlayBar, SPEEDS } from './components/PlayBar';
+import { ProjectName } from './components/ProjectName';
+import { StatusBar } from './components/StatusBar';
 import { Splitter } from './components/Splitter';
 import { Timelapse } from './components/Timelapse';
 import { ToneEngine } from './engine/audio';
@@ -16,6 +19,7 @@ import { Throughput } from './timeOrder';
 import { initUndo, record, redo, undo, whereChanged } from './undo';
 import {
   downloadProject,
+  fileBase,
   HISTORY_LIMIT,
   loadProject,
   newId,
@@ -30,6 +34,7 @@ import {
 const initial = loadProject();
 
 export function App() {
+  const [name, setName] = useState(initial.name);
   const [files, setFiles] = useState<SourceFile[]>(initial.files);
   const [active, setActive] = useState(initial.active);
   const [view, setView] = useState<View>(initial.view);
@@ -112,9 +117,14 @@ export function App() {
 
   // 少し間をおいて自動保存
   useEffect(() => {
-    const id = setTimeout(() => saveProject({ format: 'photon', version: 2, files, active, view, history, graph }), 300);
+    const id = setTimeout(() => saveProject({ format: 'photon', version: 2, name, files, active, view, history, graph }), 300);
     return () => clearTimeout(id);
-  }, [files, active, view, history, graph]);
+  }, [name, files, active, view, history, graph]);
+
+  // タブの題名にもプロジェクトの名前を出す
+  useEffect(() => {
+    document.title = name ? `${name} — photon` : 'photon';
+  }, [name]);
 
   // 元に戻す / やり直し: 式・ファイル・グラフの設定が変わるたびに履歴に積む
   const undoRef = useRef(initUndo({ files, graph }));
@@ -331,7 +341,8 @@ export function App() {
 
   const importFile = async (file: File) => {
     try {
-      const p = parseProject(await file.text());
+      const p = parseProject(await file.text(), file.name);
+      setName(p.name);
       setFiles(p.files);
       setActive(p.active);
       setView(p.view);
@@ -351,6 +362,7 @@ export function App() {
   }, [stats]);
 
   return (
+    <div className="shell">
     <div
       ref={appRef}
       className={'app' + (layout.graphOnly ? ' graph-only' : '')}
@@ -392,6 +404,17 @@ export function App() {
             </button>
           </div>
         </div>
+        <PlayBar
+          playing={playing}
+          t={t}
+          speed={layout.speed}
+          tones={program.tones.length}
+          animated={program.animated}
+          onTogglePlay={togglePlay}
+          onResetTime={resetTime}
+          onSetTime={setTime}
+          onSpeedChange={(speed) => setLayout((l) => ({ ...l, speed }))}
+        />
         <Splitter
           orientation="horizontal"
           title="ドラッグでメタ情報の高さを変える（ダブルクリックで隠す / 出す）"
@@ -415,23 +438,16 @@ export function App() {
           canvasSize={canvasSize}
           step={step}
           mode={mode}
-          playing={playing}
-          t={t}
           onStepChange={setStep}
           maxDepth={maxDepth}
           onMaxDepthChange={setMaxDepth}
           tolExp={tolExp}
           onTolExpChange={setTolExp}
           onModeChange={setMode}
-          onTogglePlay={togglePlay}
-          onResetTime={resetTime}
-          onSetTime={setTime}
-          speed={layout.speed}
-          onSpeedChange={(speed) => setLayout((l) => ({ ...l, speed }))}
           graph={graph}
           onGraphChange={setGraph}
           onResetView={() => setView(DEFAULT_VIEW)}
-          onExport={() => downloadProject({ format: 'photon', version: 2, files, active, view, history, graph })}
+          onExport={() => downloadProject({ format: 'photon', version: 2, name, files, active, view, history, graph })}
           onImport={() => fileInput.current?.click()}
           onExportImage={() => setExporting('image')}
           onExportVideo={() => setExporting('video')}
@@ -463,6 +479,7 @@ export function App() {
       <section className="right">
         <header className="toolbar">
           <span className="logo">photon</span>
+          <ProjectName name={name} onChange={setName} />
           <FileTabs
             files={files}
             active={activeFile.name}
@@ -531,9 +548,21 @@ export function App() {
           history={history}
           files={files}
           options={source.options}
+          fileName={name ? fileBase(name) : 'photon'}
           onClose={() => setExporting(null)}
         />
       )}
+    </div>
+    <StatusBar
+      stats={stats}
+      program={program}
+      throughput={throughput.current}
+      mode={mode}
+      step={step}
+      tolExp={tolExp}
+      graph={graph}
+      onExport={() => setExporting('image')}
+    />
     </div>
   );
 }
@@ -552,7 +581,6 @@ interface Layout {
 }
 
 const LAYOUT_KEY = 'photon:layout';
-export const SPEEDS = [0.1, 0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2];
 const DEFAULT_LAYOUT: Layout = { left: 0.5, metaHeight: null, metaCollapsed: false, graphOnly: false, speed: 1 };
 
 function loadLayout(): Layout {

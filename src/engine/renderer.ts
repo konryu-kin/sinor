@@ -49,9 +49,10 @@ export interface RenderOptions {
 
 // 背景が暗いか明るいかで、格子・軸の色を変える
 export function graphTheme(dark: boolean) {
+  // 画面の色（Ayu Light / Ayu Mirage）に合わせる
   return dark
-    ? { bg: '#16181d', minor: '#23262d', major: '#30343c', axis: '#8b919c', label: '#8b919c' }
-    : { bg: '#ffffff', minor: '#f0f1f3', major: '#dfe1e5', axis: '#5f6670', label: '#5f6670' };
+    ? { bg: '#242936', minor: '#2a3040', major: '#353c4e', axis: '#6c7686', label: '#8a9199' }
+    : { bg: '#fcfcfc', minor: '#f0f1f3', major: '#e2e5e8', axis: '#a9aeb5', label: '#6b6e73' };
 }
 
 export interface RenderStats {

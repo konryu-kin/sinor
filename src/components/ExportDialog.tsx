@@ -28,6 +28,8 @@ interface Props {
   history: Snapshot[];
   files: SourceFile[];
   options: BuildOptions;
+  // 書き出すファイルの名前（拡張子なし）。プロジェクトの名前から作る
+  fileName: string;
   onClose: () => void;
 }
 
@@ -128,7 +130,7 @@ export function ExportDialog(p: Props) {
     run(async () => {
       setProgress({ done: 0, total: 1, phase: '描いています' });
       const img = await shoot(p.t, cmyk);
-      await saveImage(img, p.graph.colorMode);
+      await saveImage(img, p.graph.colorMode, p.fileName);
       return cmyk ? 'CMYK の TIFF で書き出しました' : 'PNG で書き出しました';
     });
 
@@ -164,7 +166,7 @@ export function ExportDialog(p: Props) {
       }
       // コマ i の t。再生の速さも反映する
       const getFrame = async (i: number) => ({ image: await shoot(t0 + (i / fps) * p.speed), durationUs: us });
-      return encode(frames, getFrame, audio, signal, 'photon');
+      return encode(frames, getFrame, audio, signal, p.fileName);
     });
 
   const exportTimelapse = () =>
@@ -181,7 +183,7 @@ export function ExportDialog(p: Props) {
         const durationUs = (frameMs + (i === n - 1 ? holdSec * 1000 : 0)) * 1000;
         return { image, durationUs };
       };
-      return encode(n, getFrame, null, signal, 'photon-timelapse');
+      return encode(n, getFrame, null, signal, `${p.fileName}-timelapse`);
     });
 
   const busy = progress !== null;

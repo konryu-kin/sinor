@@ -11,13 +11,13 @@ describe('時間のオーダー', () => {
     expect(timeOrder(8)).toBe('10ms');
     expect(timeOrder(120)).toBe('100ms');
     expect(timeOrder(2500)).toBe('1s');
-    expect(timeOrder(2e7)).toBe('10⁴s');
+    expect(timeOrder(2e7)).toBe('10^4s');
     expect(timeOrder(0)).toBe('—');
   });
 
   it('演算数の書き方', () => {
     expect(sci(512)).toBe('512');
-    expect(sci(65_000_000)).toBe('6.5×10⁷');
+    expect(sci(65_000_000)).toBe('6.5×10^7');
   });
 
   it('速さは実測からならす', () => {

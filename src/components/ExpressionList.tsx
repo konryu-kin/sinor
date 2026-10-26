@@ -30,13 +30,6 @@ export function ExpressionList(props: Props) {
         <div key={row.id} className={'expr-row' + (props.focusId === row.id ? ' focused' : '')}>
           <div className="expr-gutter">
             <span className="expr-index">{i + 1}</span>
-            <button
-              className={'expr-color' + (row.hidden ? ' hidden' : '')}
-              style={{ '--c': row.color } as React.CSSProperties}
-              title={row.hidden ? '表示する' : '非表示にする'}
-              disabled={props.readOnly}
-              onClick={() => props.onToggleHidden(row.id)}
-            />
             {!props.readOnly && (
               <button className="expr-style" title="スタイル（色・線・点）" onClick={() => setStyling(styling === row.id ? null : row.id)}>
                 ◐
@@ -51,6 +44,14 @@ export function ExpressionList(props: Props) {
               />
             )}
           </div>
+          <button
+            className={'expr-color' + (row.hidden ? ' hidden' : '')}
+            style={{ '--c': row.color } as React.CSSProperties}
+            title={row.hidden ? '表示する' : '非表示にする'}
+            aria-label={row.hidden ? `${i + 1} 行目を表示する` : `${i + 1} 行目を非表示にする`}
+            disabled={props.readOnly}
+            onClick={() => props.onToggleHidden(row.id)}
+          />
           <div className="expr-body">
             <MathInput
               value={row.latex}

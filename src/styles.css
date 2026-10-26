@@ -1,27 +1,43 @@
+/* 色はエディタのテーマ Ayu にそろえる（明るい画面は Ayu Light、暗い画面は Ayu Mirage） */
 :root {
-  --bg: #ffffff;
-  --panel: #f7f8fa;
-  --border: #e3e5e8;
-  --text: #1c1f24;
-  --muted: #6b717c;
-  --accent: #3e63dd;
-  --error: #d1343a;
-  --warn: #b36b00;
-  --focus-bg: #eef2ff;
+  --bg: #fcfcfc;
+  --panel: #f8f9fa;
+  --bar: #f3f4f5;
+  --border: #e6e8eb;
+  --text: #5c6166;
+  --strong: #3d4146;
+  --muted: #6b6e73;
+  --accent: #fa8d3e;
+  /* アクセントの色で書く文字（白地で読める濃さ） */
+  --accent-text: #b85d1a;
+  --on-accent: #ffffff;
+  --keyword: #e8833a;
+  --ok: #2e9e7c;
+  --error: #e65050;
+  --warn: #a86d00;
+  --focus-bg: #f3f4f5;
+  --mono: 'JetBrains Mono', 'Cascadia Code', Consolas, ui-monospace, 'SF Mono', monospace;
+  --sans: system-ui, -apple-system, 'Segoe UI', 'Hiragino Sans', 'Yu Gothic UI', 'Noto Sans JP', sans-serif;
   color-scheme: light;
 }
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --bg: #16181d;
-    --panel: #1d2026;
-    --border: #2c3038;
-    --text: #e6e8eb;
-    --muted: #9198a3;
-    --accent: #7b9bff;
-    --error: #ff6b6f;
-    --warn: #f0b04a;
-    --focus-bg: #222838;
+    --bg: #242936;
+    --panel: #1f2430;
+    --bar: #1c212b;
+    --border: #343b4c;
+    --text: #cccac2;
+    --strong: #e6e1cf;
+    --muted: #8a9199;
+    --accent: #ffcc66;
+    --accent-text: #ffcc66;
+    --on-accent: #1f2430;
+    --keyword: #ffad66;
+    --ok: #87d96c;
+    --error: #ff6666;
+    --warn: #ffd173;
+    --focus-bg: #2b3140;
     color-scheme: dark;
   }
 }
@@ -40,22 +56,31 @@ body,
 body {
   background: var(--bg);
   color: var(--text);
-  font-family: system-ui, -apple-system, 'Segoe UI', 'Hiragino Sans', 'Yu Gothic UI', sans-serif;
-  font-size: 14px;
+  font-family: var(--sans);
+  font-size: 13px;
 }
 
 button,
-select {
+select,
+input {
   font: inherit;
   color: inherit;
+}
+
+/* 画面全体: 上に作業の領域、いちばん下にステータスバー */
+.shell {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
 }
 
 /* 左: 出力 + メタ情報、右: 式 */
 .app {
   display: grid;
   /* --left はグラフ側の幅（境目のドラッグで変わる） */
-  grid-template-columns: var(--left, 50%) 6px minmax(0, 1fr);
-  height: 100%;
+  grid-template-columns: var(--left, 50%) 1px minmax(0, 1fr);
+  flex: 1;
+  min-height: 0;
   overflow: hidden;
 }
 
@@ -95,18 +120,17 @@ select {
 
 /* メタ情報 */
 .meta {
-  border-top: 1px solid var(--border);
-  padding: 10px 14px;
+  padding: 16px 20px;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 14px;
   background: var(--panel);
 }
 
 .meta-stats {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 6px 16px;
+  gap: 12px 20px;
   margin: 0;
 }
 
@@ -120,7 +144,9 @@ select {
 }
 
 .meta-stats dd {
-  margin: 0;
+  margin: 2px 0 0;
+  font-family: var(--mono);
+  font-size: 12px;
   font-variant-numeric: tabular-nums;
 }
 
@@ -148,27 +174,34 @@ select {
   background: var(--bg);
   border: 1px solid var(--border);
   border-radius: 6px;
-  padding: 4px 8px;
+  height: 28px;
+  padding: 0 10px;
   font-size: 12px;
   cursor: pointer;
 }
 
-.meta-controls button:hover {
+.meta-controls button:hover,
+.meta-controls select:hover {
   border-color: var(--accent);
 }
 
-/* 式の一覧 */
+/* 式の一覧（エディタのように行番号を左に） */
 .toolbar {
   display: flex;
-  align-items: baseline;
+  align-items: flex-end;
   gap: 12px;
-  padding: 10px 14px;
+  height: 44px;
+  padding: 0 12px 0 16px;
   border-bottom: 1px solid var(--border);
 }
 
 .logo {
-  font-weight: 700;
-  letter-spacing: 0.04em;
+  align-self: center;
+  font-family: var(--mono);
+  font-weight: 500;
+  font-size: 13px;
+  color: var(--strong);
+  letter-spacing: 0.02em;
 }
 
 .hint {
@@ -180,6 +213,8 @@ select {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+  background: var(--bg);
+  padding-top: 8px;
   /* スタイルのメニューを開いたときのために、最後の行の下に余白をとる */
   padding-bottom: 240px;
 }
@@ -187,33 +222,43 @@ select {
 .expr-row {
   display: flex;
   align-items: flex-start;
-  border-bottom: 1px solid var(--border);
-  background: var(--bg);
+  padding: 8px 0;
 }
 
 .expr-row.focused {
   background: var(--focus-bg);
+  box-shadow: inset 2px 0 0 var(--accent);
 }
 
+/* 行番号と、その下のスタイルのボタン */
 .expr-gutter {
-  width: 44px;
+  width: 48px;
   flex-shrink: 0;
   display: flex;
   flex-direction: column;
-  align-items: center;
-  gap: 4px;
-  padding: 8px 0;
-  border-right: 1px solid var(--border);
+  align-items: flex-end;
+  gap: 2px;
+  padding: 10px 10px 0 0;
 }
 
 .expr-index {
-  font-size: 11px;
+  font-family: var(--mono);
+  font-size: 12px;
+  line-height: 18px;
   color: var(--muted);
 }
 
+.expr-row.focused .expr-index {
+  color: var(--strong);
+  font-weight: 500;
+}
+
+/* 行の色（塗りつぶし = 表示、輪だけ = 非表示） */
 .expr-color {
-  width: 18px;
-  height: 18px;
+  flex-shrink: 0;
+  width: 14px;
+  height: 14px;
+  margin-top: 12px;
   border-radius: 50%;
   border: 2px solid var(--c);
   background: var(--c);
@@ -228,7 +273,7 @@ select {
 .expr-body {
   flex: 1;
   min-width: 0;
-  padding: 6px 4px 6px 10px;
+  padding: 0 4px 0 12px;
 }
 
 .math-input math-field {
@@ -238,8 +283,11 @@ select {
   border: none;
   outline: none;
   background: transparent;
-  color: var(--text);
+  color: var(--strong);
   padding: 4px 0;
+  --caret-color: var(--accent);
+  --selection-background-color: color-mix(in srgb, var(--accent) 22%, transparent);
+  --selection-color: var(--strong);
 }
 
 math-field::part(menu-toggle) {
@@ -247,9 +295,10 @@ math-field::part(menu-toggle) {
 }
 
 .expr-note {
+  font-family: var(--mono);
   font-size: 12px;
   color: var(--muted);
-  padding-bottom: 2px;
+  padding: 2px 0;
 }
 
 .expr-note.error {
@@ -281,25 +330,31 @@ math-field::part(menu-toggle) {
 }
 
 .expr-add {
-  margin: 10px 14px;
+  margin: 12px 20px 12px 48px;
   background: none;
   border: 1px dashed var(--border);
-  border-radius: 6px;
-  padding: 8px;
-  width: calc(100% - 28px);
-  color: var(--muted);
+  border-radius: 8px;
+  height: 40px;
+  width: calc(100% - 68px);
+  color: var(--text);
   cursor: pointer;
 }
 
 .expr-add:hover {
   border-color: var(--accent);
-  color: var(--accent);
+  color: var(--accent-text);
 }
 
 @media (max-width: 800px) {
+  .shell {
+    height: auto;
+    min-height: 100%;
+  }
+
   .app {
     grid-template-columns: 1fr;
     grid-template-rows: 55vh auto;
+    flex: none;
     height: auto;
     overflow: visible;
   }
@@ -315,20 +370,27 @@ math-field::part(menu-toggle) {
   overflow: hidden;
 }
 
+/* エディタのようなタブ。選んでいるタブは上にアクセントの線 */
 .tabs {
   display: flex;
+  align-items: flex-end;
   gap: 2px;
   min-width: 0;
   overflow-x: auto;
   flex: 1;
+  align-self: stretch;
 }
 
 .tab {
   display: flex;
   align-items: center;
-  gap: 4px;
-  padding: 4px 10px;
-  border-radius: 6px;
+  gap: 6px;
+  height: 36px;
+  padding: 0 14px;
+  border: 1px solid transparent;
+  border-bottom: none;
+  border-radius: 6px 6px 0 0;
+  font-family: var(--mono);
   font-size: 12px;
   color: var(--muted);
   cursor: pointer;
@@ -337,13 +399,16 @@ math-field::part(menu-toggle) {
 }
 
 .tab:hover {
-  background: var(--bg);
+  color: var(--text);
 }
 
 .tab.active {
+  position: relative;
+  top: 1px;
   background: var(--bg);
-  color: var(--text);
-  box-shadow: inset 0 -2px 0 var(--accent);
+  color: var(--strong);
+  border-color: var(--border);
+  box-shadow: inset 0 2px 0 var(--accent);
 }
 
 .tab.prelude {
@@ -360,46 +425,80 @@ math-field::part(menu-toggle) {
 }
 
 .tab-add {
-  font-size: 14px;
+  height: 36px;
+  font-size: 15px;
+}
+
+.tab-close:hover,
+.tab-add:hover {
+  color: var(--accent-text);
 }
 
 .subbar {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 6px 14px;
-  font-size: 12px;
+  padding: 8px 16px 8px 48px;
+  font-size: 11px;
   color: var(--muted);
-  border-bottom: 1px solid var(--border);
+  background: var(--bg);
 }
 
 .subbar button,
 .timelapse button,
-.meta-play button {
+.play-bar button {
   background: var(--bg);
   border: 1px solid var(--border);
   border-radius: 6px;
-  padding: 3px 8px;
+  height: 28px;
+  padding: 0 10px;
   font-size: 12px;
   cursor: pointer;
 }
 
 .subbar button:hover,
 .timelapse button:hover,
-.meta-play button:hover {
+.play-bar button:hover {
   border-color: var(--accent);
 }
 
-/* 再生 */
-.meta-play {
+/* グラフの下の再生バー */
+.play-bar {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 12px;
   flex-wrap: wrap;
+  min-height: 52px;
+  padding: 8px 20px;
+  border-top: 1px solid var(--border);
+  background: var(--panel);
 }
 
-.meta-play .play {
-  min-width: 72px;
+.play-bar button.play {
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: var(--accent);
+  color: var(--on-accent);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.play-bar button.play:hover {
+  filter: brightness(1.06);
+}
+
+.play-bar select.speed {
+  height: 28px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 0 6px;
+  font-family: var(--mono);
+  font-size: 12px;
 }
 
 .meta-t {
@@ -465,18 +564,32 @@ math-field::part(menu-toggle) {
 .meta-t {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 8px;
+  font-family: var(--mono);
+}
+
+.meta-t .t-var {
+  font-family: 'Times New Roman', 'STIX Two Text', serif;
+  font-style: italic;
+  font-size: 17px;
 }
 
 .meta-t input {
-  width: 72px;
-  font: inherit;
+  width: 76px;
+  height: 28px;
+  font-family: var(--mono);
+  font-size: 13px;
   font-variant-numeric: tabular-nums;
   background: var(--bg);
-  color: var(--text);
+  color: var(--strong);
   border: 1px solid var(--border);
   border-radius: 6px;
-  padding: 2px 6px;
+  padding: 0 8px;
+}
+
+.meta-t input:focus {
+  outline: none;
+  border-color: var(--accent);
 }
 
 /* グラフの表示設定 */
@@ -682,21 +795,62 @@ math-field::part(menu-toggle) {
   pointer-events: none;
 }
 
-/* パネルの境目 */
+/* パネルの境目。見た目は 1px の線で、つかめる幅は前後 4px ずつ広げる */
 .splitter {
+  position: relative;
+  z-index: 5;
   background: var(--border);
   touch-action: none;
   transition: background 0.15s;
   flex-shrink: 0;
 }
 
+.splitter::after {
+  content: '';
+  position: absolute;
+}
+
 .splitter.vertical {
   cursor: col-resize;
 }
 
+.splitter.vertical::after {
+  inset: 0 -4px;
+}
+
+/* 上下の境目（再生バーとメタ情報の間）は、つかめることがわかるように
+   少し太くして、真ん中に取っ手の線を描く */
 .splitter.horizontal {
-  height: 5px;
+  height: 10px;
   cursor: row-resize;
+  background: var(--panel);
+  border-top: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
+}
+
+.splitter.horizontal::before {
+  content: '';
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 36px;
+  height: 3px;
+  border-radius: 2px;
+  background: var(--muted);
+  opacity: 0.45;
+  transform: translate(-50%, -50%);
+  transition: opacity 0.15s, background 0.15s, width 0.15s;
+}
+
+.splitter.horizontal::after {
+  inset: -3px 0;
+}
+
+.splitter.horizontal:hover::before,
+body.resizing-y .splitter.horizontal::before {
+  opacity: 1;
+  width: 48px;
+  background: var(--on-accent);
 }
 
 .splitter:hover,
@@ -730,12 +884,12 @@ body.resizing-y * {
 
 .graph-tools {
   position: absolute;
-  top: 8px;
-  left: 8px;
+  top: 14px;
+  left: 14px;
   z-index: 2;
   display: flex;
-  gap: 4px;
-  opacity: 0.55;
+  gap: 6px;
+  opacity: 0.6;
   transition: opacity 0.15s;
 }
 
@@ -745,10 +899,11 @@ body.resizing-y * {
 }
 
 .graph-tools button {
-  background: var(--panel);
+  background: var(--bg);
   border: 1px solid var(--border);
   border-radius: 6px;
-  padding: 3px 8px;
+  height: 28px;
+  padding: 0 10px;
   font-size: 12px;
   cursor: pointer;
 }
@@ -787,12 +942,58 @@ body.resizing-y * {
   display: none;
 }
 
-.meta-play select.speed {
-  background: var(--bg);
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  padding: 3px 4px;
-  font-size: 12px;
+/* いちばん下のステータスバー（エディタのように計算の状況を1行で） */
+.status-bar {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  height: 28px;
+  flex-shrink: 0;
+  padding: 0 14px;
+  background: var(--bar);
+  border-top: 1px solid var(--border);
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.status-bar .sb-dot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  margin-right: 6px;
+  border-radius: 50%;
+  background: var(--ok);
+}
+
+.status-bar .sb-dot.main {
+  background: var(--warn);
+}
+
+.status-bar .sb-err {
+  color: var(--error);
+}
+
+.status-bar button {
+  border: none;
+  background: none;
+  padding: 0;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+}
+
+.status-bar button:hover {
+  color: var(--accent-text);
+}
+
+/* 狭い画面では細かい項目を省く */
+@media (max-width: 800px) {
+  .status-bar .sb-wide {
+    display: none;
+  }
 }
 
 /* 書き出しのダイアログ */
@@ -923,4 +1124,35 @@ body.resizing-y * {
 
 .dialog-progress progress {
   width: 140px;
+}
+
+/* ロゴの横のプロジェクトの名前（クリックで書き換え） */
+.project-name {
+  align-self: center;
+  min-width: 0;
+  max-width: 220px;
+  height: 26px;
+  padding: 0 6px;
+  margin-left: -6px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--strong);
+  font-family: var(--sans);
+  font-size: 13px;
+  text-overflow: ellipsis;
+}
+
+.project-name::placeholder {
+  color: var(--muted);
+}
+
+.project-name:hover {
+  border-color: var(--border);
+}
+
+.project-name:focus {
+  outline: none;
+  border-color: var(--accent);
+  background: var(--bg);
 }

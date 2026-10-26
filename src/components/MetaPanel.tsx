@@ -1,8 +1,7 @@
 import type { Program } from '../engine/program';
-import { useState } from 'react';
 import type { RenderMode, RenderStats, View } from '../engine/renderer';
 import type { GraphStyle } from '../engine/style';
-import { sci, timeOrder, type Throughput } from '../timeOrder';
+import { compact, sci, timeOrder, type Throughput } from '../timeOrder';
 
 interface Props {
   stats: RenderStats | null;
@@ -11,8 +10,6 @@ interface Props {
   canvasSize: { w: number; h: number };
   step: number;
   mode: RenderMode;
-  playing: boolean;
-  t: number;
   onStepChange: (step: number) => void;
   maxDepth: number;
   onMaxDepthChange: (depth: number) => void;
@@ -20,12 +17,6 @@ interface Props {
   tolExp: number | null;
   onTolExpChange: (exp: number | null) => void;
   onModeChange: (mode: RenderMode) => void;
-  onTogglePlay: () => void;
-  onResetTime: () => void;
-  onSetTime: (t: number) => void;
-  // 再生の速さ
-  speed: number;
-  onSpeedChange: (speed: number) => void;
   graph: GraphStyle;
   onGraphChange: (g: GraphStyle) => void;
   onResetView: () => void;
@@ -89,29 +80,6 @@ export function MetaPanel(p: Props) {
 
   return (
     <div className="meta">
-      <div className="meta-play">
-        <button className="play" onClick={p.onTogglePlay} title="時間 t を進める（音も鳴ります）">
-          {p.playing ? '⏸ 停止' : '▶ 再生'}
-        </button>
-        <TimeInput t={p.t} onSet={p.onSetTime} />
-        <select
-          className="speed"
-          value={p.speed}
-          onChange={(e) => p.onSpeedChange(Number(e.target.value))}
-          title="再生の速さ（等倍 = 1秒で t が 1 進む）"
-        >
-          {[0.1, 0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2].map((v) => (
-            <option key={v} value={v}>
-              {v === 1 ? '等倍' : `×${v}`}
-            </option>
-          ))}
-        </select>
-        <button onClick={p.onResetTime} title="t を 0 に戻す">
-          ⟲
-        </button>
-        {p.program.tones.length > 0 && <span className="meta-hint">音 {p.program.tones.length} 個</span>}
-        {!p.program.animated && <span className="meta-hint">（t を使う式がないので画面は変わりません）</span>}
-      </div>
       <dl className="meta-stats">
         <div>
           <dt>描画時間</dt>
@@ -253,50 +221,6 @@ export function MetaPanel(p: Props) {
   );
 }
 
-// t の入力欄。編集していないときは今の t を表示し、Enter か欄の外に出たときに設定する
-function TimeInput({ t, onSet }: { t: number; onSet: (t: number) => void }) {
-  const [draft, setDraft] = useState<string | null>(null);
-  const commit = () => {
-    if (draft !== null) {
-      const v = Number(draft);
-      if (draft.trim() !== '' && Number.isFinite(v)) onSet(v);
-    }
-    setDraft(null);
-  };
-  return (
-    <label className="meta-t" title="数値を入力して Enter（↑↓ で ±0.1、Shift で ±1）。式の入力中でなければ Space で再生、← → で t を動かせます">
-      t =
-      <input
-        type="number"
-        step={0.1}
-        value={draft ?? String(Math.round(t * 100) / 100)}
-        onFocus={(e) => {
-          setDraft(String(Math.round(t * 1000) / 1000));
-          e.target.select();
-        }}
-        onChange={(e) => setDraft(e.target.value)}
-        onBlur={commit}
-        onKeyDown={(e) => {
-          if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
-            // ↑↓ は打ちかけの値から増減して、すぐ反映する
-            e.preventDefault();
-            const base = Number(draft ?? t);
-            const v = Math.round(((Number.isFinite(base) ? base : t) + (e.key === 'ArrowUp' ? 1 : -1) * (e.shiftKey ? 1 : 0.1)) * 1000) / 1000;
-            setDraft(String(v));
-            onSet(v);
-          } else if (e.key === 'Enter') {
-            commit();
-            (e.target as HTMLInputElement).blur();
-          } else if (e.key === 'Escape') {
-            setDraft(null);
-            (e.target as HTMLInputElement).blur();
-          }
-        }}
-      />
-    </label>
-  );
-}
-
 // グラフ全体の表示設定（格子・軸・目盛り・背景）
 function GraphSettings({ graph, onChange }: { graph: GraphStyle; onChange: (g: GraphStyle) => void }) {
   const toggle = (key: 'grid' | 'minorGrid' | 'axes' | 'labels', label: string) => (
@@ -331,11 +255,4 @@ const TOL_MIN = -15;
 
 function fmt(v: number, digits: number): string {
   return String(parseFloat(v.toPrecision(digits)));
-}
-
-function compact(n: number): string {
-  if (n >= 1e9) return (n / 1e9).toFixed(1) + 'G';
-  if (n >= 1e6) return (n / 1e6).toFixed(1) + 'M';
-  if (n >= 1e3) return (n / 1e3).toFixed(1) + 'k';
-  return String(Math.round(n));
 }
