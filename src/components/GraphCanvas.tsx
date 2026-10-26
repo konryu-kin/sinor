@@ -71,35 +71,38 @@ export function GraphCanvas(props: Props) {
   const reqId = useRef(0);
   const version = useRef(0);
   // 最新の表示範囲と背景色（届いた画像を、今の表示範囲に合わせて貼るため）
-  const latest = useRef({ view, bg: '#fff' });
+  const latest = useRef({ view, size, bg: '#fff' });
   latest.current = {
     view,
+    size,
     bg: graphTheme(graph.background === 'auto' ? dark : graph.background === 'dark').bg,
   };
 
-  // 画像を今の表示範囲に合わせて貼る。表示範囲が描いたときと違えば、ずらして拡大・縮小する
+  // 画像を今の表示範囲・大きさに合わせて貼る。描いたときと違えば、ずらして拡大・縮小する
+  // （パネルの大きさを変えた直後も、引き伸ばさずに前の画像を正しい位置に置いておく）
   const paint = (f: Frame) => {
     const c = canvas.current;
     if (!c) return;
     const dpr = window.devicePixelRatio || 1;
-    const [cw, ch] = [Math.round(f.w * dpr), Math.round(f.h * dpr)];
+    const { view: v, size: cur } = latest.current;
+    const [W, H] = cur.w > 0 ? [cur.w, cur.h] : [f.w, f.h];
+    const [cw, ch] = [Math.round(W * dpr), Math.round(H * dpr)];
     if (c.width !== cw || c.height !== ch) {
       c.width = cw;
       c.height = ch;
     }
     const ctx = c.getContext('2d')!;
-    const v = latest.current.view;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    if (v.cx === f.view.cx && v.cy === f.view.cy && v.scale === f.view.scale) {
+    if (v.cx === f.view.cx && v.cy === f.view.cy && v.scale === f.view.scale && W === f.w && H === f.h) {
       ctx.drawImage(f.bitmap, 0, 0, f.w, f.h);
       return;
     }
-    // 描いたときの表示範囲 f.view の画面座標を、今の表示範囲 v の画面座標に写す
+    // 描いたときの画面座標（中央が f.view）を、今の画面座標（中央が v）に写す
     const k = v.scale / f.view.scale;
-    const dx = (-f.w / 2) * k + f.w / 2 + (f.view.cx - v.cx) * v.scale;
-    const dy = (-f.h / 2) * k + f.h / 2 - (f.view.cy - v.cy) * v.scale;
+    const dx = (-f.w / 2) * k + W / 2 + (f.view.cx - v.cx) * v.scale;
+    const dy = (-f.h / 2) * k + H / 2 - (f.view.cy - v.cy) * v.scale;
     ctx.fillStyle = latest.current.bg;
-    ctx.fillRect(0, 0, f.w, f.h);
+    ctx.fillRect(0, 0, W, H);
     ctx.drawImage(f.bitmap, dx, dy, f.w * k, f.h * k);
   };
 

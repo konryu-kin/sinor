@@ -69,6 +69,7 @@ src/
     MetaPanel.tsx      左下のメタ情報と再生ボタン
     Timelapse.tsx      作業記録の再生
     StylePopover.tsx   行のスタイルのメニュー
+    Splitter.tsx       パネルの境目（ドラッグで大きさを変える）
   App.tsx              全体の状態とレイアウト
   render.worker.ts     描画用の Web Worker（Worker の中でプログラムを組み立てて描く）
   renderProtocol.ts    Worker とやりとりするメッセージの型

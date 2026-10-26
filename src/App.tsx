@@ -3,6 +3,7 @@ import { ExpressionList } from './components/ExpressionList';
 import { FileTabs } from './components/FileTabs';
 import { GraphCanvas } from './components/GraphCanvas';
 import { MetaPanel } from './components/MetaPanel';
+import { Splitter } from './components/Splitter';
 import { Timelapse } from './components/Timelapse';
 import { ToneEngine } from './engine/audio';
 import { clock, DEFAULT_MAX_DEPTH } from './engine/compiler';
@@ -47,6 +48,30 @@ export function App() {
   const [timelapse, setTimelapse] = useState<number | null>(null);
   const dark = usePrefersDark();
   const fileInput = useRef<HTMLInputElement>(null);
+  const appRef = useRef<HTMLDivElement>(null);
+  const leftRef = useRef<HTMLElement>(null);
+  const graphAreaRef = useRef<HTMLDivElement>(null);
+  const [layout, setLayout] = useState<Layout>(loadLayout);
+  useEffect(() => saveLayout(layout), [layout]);
+  const [fullscreen, setFullscreen] = useState(false);
+  useEffect(() => {
+    const on = () => setFullscreen(document.fullscreenElement === graphAreaRef.current);
+    document.addEventListener('fullscreenchange', on);
+    return () => document.removeEventListener('fullscreenchange', on);
+  }, []);
+  // Esc でグラフだけの表示から戻る（全画面はブラウザが Esc で戻す）
+  useEffect(() => {
+    if (!layout.graphOnly) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !document.fullscreenElement) setLayout((l) => ({ ...l, graphOnly: false }));
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [layout.graphOnly]);
+  const toggleFullscreen = () => {
+    if (document.fullscreenElement) document.exitFullscreen();
+    else graphAreaRef.current?.requestFullscreen().catch(() => {});
+  };
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const audio = useRef<ToneEngine | null>(null);
   audio.current ??= new ToneEngine();
@@ -272,8 +297,13 @@ export function App() {
   }, [stats]);
 
   return (
-    <div className="app">
-      <section className="left">
+    <div
+      ref={appRef}
+      className={'app' + (layout.graphOnly ? ' graph-only' : '')}
+      style={{ '--left': `${layout.left * 100}%` } as React.CSSProperties}
+    >
+      <section className="left" ref={leftRef}>
+        <div className="graph-area" ref={graphAreaRef}>
         <GraphCanvas
           view={view}
           onViewChange={onViewChange}
@@ -287,6 +317,40 @@ export function App() {
           canvasRef={canvasRef}
           onStats={onStats}
         />
+          <div className="graph-tools">
+            {!layout.graphOnly && (
+              <button
+                onClick={() => setLayout((l) => ({ ...l, metaCollapsed: !l.metaCollapsed }))}
+                title={layout.metaCollapsed ? 'メタ情報を出す' : 'メタ情報を隠す'}
+              >
+                {layout.metaCollapsed ? '▴ メタ情報' : '▾ メタ情報'}
+              </button>
+            )}
+            <button
+              onClick={() => setLayout((l) => ({ ...l, graphOnly: !l.graphOnly }))}
+              title={layout.graphOnly ? '元の表示に戻す（Esc）' : '式とメタ情報を隠して、グラフだけにする'}
+            >
+              {layout.graphOnly ? '⤡ 戻す' : '⤢ 最大化'}
+            </button>
+            <button onClick={toggleFullscreen} title="グラフを画面いっぱいに表示（Esc で戻る）">
+              {fullscreen ? '✕ 全画面を終了' : '⛶ 全画面'}
+            </button>
+          </div>
+        </div>
+        <Splitter
+          orientation="horizontal"
+          title="ドラッグでメタ情報の高さを変える（ダブルクリックで隠す / 出す）"
+          onDrag={(y) => {
+            const rect = leftRef.current!.getBoundingClientRect();
+            const height = Math.min(Math.max(rect.bottom - y, 60), rect.height - 120);
+            setLayout((l) => ({ ...l, metaHeight: height, metaCollapsed: false }));
+          }}
+          onDoubleClick={() => setLayout((l) => ({ ...l, metaCollapsed: !l.metaCollapsed }))}
+        />
+        <div
+          className={'meta-wrap' + (layout.metaCollapsed ? ' collapsed' : '')}
+          style={layout.metaHeight ? { height: layout.metaHeight } : undefined}
+        >
         <MetaPanel
           stats={stats}
           throughput={throughput.current}
@@ -316,6 +380,7 @@ export function App() {
           onExportCmyk={() => canvasRef.current && exportCmykTiff(canvasRef.current)}
           onTimelapse={() => setTimelapse(timelapse === null ? Math.max(0, history.length - 1) : null)}
         />
+        </div>
         <input
           ref={fileInput}
           type="file"
@@ -328,6 +393,16 @@ export function App() {
           }}
         />
       </section>
+      <Splitter
+        orientation="vertical"
+        title="ドラッグでグラフと式の幅を変える（ダブルクリックで半分ずつに戻す）"
+        onDrag={(x) => {
+          const rect = appRef.current!.getBoundingClientRect();
+          const left = Math.min(Math.max((x - rect.left) / rect.width, 0.2), 0.85);
+          setLayout((l) => ({ ...l, left }));
+        }}
+        onDoubleClick={() => setLayout((l) => ({ ...l, left: 0.5 }))}
+      />
       <section className="right">
         <header className="toolbar">
           <span className="logo">photon</span>
@@ -384,6 +459,43 @@ export function App() {
       </section>
     </div>
   );
+}
+
+// パネルの大きさ（この端末だけの設定なので、プロジェクトではなくブラウザに保存する）
+interface Layout {
+  // 左（グラフ側）の幅の割合
+  left: number;
+  // メタ情報の高さ（px）。null は中身に合わせる
+  metaHeight: number | null;
+  metaCollapsed: boolean;
+  // 式とメタ情報を隠してグラフだけにする
+  graphOnly: boolean;
+}
+
+const LAYOUT_KEY = 'photon:layout';
+const DEFAULT_LAYOUT: Layout = { left: 0.5, metaHeight: null, metaCollapsed: false, graphOnly: false };
+
+function loadLayout(): Layout {
+  try {
+    const raw = JSON.parse(localStorage.getItem(LAYOUT_KEY) ?? 'null');
+    if (!raw || typeof raw !== 'object') return DEFAULT_LAYOUT;
+    return {
+      left: typeof raw.left === 'number' ? Math.min(Math.max(raw.left, 0.2), 0.85) : 0.5,
+      metaHeight: typeof raw.metaHeight === 'number' ? raw.metaHeight : null,
+      metaCollapsed: raw.metaCollapsed === true,
+      graphOnly: raw.graphOnly === true,
+    };
+  } catch {
+    return DEFAULT_LAYOUT;
+  }
+}
+
+function saveLayout(l: Layout) {
+  try {
+    localStorage.setItem(LAYOUT_KEY, JSON.stringify(l));
+  } catch {
+    // 保存できなくても動作は続ける
+  }
 }
 
 function usePrefersDark(): boolean {

@@ -53,15 +53,18 @@ select {
 /* 左: 出力 + メタ情報、右: 式 */
 .app {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  /* --left はグラフ側の幅（境目のドラッグで変わる） */
+  grid-template-columns: var(--left, 50%) 6px minmax(0, 1fr);
   height: 100%;
+  overflow: hidden;
 }
 
 .left {
   display: flex;
   flex-direction: column;
   min-width: 0;
-  border-right: 1px solid var(--border);
+  min-height: 0;
+  overflow: hidden;
 }
 
 .right {
@@ -292,6 +295,11 @@ math-field::part(menu-toggle) {
     grid-template-columns: 1fr;
     grid-template-rows: 55vh auto;
     height: auto;
+    overflow: visible;
+  }
+
+  .splitter.vertical {
+    display: none;
   }
 }
 
@@ -666,4 +674,109 @@ math-field::part(menu-toggle) {
   color: var(--muted);
   font-size: 12px;
   pointer-events: none;
+}
+
+/* パネルの境目 */
+.splitter {
+  background: var(--border);
+  touch-action: none;
+  transition: background 0.15s;
+  flex-shrink: 0;
+}
+
+.splitter.vertical {
+  cursor: col-resize;
+}
+
+.splitter.horizontal {
+  height: 5px;
+  cursor: row-resize;
+}
+
+.splitter:hover,
+body.resizing-x .splitter.vertical,
+body.resizing-y .splitter.horizontal {
+  background: var(--accent);
+}
+
+/* ドラッグ中は、どこにカーソルがあってもリサイズのカーソルにして、文字を選択しない */
+body.resizing-x,
+body.resizing-x * {
+  cursor: col-resize !important;
+  user-select: none;
+}
+
+body.resizing-y,
+body.resizing-y * {
+  cursor: row-resize !important;
+  user-select: none;
+}
+
+/* グラフの領域と、右上・左上の道具 */
+.graph-area {
+  position: relative;
+  flex: 1;
+  min-height: 80px;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+}
+
+.graph-tools {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  z-index: 2;
+  display: flex;
+  gap: 4px;
+  opacity: 0.55;
+  transition: opacity 0.15s;
+}
+
+.graph-area:hover .graph-tools,
+.graph-tools:focus-within {
+  opacity: 1;
+}
+
+.graph-tools button {
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 3px 8px;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.graph-tools button:hover {
+  border-color: var(--accent);
+}
+
+/* メタ情報（高さを変えられる） */
+.meta-wrap {
+  flex-shrink: 0;
+  overflow-y: auto;
+  background: var(--panel);
+}
+
+.meta-wrap.collapsed {
+  display: none;
+}
+
+/* メタ情報の中で開く表示設定は、スクロールの中で切れないようにその場に広げる */
+.gs-panel {
+  position: static;
+  margin-top: 6px;
+  box-shadow: none;
+}
+
+/* グラフだけの表示 */
+.app.graph-only {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.app.graph-only > .splitter,
+.app.graph-only > .right,
+.app.graph-only .left > .splitter,
+.app.graph-only .meta-wrap {
+  display: none;
 }
