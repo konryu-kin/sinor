@@ -1,21 +1,28 @@
 import { describe, expect, it } from 'vitest';
-import { buildProgram, type Row } from './program';
+import { clock } from './compiler';
+import { buildProgram, type Program, type Row, type SourceFile } from './program';
 
-const rows = (...latex: string[]): Row[] => latex.map((l, i) => ({ id: String(i), latex: l, color: '#000' }));
+const rows = (...latex: string[]): Row[] => latex.map((l, i) => ({ id: String(i), latex: l, color: '#ff0000' }));
+const build = (...latex: string[]): Program => buildProgram([{ name: 'main', rows: rows(...latex) }], 'main');
+const last = (latex: string[]) => String(latex.length - 1);
 
-// 1行目を y = f(x) として評価する
+// 最後の行を y = f(x) として x で評価する
 function evalAt(x: number, ...latex: string[]): number {
-  const p = buildProgram(rows(...latex));
-  const plot = p.plots.find((pl) => pl.rowId === String(latex.length - 1));
-  if (!plot || plot.kind === 'implicit') throw new Error(JSON.stringify([...p.results.values()]));
+  const p = build(...latex);
+  const plot = p.plots.find((pl) => pl.rowId === last(latex));
+  if (!plot || (plot.kind !== 'explicit-y' && plot.kind !== 'explicit-x')) {
+    throw new Error(JSON.stringify([...p.results.values()]));
+  }
   return plot.fn(x, NaN, []);
 }
 
-function value(...latex: string[]): number {
-  const r = buildProgram(rows(...latex)).results.get(String(latex.length - 1))!;
+function values(...latex: string[]): number[] {
+  const r = build(...latex).results.get(last(latex))!;
   if (r.status !== 'value') throw new Error(JSON.stringify(r));
-  return r.value;
+  return r.values;
 }
+const value = (...latex: string[]) => values(...latex)[0];
+const status = (...latex: string[]) => build(...latex).results.get(last(latex))!.status;
 
 describe('式の評価', () => {
   it('四則演算と優先順位', () => {
@@ -49,34 +56,242 @@ describe('式の評価', () => {
 
   it('ユーザー定義', () => {
     expect(evalAt(3, 'f\\left(x\\right)=x^{2}', 'y=f\\left(x+1\\right)')).toBe(16);
-    expect(evalAt(2, 'a=3', 'g\\left(t\\right)=at', 'g(x)')).toBe(6);
-    expect(evalAt(2, 'a_{1}=10', 'y=a_{1}x')).toBe(20);
+    expect(evalAt(2, 'a=3', 'g\\left(s\\right)=as', 'g(x)')).toBe(6);
     expect(value('\\theta=2', '\\theta^{2}')).toBe(4);
+    expect(value('a_{max}=7', 'a_{max}+1')).toBe(8);
+  });
+
+  it('複数文字の関数名', () => {
+    expect(value('lerp(a,b,s)=a+(b-a)s', 'lerp(0,10,0.3)')).toBeCloseTo(3);
+    expect(value('\\operatorname{sq}(v)=v^{2}', '\\operatorname{sq}(3)')).toBe(9);
   });
 
   it('x = g(y) の判定', () => {
-    const p = buildProgram(rows('x=y^{2}'));
-    const plot = p.plots[0];
+    const plot = build('x=y^{2}').plots[0];
     expect(plot.kind).toBe('explicit-x');
-    if (plot.kind !== 'implicit') expect(plot.fn(NaN, 3, [])).toBe(9);
+    if (plot.kind === 'explicit-x') expect(plot.fn(NaN, 3, [])).toBe(9);
   });
 
-  it('陰関数・不等式の判定', () => {
-    const kinds = (l: string) => {
-      const pl = buildProgram(rows(l)).plots[0];
-      return pl?.kind === 'implicit' ? pl.rel : pl?.kind;
-    };
+  it('エラー', () => {
+    expect(status('a=b', 'b=a')).toBe('error');
+    expect(status('y=q')).toBe('error');
+    expect(status('1<2')).toBe('unsupported');
+  });
+});
+
+describe('条件分岐', () => {
+  it('Desmos 形式の分岐', () => {
+    expect(evalAt(-2, 'y=\\left\\{x<0:-x,x\\right\\}')).toBe(2);
+    expect(evalAt(3, 'y=\\left\\{x<0:-x,x\\right\\}')).toBe(3);
+    expect(evalAt(5, 'y=\\{x<0:1,x<4:2,3\\}')).toBe(3);
+    expect(evalAt(2, 'y=\\{x<0:1,x<4:2,3\\}')).toBe(2);
+  });
+
+  it('値のない条件は定義域の制限になる', () => {
+    expect(evalAt(2, 'y=x^{2}\\left\\{x>0\\right\\}')).toBe(4);
+    expect(evalAt(-2, 'y=x^{2}\\left\\{x>0\\right\\}')).toBeNaN();
+  });
+
+  it('連鎖した比較と ≠', () => {
+    expect(evalAt(0.5, 'y=\\{0<x<1:1,0\\}')).toBe(1);
+    expect(evalAt(2, 'y=\\{0<x<1:1,0\\}')).toBe(0);
+    expect(evalAt(1, 'y=\\{x\\ne1:1,0\\}')).toBe(0);
+  });
+
+  it('選ばれなかった枝は評価しない（再帰が止まる）', () => {
+    expect(value('f(n)=\\{n\\le1:1,nf(n-1)\\}', 'f(5)')).toBe(120);
+  });
+
+  it('無限再帰はエラーになる', () => {
+    expect(status('f(n)=f(n+1)', 'f(1)')).toBe('error');
+  });
+});
+
+describe('数列・関数列', () => {
+  it('漸化式と初期値（メモ化で速い）', () => {
+    const fib = ['a_{0}=0', 'a_{1}=1', 'a_{n}=a_{n-1}+a_{n-2}'];
+    expect(value(...fib, 'a_{10}')).toBe(55);
+    expect(value(...fib, 'a_{80}')).toBe(23416728348467685);
+  });
+
+  it('初期値だけの数列は添字つき変数のように使える', () => {
+    expect(evalAt(2, 'a_{1}=10', 'y=a_{1}x')).toBe(20);
+  });
+
+  it('関数列', () => {
+    expect(evalAt(2, 'f_{n}(x)=x^{n}', 'y=f_{3}(x)')).toBe(8);
+  });
+
+  it('複数の添字とラベル', () => {
+    expect(value('a_{n,m}=10n+m', 'a_{2,3}')).toBe(23);
+    expect(value('f_{\\mathrm{p}n,m}(s)=s+n-m', 'f_{\\mathrm{p}5,2}(1)')).toBe(4);
+  });
+
+  it('仕様の例: 片方だけ増やす再帰と with', () => {
+    const def = 'f_{\\mathrm{p}n,m}(x,y)=\\left\\{n=m:x^{n}+y^{n}+S,f_{\\mathrm{p}(n+1),m}(x,y)\\right\\}\\text{ with }S=nm';
+    // n=1, m=3 → n=3 まで進んで x^3 + y^3 + 9
+    const p = build(def, 'f_{\\mathrm{p}1,3}(x,2)');
+    const plot = p.plots[0];
+    expect(plot.kind).toBe('explicit-y');
+    if (plot.kind === 'explicit-y') expect(plot.fn(1, NaN, [])).toBe(1 + 8 + 9);
+  });
+});
+
+describe('with と for', () => {
+  it('with は改行（次の行）にも書ける', () => {
+    // 結果は続きの行ではなく、元の行（0行目）に出る
+    expect(value('S+T\\text{ with }S=2,T=3')).toBe(5);
+    expect(build('S+T', 'with S=2,T=3').results.get('0')).toEqual({ status: 'value', values: [5] });
+    expect(build('S+T', 'with S=2', 'with T=S+1').results.get('0')).toEqual({ status: 'value', values: [5] });
+    expect(build('S+T', 'with S=2').results.get('1')!.status).toBe('definition');
+  });
+
+  it('for で複数描く', () => {
+    const p = build('y=x+k\\text{ for }k=\\left[1...5\\right]');
+    expect(p.plots.length).toBe(5);
+    expect(values('k^{2}\\text{ for }k=[1,3...7]')).toEqual([1, 9, 25, 49]);
+    expect(values('k for k=[0.5,1,2]')).toEqual([0.5, 1, 2]);
+  });
+});
+
+describe('点と媒介変数表示', () => {
+  it('点', () => {
+    const plot = build('(1,2)').plots[0];
+    expect(plot.kind).toBe('point');
+  });
+
+  it('媒介変数表示と t の範囲', () => {
+    const plot = build('(\\cos t,\\sin t)\\left\\{0\\le t\\le\\pi\\right\\}').plots[0];
+    expect(plot.kind).toBe('parametric');
+    if (plot.kind === 'parametric') {
+      expect(plot.tMax).toBeCloseTo(Math.PI);
+      expect(plot.fns[0](NaN, NaN, [Math.PI])).toBeCloseTo(-1);
+    }
+  });
+
+  it('3次元の点と axes', () => {
+    const p = build('(1,2,3)', '\\operatorname{axes}(1,3)');
+    expect(p.axes).toEqual([0, 2]);
+  });
+});
+
+describe('陰関数・不等式', () => {
+  const kinds = (l: string) => {
+    const pl = build(l).plots[0];
+    return pl?.kind === 'implicit' ? pl.conds.map((c) => c.rel).join(',') : pl?.kind;
+  };
+  it('判定', () => {
     expect(kinds('x^{2}+y^{2}=1')).toBe('=');
     expect(kinds('y>\\sin x')).toBe('>');
     expect(kinds('y\\le x')).toBe('>=');
     expect(kinds('\\cos x\\ge1')).toBe('>=');
+    expect(kinds('0<y<\\sin x')).toBe('>,>');
     expect(kinds('y=x^{2}')).toBe('explicit-y');
   });
+});
 
-  it('エラー', () => {
-    const r = buildProgram(rows('a=b', 'b=a')).results;
-    expect(r.get('0')!.status).toBe('error');
-    expect(buildProgram(rows('y=q')).results.get('0')!.status).toBe('error');
-    expect(buildProgram(rows('1<2')).results.get('0')!.status).toBe('unsupported');
+describe('色マッピング', () => {
+  it('次元ごとの分類と GPU 用シェーダー', () => {
+    const p = build('\\sin(xy)', '(x,y,0.5)');
+    expect(p.fields.map((f) => f.dims)).toEqual([1, 3]);
+    expect(p.shader).toContain('void main');
+    expect(p.shaderError).toBeNull();
+  });
+
+  it('再帰を含む式は GPU では描けない', () => {
+    const p = build('f(n)=\\{n\\le0:0,f(n-1)+1\\}', 'f(3)x/y');
+    expect(p.fields.length).toBe(1);
+    expect(p.shader).toBeNull();
+    expect(p.shaderError).toContain('再帰');
+  });
+});
+
+describe('時間・音・軸', () => {
+  it('t は時間', () => {
+    const p = build('y=x+t');
+    expect(p.animated).toBe(true);
+    clock.t = 2;
+    const plot = p.plots[0];
+    if (plot.kind === 'explicit-y') expect(plot.fn(1, NaN, [])).toBe(3);
+    clock.t = 0;
+  });
+
+  it('tone', () => {
+    const p = build('\\operatorname{tone}(440,0.5)', 'tone(220k,0.1) for k=[1...3]');
+    expect(p.tones.length).toBe(4);
+    expect(p.tones[3].freq(NaN, NaN, [])).toBe(660);
+  });
+
+  it('axes で横軸の変数を変える', () => {
+    const p = build('axes(t,y)', 'y=\\sin t');
+    const plot = p.plots[0];
+    expect(plot.kind).toBe('explicit-y');
+    if (plot.kind === 'explicit-y') expect(plot.fn(Math.PI / 2, NaN, [])).toBeCloseTo(1);
+  });
+});
+
+describe('ドキュメントの例', () => {
+  it('for の組み合わせと刻み', () => {
+    expect(build('y=ax+b\\text{ for }a=[1,2],b=[0,1]').plots.length).toBe(4);
+    expect(build('(k,k^{2})\\text{ for }k=[0,0.5...3]').plots.length).toBe(7);
+    expect(values('k^{2}\\text{ for }k=[1...4]')).toEqual([1, 4, 9, 16]);
+  });
+
+  it('条件つきの陰関数（上半分の円）', () => {
+    const plot = build('x^{2}+y^{2}=4\\left\\{y>0\\right\\}').plots[0];
+    expect(plot.kind).toBe('implicit');
+  });
+
+  it('標準ライブラリの midi で和音', () => {
+    const p = buildProgram(
+      [
+        { name: 'prelude', rows: [{ id: 'p', latex: '\\operatorname{midi}\\left(n\\right)=440\\cdot2^{\\frac{n-69}{12}}', color: '#000' }] },
+        { name: 'main', rows: [{ id: 'm', latex: '\\operatorname{tone}(\\operatorname{midi}(60+k),0.2)\\text{ for }k=[0,4,7]', color: '#000' }] },
+      ],
+      'main',
+    );
+    expect(p.tones.map((t) => Math.round(t.freq(NaN, NaN, [])))).toEqual([262, 330, 392]);
+  });
+
+  it('n > m から始めた仕様の例は再帰エラーになる', () => {
+    const def = 'f_{\\mathrm{p}n,m}(x,y)=\\left\\{n=m:x^{n}+y^{n}+S,f_{\\mathrm{p}(n+1),m}(x,y)\\right\\}\\text{ with }S=nm';
+    const p = build(def, 'f_{\\mathrm{p}5,3}(x,2)');
+    const plot = p.plots[0];
+    expect(plot.kind).toBe('explicit-y');
+    if (plot.kind === 'explicit-y') expect(() => plot.fn(1, NaN, [])).toThrow('再帰が深すぎます');
+  });
+});
+
+describe('MathLive が実際に出す書き方', () => {
+  it('入れ子の \\operatorname{\\mathrm{…}}', () => {
+    expect(values('k\\operatorname{\\mathrm{for}}k=[1...3]')).toEqual([1, 2, 3]);
+    expect(value('\\operatorname{\\mathrm{sq}}(v)=v^{2}', '\\operatorname{\\mathrm{sq}}(4)')).toBe(16);
+  });
+
+  it('閉じていない \\lbrace', () => {
+    expect(evalAt(-1, 'y=\\lbrace x<0:1,2')).toBe(1);
+  });
+});
+
+describe('ファイル分割', () => {
+  const files: SourceFile[] = [
+    { name: 'prelude', rows: [{ id: 'p1', latex: 'sq(v)=v^{2}', color: '#000' }] },
+    { name: 'lib', rows: [{ id: 'l1', latex: 'r=5', color: '#000' }] },
+    {
+      name: 'main',
+      rows: [
+        { id: 'm1', latex: 'import lib', color: '#000' },
+        { id: 'm2', latex: 'sq(r)', color: '#000' },
+      ],
+    },
+  ];
+  it('import と標準ライブラリ', () => {
+    const p = buildProgram(files, 'main');
+    expect(p.results.get('m2')).toEqual({ status: 'value', values: [25] });
+    expect(p.imports).toEqual(['prelude', 'lib']);
+  });
+  it('import しないと使えない', () => {
+    const p = buildProgram([files[0], files[1], { name: 'main', rows: [files[2].rows[1]] }], 'main');
+    expect(p.results.get('m2')!.status).toBe('error');
   });
 });

@@ -1,30 +1,121 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ExpressionList } from './components/ExpressionList';
+import { FileTabs } from './components/FileTabs';
 import { GraphCanvas } from './components/GraphCanvas';
 import { MetaPanel } from './components/MetaPanel';
-import { buildProgram, type Row } from './engine/program';
-import { DEFAULT_VIEW, type RenderStats, type View } from './engine/renderer';
-import { downloadProject, loadProject, newId, PALETTE, parseProject, saveProject } from './project';
+import { Timelapse } from './components/Timelapse';
+import { ToneEngine } from './engine/audio';
+import { clock } from './engine/compiler';
+import { buildProgram, PRELUDE, type Row, type SourceFile } from './engine/program';
+import { DEFAULT_VIEW, type RenderMode, type RenderStats, type View } from './engine/renderer';
+import { exportCmykTiff, exportPng } from './exporters';
+import {
+  downloadProject,
+  HISTORY_LIMIT,
+  loadProject,
+  newId,
+  PALETTE,
+  parseProject,
+  PRELUDE_ROWS,
+  sanitizeName,
+  saveProject,
+  type Snapshot,
+} from './project';
 
 const initial = loadProject();
 
 export function App() {
-  const [rows, setRows] = useState<Row[]>(initial.rows);
+  const [files, setFiles] = useState<SourceFile[]>(initial.files);
+  const [active, setActive] = useState(initial.active);
   const [view, setView] = useState<View>(initial.view);
+  const [history, setHistory] = useState<Snapshot[]>(initial.history);
   const [step, setStep] = useState(1);
+  const [mode, setMode] = useState<RenderMode>('gpu');
+  const [playing, setPlaying] = useState(false);
+  const [t, setT] = useState(0);
   const [stats, setStats] = useState<RenderStats | null>(null);
   const [canvasSize, setCanvasSize] = useState({ w: 0, h: 0 });
   const [focusId, setFocusId] = useState<string | null>(null);
+  // タイムラプス表示中なら、表示しているコマの番号
+  const [timelapse, setTimelapse] = useState<number | null>(null);
   const dark = usePrefersDark();
   const fileInput = useRef<HTMLInputElement>(null);
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const audio = useRef<ToneEngine | null>(null);
+  audio.current ??= new ToneEngine();
 
-  const program = useMemo(() => buildProgram(rows), [rows]);
+  const activeFile = files.find((f) => f.name === active) ?? files[0];
+  const rows = activeFile.rows;
+
+  // タイムラプス中は、記録したコマの内容を表示する
+  const snap = timelapse !== null && history.length > 0 ? history[Math.min(timelapse, history.length - 1)] : null;
+  const shownFiles = useMemo(() => {
+    if (!snap) return files;
+    const snapRows: Row[] = snap.rows.map((r, i) => ({ ...r, id: `snap${i}` }));
+    return files.some((f) => f.name === snap.file)
+      ? files.map((f) => (f.name === snap.file ? { ...f, rows: snapRows } : f))
+      : [...files, { name: snap.file, rows: snapRows }];
+  }, [files, snap]);
+  const shownActive = snap ? snap.file : activeFile.name;
+  const shownRows = shownFiles.find((f) => f.name === shownActive)?.rows ?? [];
+
+  const program = useMemo(() => buildProgram(shownFiles, shownActive), [shownFiles, shownActive]);
+  const programRef = useRef(program);
+  programRef.current = program;
 
   // 少し間をおいて自動保存
   useEffect(() => {
-    const t = setTimeout(() => saveProject({ format: 'photon', version: 1, rows, view }), 300);
-    return () => clearTimeout(t);
-  }, [rows, view]);
+    const id = setTimeout(() => saveProject({ format: 'photon', version: 2, files, active, view, history }), 300);
+    return () => clearTimeout(id);
+  }, [files, active, view, history]);
+
+  // 作業記録: 編集が2秒止まったら、そのときの内容を1コマとして残す
+  useEffect(() => {
+    if (timelapse !== null) return;
+    const id = setTimeout(() => {
+      const rowsSnap = rows.map(({ latex, color, hidden }) => ({ latex, color, hidden }));
+      setHistory((h) => {
+        const last = h[h.length - 1];
+        if (last && last.file === active && JSON.stringify(last.rows) === JSON.stringify(rowsSnap)) return h;
+        return [...h, { time: Date.now(), file: active, rows: rowsSnap }].slice(-HISTORY_LIMIT);
+      });
+    }, 2000);
+    return () => clearTimeout(id);
+  }, [rows, active, timelapse]);
+
+  // 再生: 毎フレーム t を進め、音を更新する
+  const tRef = useRef(0);
+  useEffect(() => {
+    if (!playing) return;
+    const start = performance.now() - tRef.current * 1000;
+    let raf = 0;
+    const tick = (now: number) => {
+      const tt = (now - start) / 1000;
+      tRef.current = tt;
+      clock.t = tt;
+      setT(tt);
+      audio.current!.update(programRef.current.tones);
+      raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }, [playing]);
+
+  const togglePlay = async () => {
+    if (playing) {
+      setPlaying(false);
+      audio.current!.stop();
+    } else {
+      await audio.current!.start();
+      setPlaying(true);
+    }
+  };
+
+  const resetTime = () => {
+    tRef.current = 0;
+    clock.t = 0;
+    setT(0);
+  };
 
   const onViewChange = useCallback((update: (v: View) => View) => setView(update), []);
   const onStats = useCallback((s: RenderStats, size: { w: number; h: number }) => {
@@ -32,11 +123,16 @@ export function App() {
     setCanvasSize((prev) => (prev.w === size.w && prev.h === size.h ? prev : size));
   }, []);
 
+  // ---- 行の編集 ----
+
+  const updateRows = (f: (rows: Row[]) => Row[]) =>
+    setFiles((fs) => fs.map((file) => (file.name === activeFile.name ? { ...file, rows: f(file.rows) } : file)));
+
   const makeRow = (index: number): Row => ({ id: newId(), latex: '', color: PALETTE[index % PALETTE.length] });
 
   const insertAfter = (id: string) => {
     const row = makeRow(rows.length);
-    setRows((rs) => {
+    updateRows((rs) => {
       const i = rs.findIndex((r) => r.id === id);
       return [...rs.slice(0, i + 1), row, ...rs.slice(i + 1)];
     });
@@ -45,27 +141,82 @@ export function App() {
 
   const addRow = () => {
     const row = makeRow(rows.length);
-    setRows((rs) => [...rs, row]);
+    updateRows((rs) => [...rs, row]);
     setFocusId(row.id);
   };
 
   const deleteRow = (id: string) => {
     const i = rows.findIndex((r) => r.id === id);
     const rest = rows.filter((r) => r.id !== id);
-    setRows(rest);
+    updateRows(() => rest);
     // 削除したら1つ上の行にフォーカスを移す
     setFocusId(rest[Math.max(0, i - 1)]?.id ?? null);
+  };
+
+  // ---- ファイル ----
+
+  const askName = (message: string, initialName: string): string | null => {
+    const raw = prompt(`${message}（英数字のみ。import で使う名前になります）`, initialName);
+    if (raw === null) return null;
+    const name = sanitizeName(raw);
+    if (!name) return null;
+    if (files.some((f) => f.name === name)) {
+      alert(`"${name}" は既にあります`);
+      return null;
+    }
+    return name;
+  };
+
+  const addFile = () => {
+    const name = askName('新しいファイルの名前', `file${files.length}`);
+    if (!name) return;
+    // 標準ライブラリのタブは常に最後に置く
+    setFiles((fs) => {
+      const i = fs.findIndex((f) => f.name === PRELUDE);
+      const file = { name, rows: [makeRow(0)] };
+      return i < 0 ? [...fs, file] : [...fs.slice(0, i), file, ...fs.slice(i)];
+    });
+    setActive(name);
+  };
+
+  const renameFile = (old: string) => {
+    const name = askName('ファイルの新しい名前', old);
+    if (!name) return;
+    setFiles((fs) => fs.map((f) => (f.name === old ? { ...f, name } : f)));
+    if (active === old) setActive(name);
+  };
+
+  const deleteFile = (name: string) => {
+    if (!confirm(`ファイル "${name}" を削除しますか？`)) return;
+    const rest = files.filter((f) => f.name !== name);
+    setFiles(rest);
+    setActive(rest[0].name);
+  };
+
+  const resetPrelude = () => {
+    if (!confirm('標準ライブラリを初期状態に戻しますか？（書き換えた内容は消えます）')) return;
+    setFiles((fs) => fs.map((f) => (f.name === PRELUDE ? { ...f, rows: PRELUDE_ROWS() } : f)));
   };
 
   const importFile = async (file: File) => {
     try {
       const p = parseProject(await file.text());
-      setRows(p.rows);
+      setFiles(p.files);
+      setActive(p.active);
       setView(p.view);
+      setHistory(p.history);
+      setTimelapse(null);
     } catch (e) {
       alert(`読み込めませんでした: ${e instanceof Error ? e.message : e}`);
     }
   };
+
+  // 描画中のエラーと音のエラーをまとめて行の下に出す
+  const warnings = useMemo(() => {
+    const m = new Map(stats?.warnings ?? []);
+    for (const [k, v] of audio.current!.errors) m.set(k, v);
+    return m;
+  }, [stats]);
 
   return (
     <div className="app">
@@ -73,9 +224,12 @@ export function App() {
         <GraphCanvas
           view={view}
           onViewChange={onViewChange}
-          plots={program.plots}
+          program={program}
           step={step}
           dark={dark}
+          mode={mode}
+          t={t}
+          canvasRef={canvasRef}
           onStats={onStats}
         />
         <MetaPanel
@@ -84,10 +238,19 @@ export function App() {
           view={view}
           canvasSize={canvasSize}
           step={step}
+          mode={mode}
+          playing={playing}
+          t={t}
           onStepChange={setStep}
+          onModeChange={setMode}
+          onTogglePlay={togglePlay}
+          onResetTime={resetTime}
           onResetView={() => setView(DEFAULT_VIEW)}
-          onExport={() => downloadProject({ format: 'photon', version: 1, rows, view })}
+          onExport={() => downloadProject({ format: 'photon', version: 2, files, active, view, history })}
           onImport={() => fileInput.current?.click()}
+          onExportPng={() => canvasRef.current && exportPng(canvasRef.current)}
+          onExportCmyk={() => canvasRef.current && exportCmykTiff(canvasRef.current)}
+          onTimelapse={() => setTimelapse(timelapse === null ? Math.max(0, history.length - 1) : null)}
         />
         <input
           ref={fileInput}
@@ -104,16 +267,50 @@ export function App() {
       <section className="right">
         <header className="toolbar">
           <span className="logo">photon</span>
-          <span className="hint">Enter で次の行 / 空欄で Backspace で行を削除</span>
+          <FileTabs
+            files={files}
+            active={activeFile.name}
+            onSelect={(name) => {
+              setActive(name);
+              setFocusId(null);
+            }}
+            onAdd={addFile}
+            onRename={renameFile}
+            onDelete={deleteFile}
+          />
         </header>
+        {timelapse !== null ? (
+          <Timelapse
+            history={history}
+            index={timelapse}
+            canvasRef={canvasRef}
+            onIndexChange={setTimelapse}
+            onClose={() => setTimelapse(null)}
+          />
+        ) : (
+          <div className="subbar">
+            {activeFile.name === PRELUDE ? (
+              <>
+                <span>どのファイルからも使える定義です。自由に書き換えられます。</span>
+                <button onClick={resetPrelude}>初期状態に戻す</button>
+              </>
+            ) : (
+              <span>Enter で次の行 / 空の行で Backspace で削除 / 行頭に with・for で前の行の続き</span>
+            )}
+          </div>
+        )}
         <ExpressionList
-          rows={rows}
+          key={shownActive + (snap ? ':snap' : '')}
+          rows={shownRows}
           results={program.results}
+          warnings={warnings}
           focusId={focusId}
-          onChange={(id, latex) => setRows((rs) => rs.map((r) => (r.id === id ? { ...r, latex } : r)))}
+          words={program.words}
+          readOnly={snap !== null}
+          onChange={(id, latex) => updateRows((rs) => rs.map((r) => (r.id === id ? { ...r, latex } : r)))}
           onInsertAfter={insertAfter}
           onDelete={deleteRow}
-          onToggleHidden={(id) => setRows((rs) => rs.map((r) => (r.id === id ? { ...r, hidden: !r.hidden } : r)))}
+          onToggleHidden={(id) => updateRows((rs) => rs.map((r) => (r.id === id ? { ...r, hidden: !r.hidden } : r)))}
           onFocus={setFocusId}
           onAdd={addRow}
         />

@@ -1,22 +1,27 @@
-import { useEffect, useRef, useState } from 'react';
-import type { Plot } from '../engine/program';
-import { render, type RenderStats, type View } from '../engine/renderer';
+import { useEffect, useRef, useState, type RefObject } from 'react';
+import type { Program } from '../engine/program';
+import { render, type RenderMode, type RenderStats, type View } from '../engine/renderer';
 
 interface Props {
   view: View;
   onViewChange: (update: (v: View) => View) => void;
-  plots: Plot[];
+  program: Program;
   step: number;
   dark: boolean;
+  mode: RenderMode;
+  t: number;
+  canvasRef: RefObject<HTMLCanvasElement | null>;
   onStats: (s: RenderStats, size: { w: number; h: number }) => void;
 }
 
-export function GraphCanvas({ view, onViewChange, plots, step, dark, onStats }: Props) {
+export function GraphCanvas({ view, onViewChange, program, step, dark, mode, t, canvasRef, onStats }: Props) {
   const wrap = useRef<HTMLDivElement>(null);
-  const canvas = useRef<HTMLCanvasElement>(null);
+  const canvas = canvasRef;
   const [size, setSize] = useState({ w: 0, h: 0 });
   const onStatsRef = useRef(onStats);
   onStatsRef.current = onStats;
+  // 時間に依存しない描画なら、t が進んでも描き直さない
+  const frameT = program.animated ? t : 0;
 
   useEffect(() => {
     const ro = new ResizeObserver(([entry]) => {
@@ -37,10 +42,10 @@ export function GraphCanvas({ view, onViewChange, plots, step, dark, onStats }: 
       c.height = size.h * dpr;
       const ctx = c.getContext('2d')!;
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      onStatsRef.current(render(ctx, size.w, size.h, view, plots, { step, dark }), size);
+      onStatsRef.current(render(ctx, size.w, size.h, view, program, { step, dark, mode, dpr, t: frameT }), size);
     });
     return () => cancelAnimationFrame(id);
-  }, [size, view, plots, step, dark]);
+  }, [size, view, program, step, dark, mode, frameT, canvas]);
 
   // ホイールでズーム（カーソル位置を中心に）。preventDefault するため passive: false で登録する
   useEffect(() => {
@@ -60,7 +65,7 @@ export function GraphCanvas({ view, onViewChange, plots, step, dark, onStats }: 
     };
     el.addEventListener('wheel', onWheel, { passive: false });
     return () => el.removeEventListener('wheel', onWheel);
-  }, [onViewChange]);
+  }, [onViewChange, canvas]);
 
   // ドラッグで移動
   const drag = useRef<{ x: number; y: number } | null>(null);

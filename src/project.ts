@@ -1,33 +1,79 @@
-// プロジェクト（式の一覧と表示範囲）の保存・読み込み。
+// プロジェクト（ファイルの一覧・表示範囲・作業履歴）の保存・読み込み。
 // ブラウザの localStorage に自動保存し、.photon.json として書き出し・読み込みもできる。
 
-import type { Row } from './engine/program';
+import { PRELUDE, type Row, type SourceFile } from './engine/program';
 import { DEFAULT_VIEW, type View } from './engine/renderer';
+
+// タイムラプス用の作業記録。その時点の、表示していたファイルの全行
+export interface Snapshot {
+  time: number;
+  file: string;
+  rows: Omit<Row, 'id'>[];
+}
 
 export interface Project {
   format: 'photon';
-  version: 1;
-  rows: Row[];
+  version: 2;
+  files: SourceFile[];
+  active: string;
   view: View;
+  history: Snapshot[];
 }
 
 const STORAGE_KEY = 'photon:project';
+export const HISTORY_LIMIT = 500;
 
 export const PALETTE = ['#e5484d', '#3e63dd', '#30a46c', '#8e4ec6', '#f76b15', '#0d74ce'];
 
 let nextId = 0;
 export const newId = () => `r${Date.now().toString(36)}${(nextId++).toString(36)}`;
 
-export const SAMPLE_ROWS: Row[] = [
-  '\\sin x',
-  'f\\left(x\\right)=\\frac{x^{2}}{4}-2',
-  'y=f\\left(x\\right)',
-  'a=3',
-  'y=\\frac{1}{a}\\tan\\left(x\\right)',
-  'x=\\cos\\left(2y\\right)+4',
-  'x^{2}+y^{2}=16',
-  '\\cos x\\ge1',
-].map((latex, i) => ({ id: newId(), latex, color: PALETTE[i % PALETTE.length] }));
+const toRows = (items: (string | [string, boolean])[]): Row[] =>
+  items.map((item, i) => {
+    const [latex, hidden] = typeof item === 'string' ? [item, false] : item;
+    return { id: newId(), latex, color: PALETTE[i % PALETTE.length], hidden };
+  });
+
+// 標準ライブラリ。photon の式で書かれていて、ユーザーが自由に書き換えられる
+export const PRELUDE_ROWS = (): Row[] =>
+  toRows([
+    '\\operatorname{lerp}\\left(a,b,s\\right)=a+\\left(b-a\\right)s',
+    '\\operatorname{clamp}\\left(v,a,b\\right)=\\min\\left(\\max\\left(v,a\\right),b\\right)',
+    '\\operatorname{fract}\\left(v\\right)=v-\\operatorname{floor}\\left(v\\right)',
+    '\\operatorname{smoothstep}\\left(a,b,v\\right)=s^{2}\\left(3-2s\\right)',
+    '\\text{with }s=\\operatorname{clamp}\\left(\\frac{v-a}{b-a},0,1\\right)',
+    '\\operatorname{hypot}\\left(a,b\\right)=\\sqrt{a^{2}+b^{2}}',
+    '\\operatorname{sinc}\\left(v\\right)=\\frac{\\sin v}{v}',
+    '\\operatorname{midi}\\left(n\\right)=440\\cdot2^{\\frac{n-69}{12}}',
+  ]);
+
+const SAMPLE_ROWS = (): Row[] =>
+  toRows([
+    'y=\\sin\\left(x+t\\right)',
+    'x^{2}+y^{2}=16',
+    '\\cos x\\ge1',
+    'y=\\left\\{x<0:-x,\\frac{x^{2}}{2}\\right\\}',
+    'a_{0}=4',
+    'a_{n}=\\frac{a_{n-1}}{2}+1',
+    '\\left(n,a_{n}\\right)\\text{ for }n=\\left[0...6\\right]',
+    '\\left(3\\cos t,2\\sin3t\\right)',
+    ['0.3\\sin\\left(x\\right)\\sin\\left(y\\right)+0.3', true],
+    ['\\operatorname{tone}\\left(\\operatorname{midi}\\left(57+12\\left\\{\\sin\\left(\\pi t\\right)>0:1,0\\right\\}\\right),0.2\\right)', true],
+  ]);
+
+export function newProject(): Project {
+  return {
+    format: 'photon',
+    version: 2,
+    files: [
+      { name: 'main', rows: SAMPLE_ROWS() },
+      { name: PRELUDE, rows: PRELUDE_ROWS() },
+    ],
+    active: 'main',
+    view: DEFAULT_VIEW,
+    history: [],
+  };
+}
 
 export function loadProject(): Project {
   try {
@@ -36,35 +82,71 @@ export function loadProject(): Project {
   } catch {
     // 壊れたデータや使えない localStorage は無視してサンプルから始める
   }
-  return { format: 'photon', version: 1, rows: SAMPLE_ROWS, view: DEFAULT_VIEW };
+  return newProject();
 }
 
 export function saveProject(p: Project) {
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(p));
   } catch {
-    // 保存できなくても動作は続ける
+    // 容量オーバーのときは履歴を減らしてもう一度試す
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify({ ...p, history: p.history.slice(-50) }));
+    } catch {
+      // 保存できなくても動作は続ける
+    }
   }
 }
 
-export function parseProject(text: string): Project {
-  const data = JSON.parse(text);
-  if (data?.format !== 'photon' || !Array.isArray(data.rows)) throw new Error('photon のファイルではありません');
-  const rows: Row[] = data.rows.map((r: Partial<Row>, i: number) => ({
+const parseRows = (rows: unknown): Row[] =>
+  (Array.isArray(rows) ? rows : []).map((r: Partial<Row>, i: number) => ({
     id: newId(),
     latex: String(r.latex ?? ''),
     color: String(r.color ?? PALETTE[i % PALETTE.length]),
     hidden: Boolean(r.hidden),
   }));
+
+export function parseProject(text: string): Project {
+  const data = JSON.parse(text);
+  if (data?.format !== 'photon') throw new Error('photon のファイルではありません');
   const v = data.view ?? DEFAULT_VIEW;
-  return { format: 'photon', version: 1, rows, view: { cx: +v.cx || 0, cy: +v.cy || 0, scale: +v.scale || 50 } };
+  const view = { cx: +v.cx || 0, cy: +v.cy || 0, scale: +v.scale || 50 };
+
+  // version 1（ファイルが1つだけ）からの移行
+  if (!Array.isArray(data.files)) {
+    return {
+      ...newProject(),
+      files: [
+        { name: 'main', rows: parseRows(data.rows) },
+        { name: PRELUDE, rows: PRELUDE_ROWS() },
+      ],
+      view,
+    };
+  }
+
+  const files: SourceFile[] = data.files.map((f: { name?: unknown; rows?: unknown }, i: number) => ({
+    name: sanitizeName(String(f.name ?? `file${i + 1}`)) || `file${i + 1}`,
+    rows: parseRows(f.rows),
+  }));
+  if (files.length === 0) files.push({ name: 'main', rows: [] });
+  const active = files.some((f) => f.name === data.active) ? data.active : files[0].name;
+  const history: Snapshot[] = (Array.isArray(data.history) ? data.history : [])
+    .filter((s: Snapshot) => typeof s?.time === 'number' && Array.isArray(s.rows))
+    .slice(-HISTORY_LIMIT);
+  return { format: 'photon', version: 2, files, active, view, history };
+}
+
+// ファイル名は import で書けるように英数字だけにする
+export const sanitizeName = (s: string) => s.replace(/[^a-zA-Z0-9]/g, '');
+
+export function download(blob: Blob, filename: string) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = filename;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }
 
 export function downloadProject(p: Project) {
-  const blob = new Blob([JSON.stringify(p, null, 2)], { type: 'application/json' });
-  const a = document.createElement('a');
-  a.href = URL.createObjectURL(blob);
-  a.download = 'untitled.photon.json';
-  a.click();
-  URL.revokeObjectURL(a.href);
+  download(new Blob([JSON.stringify(p, null, 2)], { type: 'application/json' }), 'untitled.photon.json');
 }

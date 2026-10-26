@@ -1,5 +1,5 @@
 import type { Program } from '../engine/program';
-import type { RenderStats, View } from '../engine/renderer';
+import type { RenderMode, RenderStats, View } from '../engine/renderer';
 
 interface Props {
   stats: RenderStats | null;
@@ -7,10 +7,19 @@ interface Props {
   view: View;
   canvasSize: { w: number; h: number };
   step: number;
+  mode: RenderMode;
+  playing: boolean;
+  t: number;
   onStepChange: (step: number) => void;
+  onModeChange: (mode: RenderMode) => void;
+  onTogglePlay: () => void;
+  onResetTime: () => void;
   onResetView: () => void;
   onExport: () => void;
   onImport: () => void;
+  onExportPng: () => void;
+  onExportCmyk: () => void;
+  onTimelapse: () => void;
 }
 
 export function MetaPanel(p: Props) {
@@ -20,6 +29,7 @@ export function MetaPanel(p: Props) {
     else if (r.status === 'definition' || r.status === 'value') counts.definition++;
     else if (r.status === 'error' || r.status === 'unsupported') counts.error++;
   }
+  const runtimeErrors = p.stats?.warnings.size ?? 0;
 
   const halfW = p.canvasSize.w / 2 / p.view.scale;
   const halfH = p.canvasSize.h / 2 / p.view.scale;
@@ -33,6 +43,17 @@ export function MetaPanel(p: Props) {
 
   return (
     <div className="meta">
+      <div className="meta-play">
+        <button className="play" onClick={p.onTogglePlay} title="時間 t を進める（音も鳴ります）">
+          {p.playing ? '⏸ 停止' : '▶ 再生'}
+        </button>
+        <span className="meta-t">t = {p.t.toFixed(2)}</span>
+        <button onClick={p.onResetTime} title="t を 0 に戻す">
+          ⟲
+        </button>
+        {p.program.tones.length > 0 && <span className="meta-hint">音 {p.program.tones.length} 個</span>}
+        {!p.program.animated && <span className="meta-hint">（t を使う式がないので画面は変わりません）</span>}
+      </div>
       <dl className="meta-stats">
         <div>
           <dt>描画時間</dt>
@@ -46,11 +67,16 @@ export function MetaPanel(p: Props) {
           <dt>推定演算数</dt>
           <dd>{p.stats ? compact(p.stats.ops) : '—'}</dd>
         </div>
-        <div>
+        <div title="ユーザー定義の関数・数列を呼んだ回数（再帰の重さの目安）">
+          <dt>関数呼び出し</dt>
+          <dd>{p.stats ? compact(p.stats.calls) : '—'}</dd>
+        </div>
+        <div className="wide">
           <dt>式</dt>
           <dd>
             描画 {counts.plot} / 定義 {counts.definition}
-            {counts.error > 0 && <span className="meta-err"> / 問題 {counts.error}</span>}
+            {counts.error + runtimeErrors > 0 && <span className="meta-err"> / 問題 {counts.error + runtimeErrors}</span>}
+            {p.program.imports.length > 0 && <span className="meta-hint"> 読み込み: {p.program.imports.join(', ')}</span>}
           </dd>
         </div>
         <div className="wide">
@@ -59,15 +85,23 @@ export function MetaPanel(p: Props) {
             x ∈ {range(p.view.cx, halfW)}　y ∈ {range(p.view.cy, halfH)}
           </dd>
         </div>
+        {p.stats?.fieldMode && !p.stats.fieldNote && (
+          <div className="wide">
+            <dd className="meta-hint">色マッピング: {p.stats.fieldMode === 'gpu' ? 'GPU（シェーダー）' : 'CPU'} で描画</dd>
+          </div>
+        )}
+        {p.stats?.fieldNote && (
+          <div className="wide">
+            <dd className="meta-warn">{p.stats.fieldNote}</dd>
+          </div>
+        )}
       </dl>
       <div className="meta-controls">
-        <label>
+        <label title="色マッピングの描き方（線や陰関数は常に CPU）">
           モード
-          <select value="cpu" onChange={() => {}}>
+          <select value={p.mode} onChange={(e) => p.onModeChange(e.target.value as RenderMode)}>
+            <option value="gpu">GPU · シェーダー</option>
             <option value="cpu">CPU · Canvas 2D</option>
-            <option value="gpu" disabled>
-              GPU · シェーダー（予定）
-            </option>
           </select>
         </label>
         <label>
@@ -80,8 +114,16 @@ export function MetaPanel(p: Props) {
           </select>
         </label>
         <button onClick={p.onResetView}>原点に戻す</button>
-        <button onClick={p.onExport}>書き出し</button>
+        <span className="sep" />
+        <button onClick={p.onExport} title=".photon.json として保存">
+          書き出し
+        </button>
         <button onClick={p.onImport}>読み込み</button>
+        <button onClick={p.onExportPng}>PNG</button>
+        <button onClick={p.onExportCmyk} title="印刷用の CMYK の TIFF 画像">
+          CMYK
+        </button>
+        <button onClick={p.onTimelapse}>タイムラプス</button>
       </div>
     </div>
   );

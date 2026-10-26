@@ -6,7 +6,8 @@ export type Token =
   | { t: 'num'; v: string }
   | { t: 'id'; v: string } // 1文字の変数名（x, y, a ...）
   | { t: 'cmd'; v: string } // \sin, \frac などのコマンド（\ を除いた名前）
-  | { t: 'sym'; v: string } // + - * / ^ _ = < > <= >= ( ) [ ] { } , ! | labs rabs
+  | { t: 'sym'; v: string } // + - * / ^ _ = < > <= >= != ( ) [ ] { } , : ! | ... labs rabs lbrace rbrace
+  | { t: 'kw'; v: 'with' | 'for' | 'import' } // パーサーが文字の並びから作るキーワード
   | { t: 'eof' };
 
 export class LatexError extends Error {}
@@ -31,6 +32,14 @@ const CMD_TO_SYM: Record<string, string> = {
   lvert: '|',
   rvert: '|',
   mid: '|',
+  ne: '!=',
+  neq: '!=',
+  lbrace: 'lbrace',
+  rbrace: 'rbrace',
+  colon: ':',
+  ldots: '...',
+  dots: '...',
+  cdots: '...',
 };
 
 // 読み飛ばすだけのコマンド（空白や大きさ指定）
@@ -95,8 +104,21 @@ export function tokenize(src: string): Token[] {
       continue;
     }
 
+    if (pendingSide && c === '.') {
+      // \left. / \right. は「区切りなし」
+      pendingSide = null;
+      i++;
+      continue;
+    }
+
+    if (src.startsWith('...', i)) {
+      push({ t: 'sym', v: '...' });
+      i += 3;
+      continue;
+    }
+
     if (/[0-9.]/.test(c)) {
-      const m = /^(\d+\.?\d*|\.\d+)/.exec(src.slice(i));
+      const m = /^(\d+(?:\.\d+)?|\.\d+)/.exec(src.slice(i));
       if (!m) throw new LatexError(`数値を読めません: ${src.slice(i, i + 5)}`);
       push({ t: 'num', v: m[1] });
       i += m[1].length;
@@ -115,14 +137,7 @@ export function tokenize(src: string): Token[] {
       continue;
     }
 
-    if (pendingSide && c === '.') {
-      // \left. / \right. は「区切りなし」
-      pendingSide = null;
-      i++;
-      continue;
-    }
-
-    if ('+-*/^_=<>()[]{},!|'.includes(c)) {
+    if ('+-*/^_=<>()[]{},:;!|'.includes(c)) {
       push({ t: 'sym', v: c });
       i++;
       continue;

@@ -4,7 +4,11 @@ import { MathInput } from './MathInput';
 interface Props {
   rows: Row[];
   results: Map<string, RowResult>;
+  // 描画中に起きたエラー（深すぎる再帰など）
+  warnings: Map<string, string>;
   focusId: string | null;
+  words: string[];
+  readOnly?: boolean;
   onChange: (id: string, latex: string) => void;
   onInsertAfter: (id: string) => void;
   onDelete: (id: string) => void;
@@ -24,6 +28,7 @@ export function ExpressionList(props: Props) {
               className={'expr-color' + (row.hidden ? ' hidden' : '')}
               style={{ '--c': row.color } as React.CSSProperties}
               title={row.hidden ? '表示する' : '非表示にする'}
+              disabled={props.readOnly}
               onClick={() => props.onToggleHidden(row.id)}
             />
           </div>
@@ -31,36 +36,51 @@ export function ExpressionList(props: Props) {
             <MathInput
               value={row.latex}
               focused={props.focusId === row.id}
+              readOnly={props.readOnly}
+              words={props.words}
               onChange={(latex) => props.onChange(row.id, latex)}
               onEnter={() => props.onInsertAfter(row.id)}
               onDeleteEmpty={() => props.onDelete(row.id)}
               onFocus={() => props.onFocus(row.id)}
             />
-            <ResultLine result={props.results.get(row.id)} />
+            <ResultLine result={props.results.get(row.id)} warning={props.warnings.get(row.id)} />
           </div>
-          <button className="expr-delete" title="削除" onClick={() => props.onDelete(row.id)}>
-            ×
-          </button>
+          {!props.readOnly && (
+            <button className="expr-delete" title="削除" onClick={() => props.onDelete(row.id)}>
+              ×
+            </button>
+          )}
         </div>
       ))}
-      <button className="expr-add" onClick={props.onAdd}>
-        ＋ 式を追加
-      </button>
+      {!props.readOnly && (
+        <button className="expr-add" onClick={props.onAdd}>
+          ＋ 式を追加
+        </button>
+      )}
     </div>
   );
 }
 
-function ResultLine({ result }: { result?: RowResult }) {
-  if (!result || result.status === 'empty' || result.status === 'plot') return null;
+function ResultLine({ result, warning }: { result?: RowResult; warning?: string }) {
+  if (warning) return <div className="expr-note error">{warning}</div>;
+  if (!result || result.status === 'empty') return null;
   switch (result.status) {
     case 'error':
       return <div className="expr-note error">{result.message}</div>;
     case 'unsupported':
       return <div className="expr-note warn">{result.message}</div>;
     case 'definition':
+    case 'plot':
       return <div className="expr-note">{result.message}</div>;
-    case 'value':
-      return <div className="expr-note value">= {formatNumber(result.value)}</div>;
+    case 'value': {
+      const shown = result.values.slice(0, 20).map(formatNumber).join(', ');
+      return (
+        <div className="expr-note value">
+          = {shown}
+          {result.values.length > 20 && ` …（全 ${result.values.length} 個）`}
+        </div>
+      );
+    }
   }
 }
 

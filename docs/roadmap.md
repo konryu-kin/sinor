@@ -4,17 +4,17 @@ photon は「小さなプログラミング言語」と「グラフィックス�
 一度に全部は大変なので、**動くものを少しずつ大きくする**順番で並べました。
 
 各ステップは「学ぶこと → 作るもの → できたかの確認」の順に書いています。
-v0.2 のコードがすでにあるので、**読んで → 少し改造して → 次の機能を自分で足す** のが一番の近道です。
+v1.0 のコードがすでにあるので、**読んで → 少し改造して → 次の機能を自分で足す** のが一番の近道です。
 
 ```
 Step 0  道具をそろえる               TypeScript / React / Git
 Step 1  式を読む                     字句解析・構文解析・AST        ← v0.1
 Step 2  式を計算して描く              評価器・Canvas・座標変換        ← v0.1
-Step 3  描けない式を描く              陰関数・不等式・区間演算        ← v0.2 はここまで
-Step 4  言語らしくする                条件分岐・遅延評価・再帰・with・数列
-Step 5  GPU で塗る                    WebGL・GLSL・色マッピング
-Step 6  音を鳴らす                    Web Audio API
-Step 7  道具として仕上げる             ファイル分割・オフライン・タイムラプス・CMYK
+Step 3  描けない式を描く              陰関数・不等式・区間演算        ← v0.2
+Step 4  言語らしくする                条件分岐・遅延評価・再帰・with・数列  ← v1.0
+Step 5  GPU で塗る                    WebGL・GLSL・色マッピング      ← v1.0
+Step 6  音を鳴らす                    Web Audio API                  ← v1.0
+Step 7  道具として仕上げる             ファイル分割・オフライン・タイムラプス・CMYK  ← v1.0
 ```
 
 ---
@@ -143,7 +143,7 @@ Desmos との一番大きな差別化ポイント（`cos x ≥ 1` を正しく�
 - **再帰と停止**: 呼び出しの深さを数えて、上限を超えたらエラー。
 - **メモ化**: 数列 `a_n = a_{n-1} + a_{n-2}` は素直に再帰すると指数時間。計算済みの値を覚える。
 - **スコープ**: `with S = nm` の S はその式の中だけで有効。環境（変数名 → 値）を入れ子にする。
-- **添字の引数化**: [grammar.md](grammar.md) の 2.1 節の設計を決めて実装。
+- **添字の引数化**: 「立体はラベル、斜体は変数」という規則（[grammar.md](grammar.md) 6章）。
 - **静的解析**: 式が x, y のどちらに依存するか（photon の `dependencies()`）。依存しない部分は1回だけ計算して使い回す（**定数畳み込み**）。
 
 **教材**
@@ -160,6 +160,18 @@ Desmos との一番大きな差別化ポイント（`cos x ≥ 1` を正しく�
 5. 点・媒介変数表示 `(cos t, sin t)`
 
 **確認**: もとの仕様の例（`f_{p(n),(m)}(x, y) = …` with `S = nm`）が動き、無限再帰はエラーになる。
+
+**photon v1.0 での実装（読むときの順番）**
+
+1. [ast.ts](../src/engine/ast.ts) — `piecewise`（条件分岐）、`apply` の `sub`（添字の引数）、`tuple`（点）、`substitute`（with・for の置き換え）。
+2. [parser.ts](../src/engine/parser.ts) — `markKeywords`（w・i・t・h の並びをキーワードにする）、`piecewise`、`subscript`（立体はラベル、斜体は引数）、`list`（`[1...5]`）。
+3. [compiler.ts](../src/engine/compiler.ts) — `fnEntry`（再帰のための「中身が後から入る入れ物」、深さの上限、メモ化）、`piecewise` の遅延評価、区間版の条件分岐（`union`）。
+4. [program.ts](../src/engine/program.ts) — `parseRows`（行頭 with/for の行を前の行につなげる）、`applyWith`、`collectDefinition`（一般項と初期値を1つの数列にまとめる）、`expandFor`。
+
+改造の練習:
+
+- 今の `with` は式の中に**そのまま埋め込む**ので、同じ S を2回使うと2回計算する。一度だけ計算して使い回す（共通部分式の削除）。
+- 再帰の深さは JS のスタックで制限される。ループに書き換える方法（末尾呼び出しの除去、トランポリン）を調べる。
 
 ---
 
@@ -189,6 +201,18 @@ Desmos との一番大きな差別化ポイント（`cos x ≥ 1` を正しく�
 
 **確認**: 色マッピングがドラッグ中も滑らかに（60fps で）動く。
 
+**photon v1.0 での実装**
+
+- [glsl.ts](../src/engine/glsl.ts) — 構文木 → GLSL。CPU のコンパイラと同じ `switch` の形。再帰は `GlslUnsupported` で CPU に切り替える。
+- [gpu.ts](../src/engine/gpu.ts) — WebGL2 の最小構成（四角形1枚 + フラグメントシェーダー）。
+- [renderer.ts](../src/engine/renderer.ts) の `drawFields` / `drawFieldsCpu` / `fieldColor` — GPU と CPU で同じ色の決め方。
+
+改造の練習:
+
+- 生成された GLSL を画面に表示する（デバッグ用）。
+- 拡大すると粗くなる問題を、中心からの差分だけを GPU に渡す方法で改善する（double-float、"emulated double precision" で検索）。
+- 陰関数・不等式の区間演算も GPU でやる（WebGPU の計算シェーダー）。
+
 ---
 
 ## Step 6. 音を鳴らす
@@ -213,6 +237,17 @@ Desmos との一番大きな差別化ポイント（`cos x ≥ 1` を正しく�
 
 **確認**: `tone(440 + 100sin(2πt), 0.3)` でサイレンのような音が途切れずに鳴る。
 
+**photon v1.0 での実装**
+
+- [audio.ts](../src/engine/audio.ts) — tone ごとに `OscillatorNode` を1つ作り、毎フレーム `setTargetAtTime` で周波数と音量を目標値へ近づける（AudioWorklet は使わない簡単な方式）。
+- [App.tsx](../src/App.tsx) の再生ループ — `requestAnimationFrame` で t を進め、`clock.t`（コンパイル済みの式が直接読む値）を更新する。
+
+改造の練習:
+
+- 今の方式は1フレーム（約 16ms）ごとにしか値が変わらないので、速い変化（FM 合成など）は表現できない。
+  式を JS のソースコードに変換して AudioWorklet で1サンプルごとに計算する方式に挑戦する。
+- 波形を選べるようにする（`tone(f, b, \mathrm{square})` など）。
+
 ---
 
 ## Step 7. 道具として仕上げる
@@ -226,6 +261,17 @@ Desmos との一番大きな差別化ポイント（`cos x ≥ 1` を正しく�
 | **CMYK 出力** | 色空間と色管理（ICC プロファイル）。ブラウザは RGB しか扱えないので、PDF や TIFF に CMYK で書き出すライブラリを調べる |
 | **エクスポート** | PNG / SVG 書き出し。SVG は線をベクターとして出せるので印刷向き |
 
+**photon v1.0 での実装**
+
+| 機能 | ファイル | 方式と、まだ足りないところ |
+| --- | --- | --- |
+| ファイル分割・import | [program.ts](../src/engine/program.ts) の `buildProgram` | プロジェクト内のタブ。import をたどって定義だけ読み込み、循環を検出。フォルダの `.photon` ファイルを直接開くのは未実装（File System Access API） |
+| 標準ライブラリ | [project.ts](../src/project.ts) の `PRELUDE_ROWS` | photon の式で書かれたファイル。どこからでも自動で読み込まれ、編集できる |
+| オフライン | [public/sw.js](../public/sw.js) | 一度開いたファイルをキャッシュする最小の Service Worker。デスクトップアプリ化（Tauri）は未実装 |
+| タイムラプス | [Timelapse.tsx](../src/components/Timelapse.tsx) | 編集が止まるたびに全行を記録。`MediaRecorder` で WebM 動画に |
+| CMYK | [exporters.ts](../src/exporters.ts) | 非圧縮 TIFF を自分で組み立てる。RGB → CMYK は単純な式で、ICC プロファイルによる色管理はしていない |
+| PNG | [exporters.ts](../src/exporters.ts) | Canvas をそのまま保存。SVG は未実装 |
+
 ---
 
 ## 進め方のコツ
@@ -238,9 +284,14 @@ Desmos との一番大きな差別化ポイント（`cos x ≥ 1` を正しく�
 
 ## 次にやること
 
+もとの仕様の機能は v1.0 ですべて動くようになりました。ここからは質を上げる段階です。
+
 - [x] 陰関数と不等式の塗り（区間演算 + 四分木）— v0.2
+- [x] 条件分岐・遅延評価・再帰・with・for・数列・関数列・点・媒介変数表示 — v1.0
+- [x] 色マッピング（CPU / GPU）・軸の指定・音・ファイル分割・標準ライブラリ・オフライン・タイムラプス・CMYK — v1.0
 - [ ] 陰関数の線を滑らかにする（マーチングスクエアとの併用）
-- [ ] 描画を Web Worker に移す
-- [ ] 条件分岐 `{条件: 値, 値}`（遅延評価）
-- [ ] 添字の引数化（記法を決める: [grammar.md](grammar.md) 2.1）
+- [ ] 描画を Web Worker に移す（重い式でも画面が固まらないように）
 - [ ] 未定義の変数にスライダーを出す（Desmos と同じ）
+- [ ] 音を AudioWorklet で1サンプルごとに計算する
+- [ ] SVG 書き出し、ICC プロファイルを使った CMYK 変換
+- [ ] フォルダの `.photon` ファイルを直接開く・保存する、Tauri でデスクトップアプリ化

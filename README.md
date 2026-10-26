@@ -2,8 +2,16 @@
 
 関数アートのためのレンダリングエンジン。Desmos のように数式をそのまま編集し、左側にグラフを描きます。
 
-現在は **v0.2**: 陽関数・関数と変数の定義に加えて、陰関数と不等式を区間演算で描けます（`cos x ≥ 1` のような解が線しかない式も含む）。
-音・シェーダー・条件分岐・数列などは [docs/roadmap.md](docs/roadmap.md) の順に追加していく予定です。
+現在は **v1.0**。もとの仕様の機能がすべて動きます。
+
+- 陽関数・陰関数・不等式（`cos x ≥ 1` のような解が線しかない式も区間演算で正しく描く）
+- 関数・数列・関数列・複数の添字（`a_{n,m}`）、条件分岐（選ばれない枝は計算しない）、再帰
+- `with` / `for`（行頭に書けば前の行の続き = 改行して書ける）
+- n 次元の点、媒介変数表示、軸の指定 `axes(t, y)`
+- R² → R¹⁻³ の色マッピング（GPU のシェーダー / CPU）
+- 時間 `t` のアニメーションと音 `tone(周波数, 音量)`
+- ファイル分割と `import`、編集できる標準ライブラリ
+- 計算の重さの表示、タイムラプス（動画書き出し）、PNG / CMYK 書き出し、オフライン
 
 ## 起動
 
@@ -19,7 +27,7 @@ npm run dev
 | ファイル | 内容 |
 | --- | --- |
 | [docs/usage.md](docs/usage.md) | 画面の見方と操作方法 |
-| [docs/grammar.md](docs/grammar.md) | 式の書き方（今使える文法と、予定している文法） |
+| [docs/grammar.md](docs/grammar.md) | 式の書き方（すべての文法） |
 | [docs/roadmap.md](docs/roadmap.md) | これを自分で作るために勉強すること・やることのロードマップ |
 
 ## コマンド
@@ -27,8 +35,9 @@ npm run dev
 | コマンド | 内容 |
 | --- | --- |
 | `npm run dev` | 開発サーバーを起動 |
-| `npm test` | エンジンの単体テスト |
+| `npm test` | 単体テスト |
 | `npm run build` | 型チェックして `dist/` に書き出し |
+| `npm run preview` | 書き出した版を確認（オフライン対応はこちらで有効） |
 
 ## ソースの構成
 
@@ -38,17 +47,27 @@ npm run dev
 src/
   engine/              数式エンジン（React に依存しない）
     lexer.ts           LaTeX → トークン
-    parser.ts          トークン → 構文木（AST）
-    ast.ts             構文木の型
+    parser.ts          トークン → 構文木（AST）。with / for / 添字 / 条件分岐
+    ast.ts             構文木の型と、置き換え（substitute）
     builtins.ts        組み込み関数の定義表（sin, floor ...）
-    program.ts         全行をまとめて分類・コンパイル
-    renderer.ts        Canvas 2D での描画
-    engine.test.ts     テスト
+    interval.ts        区間演算
+    compiler.ts        構文木 → JS の関数（数値版・区間版）。再帰・メモ化
+    glsl.ts            構文木 → GLSL（GPU 用）
+    program.ts         全行・全ファイルをまとめて分類・コンパイル
+    renderer.ts        Canvas 2D での描画（陽関数・陰関数・点・色）
+    gpu.ts             WebGL2 でシェーダーを動かす
+    audio.ts           tone を Web Audio API で鳴らす
+    *.test.ts          テスト
   components/          画面部品（React）
     MathInput.tsx      MathLive の数式入力欄
     ExpressionList.tsx 右側の式の一覧
+    FileTabs.tsx       ファイルのタブ
     GraphCanvas.tsx    左側のグラフ（ドラッグ・ズーム）
-    MetaPanel.tsx      左下のメタ情報
+    MetaPanel.tsx      左下のメタ情報と再生ボタン
+    Timelapse.tsx      作業記録の再生
   App.tsx              全体の状態とレイアウト
-  project.ts           保存・読み込み
+  project.ts           保存・読み込み・標準ライブラリの初期内容
+  exporters.ts         PNG / CMYK TIFF の書き出し
+public/
+  sw.js                オフライン用の Service Worker
 ```
