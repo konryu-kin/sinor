@@ -1,0 +1,136 @@
+// LaTeX 文字列（MathLive が出力するもの）をトークン列に分解する。
+// LaTeX の表記ゆれ（\cdot と \times、\le と \leq など）はここで吸収して、
+// パーサーが見るトークンの種類をなるべく少なくする。
+
+export type Token =
+  | { t: 'num'; v: string }
+  | { t: 'id'; v: string } // 1文字の変数名（x, y, a ...）
+  | { t: 'cmd'; v: string } // \sin, \frac などのコマンド（\ を除いた名前）
+  | { t: 'sym'; v: string } // + - * / ^ _ = < > <= >= ( ) [ ] { } , ! | labs rabs
+  | { t: 'eof' };
+
+export class LatexError extends Error {}
+
+// 意味が同じコマンドを記号トークンにそろえる
+const CMD_TO_SYM: Record<string, string> = {
+  cdot: '*',
+  times: '*',
+  ast: '*',
+  div: '/',
+  le: '<=',
+  leq: '<=',
+  ge: '>=',
+  geq: '>=',
+  lt: '<',
+  gt: '>',
+  lparen: '(',
+  rparen: ')',
+  lbrack: '[',
+  rbrack: ']',
+  vert: '|',
+  lvert: '|',
+  rvert: '|',
+  mid: '|',
+};
+
+// 読み飛ばすだけのコマンド（空白や大きさ指定）
+const IGNORED_CMDS = new Set(['displaystyle', 'textstyle', 'quad', 'qquad', 'big', 'Big', 'bigg', 'Bigg']);
+
+export function tokenize(src: string): Token[] {
+  const out: Token[] = [];
+  let i = 0;
+  // \left / \right の直後の区切り文字を特別扱いするためのフラグ
+  let pendingSide: 'left' | 'right' | null = null;
+
+  const push = (tok: Token) => {
+    if (pendingSide && tok.t === 'sym' && tok.v === '|') {
+      // \left| と \right| は絶対値の開き・閉じとして区別できる
+      out.push({ t: 'sym', v: pendingSide === 'left' ? 'labs' : 'rabs' });
+    } else {
+      out.push(tok);
+    }
+    pendingSide = null;
+  };
+
+  while (i < src.length) {
+    const c = src[i];
+
+    if (/\s/.test(c)) {
+      i++;
+      continue;
+    }
+
+    if (c === '\\') {
+      const m = /^\\([a-zA-Z]+)/.exec(src.slice(i));
+      if (m) {
+        const name = m[1];
+        i += m[0].length;
+        if (name === 'left' || name === 'mleft' || name === 'bigl' || name === 'Bigl') {
+          pendingSide = 'left';
+          continue;
+        }
+        if (name === 'right' || name === 'mright' || name === 'bigr' || name === 'Bigr') {
+          pendingSide = 'right';
+          continue;
+        }
+        if (IGNORED_CMDS.has(name)) continue;
+        if (name === 'exponentialE') {
+          push({ t: 'id', v: 'e' });
+          continue;
+        }
+        if (name === 'placeholder') {
+          throw new LatexError('空欄があります');
+        }
+        const sym = CMD_TO_SYM[name];
+        push(sym ? { t: 'sym', v: sym } : { t: 'cmd', v: name });
+        continue;
+      }
+      // \, \; \! \  などの空白コマンド、\{ \} \| などの記号
+      const next = src[i + 1];
+      i += 2;
+      if (next === '{') push({ t: 'sym', v: 'lbrace' });
+      else if (next === '}') push({ t: 'sym', v: 'rbrace' });
+      else if (next === '|') push({ t: 'sym', v: '|' });
+      else if (pendingSide && next === '.') pendingSide = null;
+      continue;
+    }
+
+    if (/[0-9.]/.test(c)) {
+      const m = /^(\d+\.?\d*|\.\d+)/.exec(src.slice(i));
+      if (!m) throw new LatexError(`数値を読めません: ${src.slice(i, i + 5)}`);
+      push({ t: 'num', v: m[1] });
+      i += m[1].length;
+      continue;
+    }
+
+    if (/[a-zA-Z]/.test(c)) {
+      push({ t: 'id', v: c });
+      i++;
+      continue;
+    }
+
+    if ((c === '<' || c === '>') && src[i + 1] === '=') {
+      push({ t: 'sym', v: c + '=' });
+      i += 2;
+      continue;
+    }
+
+    if (pendingSide && c === '.') {
+      // \left. / \right. は「区切りなし」
+      pendingSide = null;
+      i++;
+      continue;
+    }
+
+    if ('+-*/^_=<>()[]{},!|'.includes(c)) {
+      push({ t: 'sym', v: c });
+      i++;
+      continue;
+    }
+
+    throw new LatexError(`使えない文字です: "${c}"`);
+  }
+
+  out.push({ t: 'eof' });
+  return out;
+}
