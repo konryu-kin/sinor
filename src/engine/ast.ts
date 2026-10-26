@@ -23,8 +23,16 @@ export type Node =
   | { k: 'apply'; name: string; sub: Node[] | null; args: Node[] | null }
   // 条件分岐 {c1: v1, c2: v2, それ以外}。条件だけの {c} は「満たせば 1、満たさなければ未定義」
   | { k: 'piecewise'; branches: { cond: Cond; value: Node }[]; otherwise: Node | null }
-  // 点・組 (a, b, c)。後ろに {0 <= t <= 1} のような制限がつくことがある
-  | { k: 'tuple'; items: Node[]; restrict: Cond | null };
+  // 点・組 (a, b, c)
+  | { k: 'tuple'; items: Node[] }
+  // 点の成分 P.x（index = 0）、P.y（1）、P.z（2）、P.w（3）
+  | { k: 'member'; a: Node; index: number }
+  // ∑_{v=lo}^{hi} body、∏_{v=lo}^{hi} body（v は整数で lo から hi まで）
+  | { k: 'bigop'; op: 'sum' | 'prod'; v: string; lo: Node; hi: Node; body: Node }
+  // ∫_{lo}^{hi} body dv（数値積分）
+  | { k: 'integral'; v: string; lo: Node; hi: Node; body: Node }
+  // d/dv body（数値微分）。at があれば「v = at の位置での微分」で、v は body の中だけの変数（f'(x) に使う）
+  | { k: 'deriv'; v: string; body: Node; at: Node | null };
 
 // for k = [1...5] の右辺
 export interface ListSpec {
@@ -33,6 +41,11 @@ export interface ListSpec {
   dotsAt: number | null;
 }
 
+// for k = [1...5]（とびとびの値）か、for 0 <= t <= 1（連続した範囲 = 媒介変数表示）
+export type ForClause =
+  | { kind: 'list'; name: string; list: ListSpec }
+  | { kind: 'range'; name: string; lo: Node; hi: Node };
+
 export type Statement =
   | {
       kind: 'expr';
@@ -40,7 +53,7 @@ export type Statement =
       items: Node[];
       ops: CmpOp[];
       withs: { name: string; value: Node }[];
-      fors: { name: string; list: ListSpec }[];
+      fors: ForClause[];
     }
   | { kind: 'import'; file: string }
   // 行頭が with / for の行は、前の行の続きとして扱う
@@ -69,8 +82,22 @@ export function children(n: Node): Node[] {
         ...(n.otherwise ? [n.otherwise] : []),
       ];
     case 'tuple':
-      return [...n.items, ...(n.restrict ? n.restrict.items : [])];
+      return n.items;
+    case 'member':
+      return [n.a];
+    case 'bigop':
+    case 'integral':
+      return [n.lo, n.hi, n.body];
+    case 'deriv':
+      return n.at ? [n.at, n.body] : [n.body];
   }
+}
+
+// その式の中で新しく決まる変数（∑ の添字、∫ の積分変数など）
+export function boundVar(n: Node): string | null {
+  if (n.k === 'bigop' || n.k === 'integral') return n.v;
+  if (n.k === 'deriv' && n.at) return n.v;
+  return null;
 }
 
 // 変数を置き換えた新しい木を作る（with や for で使う）。
@@ -90,6 +117,11 @@ export function substitute(n: Node, map: Map<string, Node>, shadow: string[] = [
     case 'call':
       return { ...n, args: n.args.map(s) };
     case 'apply':
+      // k(1, 2) の k を置き換えるときは、掛け算 値 × (1, 2) になる
+      if (!n.sub && n.args && map.has(n.name) && !shadow.includes(n.name)) {
+        const args = n.args.map(s);
+        return bin('*', map.get(n.name)!, args.length === 1 ? args[0] : { k: 'tuple', items: args });
+      }
       return { ...n, sub: n.sub?.map(s) ?? null, args: n.args?.map(s) ?? null };
     case 'piecewise':
       return {
@@ -98,7 +130,23 @@ export function substitute(n: Node, map: Map<string, Node>, shadow: string[] = [
         otherwise: n.otherwise ? s(n.otherwise) : null,
       };
     case 'tuple':
-      return { ...n, items: n.items.map(s), restrict: n.restrict ? sc(n.restrict) : null };
+      return { ...n, items: n.items.map(s) };
+    case 'member':
+      return { ...n, a: s(n.a) };
+    case 'bigop':
+    case 'integral':
+      // 添字・積分変数は、本体の中では置き換えない
+      return { ...n, lo: s(n.lo), hi: s(n.hi), body: substitute(n.body, map, [...shadow, n.v]) };
+    case 'deriv': {
+      // d/dx の x 自体が別の変数に置き換わる場合（axes の入れ替え）は、微分する変数も変える
+      const to = !n.at && !shadow.includes(n.v) ? map.get(n.v) : undefined;
+      return {
+        ...n,
+        v: to && to.k === 'var' ? to.name : n.v,
+        at: n.at ? s(n.at) : null,
+        body: substitute(n.body, map, n.at ? [...shadow, n.v] : shadow),
+      };
+    }
   }
 }
 

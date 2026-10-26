@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { clock } from './compiler';
-import { buildProgram, type Program, type Row, type SourceFile } from './program';
+import { buildProgram, type Program, type Row, type SourceFile, type Value } from './program';
 
 const rows = (...latex: string[]): Row[] => latex.map((l, i) => ({ id: String(i), latex: l, color: '#ff0000' }));
 const build = (...latex: string[]): Program => buildProgram([{ name: 'main', rows: rows(...latex) }], 'main');
@@ -16,7 +16,7 @@ function evalAt(x: number, ...latex: string[]): number {
   return plot.fn(x, NaN, []);
 }
 
-function values(...latex: string[]): number[] {
+function values(...latex: string[]): Value[] {
   const r = build(...latex).results.get(last(latex))!;
   if (r.status !== 'value') throw new Error(JSON.stringify(r));
   return r.values;
@@ -160,18 +160,130 @@ describe('点と媒介変数表示', () => {
     expect(plot.kind).toBe('point');
   });
 
-  it('媒介変数表示と t の範囲', () => {
-    const plot = build('(\\cos t,\\sin t)\\left\\{0\\le t\\le\\pi\\right\\}').plots[0];
+  it('媒介変数表示は for 0 ≤ t ≤ … と書いたときだけ', () => {
+    const plot = build('(\\cos t,\\sin t)\\text{ for }0\\le t\\le\\pi').plots[0];
     expect(plot.kind).toBe('parametric');
     if (plot.kind === 'parametric') {
       expect(plot.tMax).toBeCloseTo(Math.PI);
       expect(plot.fns[0](NaN, NaN, [Math.PI])).toBeCloseTo(-1);
     }
+    // 変数名は t でなくてもよく、向きが逆でもよい
+    const p2 = build('(s,s^{2}) for 1\\ge s\\ge-1').plots[0];
+    expect(p2.kind === 'parametric' && [p2.tMin, p2.tMax]).toEqual([-1, 1]);
+    // for がなければ、組の中の t は時間（動く点）
+    const p3 = build('(\\cos t,\\sin t)');
+    expect(p3.plots[0].kind).toBe('point');
+    expect(p3.animated).toBe(true);
+    // 数の式には使えない
+    expect(status('y=x+s for 0\\le s\\le1')).toBe('unsupported');
   });
 
   it('3次元の点と axes', () => {
     const p = build('(1,2,3)', '\\operatorname{axes}(1,3)');
     expect(p.axes).toEqual([0, 2]);
+  });
+});
+
+describe('点の計算', () => {
+  const pointAt = (...latex: string[]) => {
+    const p = build(...latex);
+    const plot = p.plots.find((pl) => pl.rowId === last(latex));
+    if (!plot || plot.kind !== 'point') throw new Error(JSON.stringify([...p.results.values()]));
+    return plot.fns.map((f) => f(NaN, NaN, []));
+  };
+
+  it('点の変数・和・差・定数倍', () => {
+    expect(values('P=(1,2)')).toEqual([[1, 2]]);
+    expect(pointAt('P=(1,2)', 'Q=(3,5)', 'P+Q')).toEqual([4, 7]);
+    expect(pointAt('P=(1,2)', 'Q=(3,5)', 'Q-P')).toEqual([2, 3]);
+    expect(pointAt('P=(1,2)', '3P')).toEqual([3, 6]);
+    expect(pointAt('P=(1,2)', 'Q=(3,5)', '\\frac{P+Q}{2}')).toEqual([2, 3.5]);
+  });
+
+  it('内積・長さ・成分', () => {
+    expect(value('P=(1,2)', 'Q=(3,4)', 'P\\cdot Q')).toBe(11);
+    expect(value('P=(3,4)', '\\left|P\\right|')).toBe(5);
+    expect(value('P=(3,4)', 'P.y')).toBe(4);
+    expect(value('P=(1,2)', 'Q=(4,6)', '\\left|P-Q\\right|')).toBe(5);
+  });
+
+  it('点を受け取り・返す関数', () => {
+    expect(pointAt('m(A,B)=\\frac{A+B}{2}', 'm((0,0),(2,4))')).toEqual([1, 2]);
+    expect(pointAt('r(s)=(\\cos s,\\sin s)', '2r(0)')).toEqual([2, 0]);
+    expect(value('L(P)=\\sqrt{P.x^{2}+P.y^{2}}', 'L((6,8))')).toBe(10);
+  });
+
+  it('点を使った陰関数と for', () => {
+    const p = build('C=(1,0)', '\\left|(x,y)-C\\right|=2');
+    expect(p.plots.find((pl) => pl.rowId === '1')?.kind).toBe('implicit');
+    expect(build('k(1,1) for k=[1...3]').plots.length).toBe(3);
+  });
+
+  it('再帰で点を返す', () => {
+    expect(pointAt('f(n)=\\{n=0:(0,0),f(n-1)+(1,2)\\}', 'f(3)')).toEqual([3, 6]);
+  });
+
+  it('形の誤り', () => {
+    expect(status('(1,2)+3')).toBe('error');
+    expect(status('\\frac{3}{(1,2)}')).toBe('error');
+    expect(status('(1,2,3).w')).toBe('error');
+  });
+});
+
+describe('数学記号', () => {
+  it('∑ と ∏', () => {
+    expect(value('\\sum_{n=1}^{10}n')).toBe(55);
+    expect(value('\\sum_{n=1}^{3}n^{2}+1')).toBe(15); // (1+4+9) + 1
+    expect(value('\\prod_{k=1}^{5}k')).toBe(120);
+    expect(value('\\sum\\limits_{i=0}^{4}2^{i}')).toBe(31);
+    // 本体に x を含む（フーリエ級数）
+    expect(evalAt(1, 'y=\\sum_{k=1}^{3}\\frac{\\sin(kx)}{k}')).toBeCloseTo(Math.sin(1) + Math.sin(2) / 2 + Math.sin(3) / 3);
+    // 終わりが変数・点の和
+    expect(value('N=4', '\\sum_{n=1}^{N}n')).toBe(10);
+    const pt = build('\\sum_{k=1}^{3}(k,1)').plots[0];
+    expect(pt.kind === 'point' && pt.fns.map((f) => f(NaN, NaN, []))).toEqual([6, 3]);
+  });
+
+  it('∫（数値積分）', () => {
+    expect(value('\\int_{0}^{1}x^{2}dx')).toBeCloseTo(1 / 3, 10);
+    expect(value('\\int_{0}^{\\pi}\\sin t\\,\\mathrm{d}t')).toBeCloseTo(2, 8);
+    expect(evalAt(2, 'y=\\int_{0}^{x}s\\,ds')).toBeCloseTo(2, 8);
+    expect(value('\\int_{0}^{1}x+1dx')).toBeCloseTo(1.5, 10);
+  });
+
+  it('微分 d/dx と f′', () => {
+    expect(evalAt(0, 'y=\\frac{d}{dx}\\sin x')).toBeCloseTo(1, 6);
+    expect(evalAt(1, 'y=\\frac{d}{dx}x^{3}')).toBeCloseTo(3, 6);
+    expect(evalAt(1, 'y=\\frac{d^{2}}{dx^{2}}x^{3}')).toBeCloseTo(6, 3);
+    expect(evalAt(2, 'f(x)=x^{2}', "y=f'(x)")).toBeCloseTo(4, 6);
+    expect(evalAt(2, 'f(x)=x^{3}', 'y=f^{\\prime\\prime}(x)')).toBeCloseTo(12, 2);
+    expect(evalAt(1, 'g=x^{2}', 'y=\\frac{d}{dx}g')).toBeCloseTo(2, 6);
+  });
+
+  it('その他の記号', () => {
+    expect(value('\\binom{5}{2}')).toBe(10);
+    expect(value('\\left\\lfloor 2.7\\right\\rfloor+\\lceil 2.1\\rceil')).toBe(5);
+    expect(value('7\\bmod 3')).toBe(1);
+    expect(value('\\gcd(12,18)')).toBe(6);
+    expect(value('lcm(4,6)')).toBe(12);
+    expect(value('\\operatorname{arcsinh}(0)')).toBe(0);
+    expect(value('sgn(-3)')).toBe(-1);
+  });
+
+  it('GPU 用のコードにもなる', () => {
+    const p = build('\\sum_{k=1}^{3}\\frac{\\sin(kx)\\sin(ky)}{k}', '\\frac{d}{dx}\\sin(xy)');
+    expect(p.shaderError).toBeNull();
+    expect(p.shader).toContain('for (float');
+  });
+});
+
+describe('再帰の深さの上限', () => {
+  it('設定で変えられる', () => {
+    const rows2 = rows('f(n)=\\{n=0:0,f(n-1)+1\\}', 'f(500)');
+    const p1 = buildProgram([{ name: 'main', rows: rows2 }], 'main', { maxDepth: 100 });
+    expect(p1.results.get('1')!.status).toBe('error');
+    const p2 = buildProgram([{ name: 'main', rows: rows2 }], 'main', { maxDepth: 1000 });
+    expect(p2.results.get('1')).toEqual({ status: 'value', values: [500] });
   });
 });
 

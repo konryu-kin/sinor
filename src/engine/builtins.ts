@@ -64,17 +64,50 @@ export const BUILTINS: Record<string, Builtin> = {
   min: { arity: 'variadic', cost: 1, fn: Math.min },
   max: { arity: 'variadic', cost: 1, fn: Math.max },
   factorial: { arity: 1, cost: 10, fn: factorial },
+  arcsinh: { arity: 1, cost: 12, fn: Math.asinh },
+  arccosh: { arity: 1, cost: 12, fn: Math.acosh },
+  arctanh: { arity: 1, cost: 12, fn: Math.atanh },
+  sgn: { arity: 1, cost: 1, fn: Math.sign },
+  gcd: { arity: 2, cost: 20, fn: gcd },
+  lcm: { arity: 2, cost: 20, fn: (a, b) => (a === 0 || b === 0 ? 0 : Math.abs(a * b) / gcd(a, b)) },
+  binom: { arity: 2, cost: 20, fn: binom },
 };
+
+// 最大公約数（整数でなければ未定義）
+function gcd(a: number, b: number): number {
+  if (!Number.isInteger(a) || !Number.isInteger(b)) return NaN;
+  a = Math.abs(a);
+  b = Math.abs(b);
+  while (b) [a, b] = [b, a % b];
+  return a;
+}
+
+// 二項係数。整数なら掛け算で正確に、そうでなければガンマ関数で
+function binom(n: number, k: number): number {
+  if (Number.isInteger(n) && Number.isInteger(k) && n >= 0) {
+    if (k < 0 || k > n) return 0;
+    k = Math.min(k, n - k);
+    let r = 1;
+    for (let i = 1; i <= k; i++) r = (r * (n - k + i)) / i;
+    return Math.round(r);
+  }
+  return factorial(n) / (factorial(k) * factorial(n - k));
+}
 
 // LaTeX の \sin などのコマンドとして来る関数名
 export const CMD_FUNCTIONS = new Set([
   'sin', 'cos', 'tan', 'sec', 'csc', 'cot', 'arcsin', 'arccos', 'arctan',
-  'sinh', 'cosh', 'tanh', 'exp', 'ln', 'log', 'min', 'max',
+  'sinh', 'cosh', 'tanh', 'exp', 'ln', 'log', 'min', 'max', 'gcd',
 ]);
 
 // コマンドにならず「f l o o r」のように1文字ずつ来る関数名（長い順に照合する）
 // （MathLive が自動変換しなかった sin なども拾えるように CMD_FUNCTIONS と sqrt も含める）
-export const PLAIN_FUNCTIONS = [...new Set(['floor', 'round', 'ceil', 'sign', 'abs', 'mod', 'sqrt', ...CMD_FUNCTIONS])].sort(
+export const PLAIN_FUNCTIONS = [
+  ...new Set([
+    'floor', 'round', 'ceil', 'sign', 'sgn', 'abs', 'mod', 'sqrt', 'lcm', 'binom',
+    'arcsinh', 'arccosh', 'arctanh', ...CMD_FUNCTIONS,
+  ]),
+].sort(
   (a, b) => b.length - a.length,
 );
 

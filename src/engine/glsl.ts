@@ -2,18 +2,18 @@
 // 色マッピング（R² → R¹⁻³）の行を、画面の全ピクセルで並列に計算するのに使う。
 //
 // CPU 用のコンパイラ（compiler.ts）と同じ形で、出力が JS のクロージャか GLSL の文字列かだけが違う。
+// 点は CPU と同じく成分ごとの式（文字列の配列）にする。点を返す関数は成分ごとに別の GLSL 関数になる。
 // GLSL には再帰がないので、再帰する関数を含む式は GPU では描けない（CPU で描く）。
 
 import { fnKey, type Cond, type Node } from './ast';
 import { CONSTANTS } from './builtins';
-import type { Compiler } from './compiler';
+import { findParam, layout, paramsSize, type Compiler, type Param } from './compiler';
 
 export class GlslUnsupported extends Error {}
 
 export interface GlslField {
-  dims: number;
-  items: Node[];
-  // dims = 1 のときに使う行の色（0〜1 の RGB）
+  node: Node;
+  // 1成分のときに使う行の色（0〜1 の RGB）
   rgb: [number, number, number];
 }
 
@@ -103,6 +103,7 @@ class Generator {
   private names = new Map<string, string>();
   private defs: string[] = [];
   private protos: string[] = [];
+  private done = new Set<string>();
   private emitting = new Set<string>();
 
   constructor(private c: Compiler) {}
@@ -110,12 +111,13 @@ class Generator {
   shader(fields: GlslField[]): string {
     const body = fields
       .map((f, i) => {
-        const vs = f.items.map((n) => this.expr(n, []));
+        const vs = this.expr(f.node, []);
+        if (vs.length > 3) throw new GlslUnsupported('色マッピングの成分は 3 つまでです');
         const decl = vs.map((v, k) => `float v${i}_${k} = ${v};`).join(' ');
         const nan = vs.map((_, k) => `isnan(v${i}_${k})`).join(' || ');
         let color: string;
-        if (f.dims === 1) color = `vec4(${f.rgb.map(lit).join(', ')}, clamp(v${i}_0, 0.0, 1.0))`;
-        else if (f.dims === 2) color = `vec4(p_hsv(fract(v${i}_0), 1.0, clamp(v${i}_1, 0.0, 1.0)), 1.0)`;
+        if (vs.length === 1) color = `vec4(${f.rgb.map(lit).join(', ')}, clamp(v${i}_0, 0.0, 1.0))`;
+        else if (vs.length === 2) color = `vec4(p_hsv(fract(v${i}_0), 1.0, clamp(v${i}_1, 0.0, 1.0)), 1.0)`;
         else color = `vec4(clamp(vec3(v${i}_0, v${i}_1, v${i}_2), 0.0, 1.0), 1.0)`;
         return `  { ${decl} if (!(${nan})) acc = p_over(acc, ${color}); }`;
       })
@@ -139,98 +141,220 @@ ${body}
     return this.names.get(k)!;
   }
 
-  private emitVar(name: string): string {
-    const fname = this.name('v', name);
-    if (this.emitting.has('v:' + name) || this.defs.some((d) => d.startsWith(`float ${fname}(`))) return fname;
-    this.emitting.add('v:' + name);
-    const body = this.expr(this.c.vars.get(name)!.body, []);
-    this.protos.push(`float ${fname}(float x, float y);`);
-    this.defs.push(`float ${fname}(float x, float y) { return ${body}; }`);
-    return fname;
+  // 変数の定義を成分ごとの関数にする。関数名の配列を返す
+  private emitVar(name: string): string[] {
+    const id = 'v:' + name;
+    const body = this.c.vars.get(name)!.body;
+    const dim = this.c.shape(body) ?? 1;
+    const fnames = Array.from({ length: dim }, (_, i) => this.name('v', `${name}#${i}`));
+    if (this.done.has(id) || this.emitting.has(id)) return fnames;
+    this.emitting.add(id);
+    const vs = this.expr(body, []);
+    vs.forEach((v, i) => {
+      this.protos.push(`float ${fnames[i]}(float x, float y);`);
+      this.defs.push(`float ${fnames[i]}(float x, float y) { return ${v}; }`);
+    });
+    this.done.add(id);
+    return fnames;
   }
 
-  private emitFn(key: string): string {
-    const fname = this.name('f', key);
-    if (this.emitting.has(key)) {
-      if (!this.defs.some((d) => d.startsWith(`float ${fname}(`))) {
-        throw new GlslUnsupported('再帰する関数は GPU では計算できません');
-      }
-      return fname;
-    }
-    this.emitting.add(key);
+  // 関数を（引数の次元ごとに）成分ごとの GLSL 関数にする
+  private emitFn(key: string, argDims: number[]): string[] {
+    const sig = `${key}|${argDims.join(',')}`;
     const def = this.c.fns.get(key)!;
-    const n = def.subCount + def.argCount;
+    const dim = this.c.fnShape(key, argDims) ?? 1;
+    const fnames = Array.from({ length: dim }, (_, i) => this.name('f', `${sig}#${i}`));
+    if (this.done.has(sig)) return fnames;
+    if (this.emitting.has(sig)) throw new GlslUnsupported('再帰する関数は GPU では計算できません');
+    this.emitting.add(sig);
+    const n = argDims.reduce((s, d) => s + d, 0);
     const params = Array.from({ length: n }, (_, i) => `float a${i}`).join(', ');
-    const sig = `float ${fname}(float x, float y${n ? ', ' + params : ''})`;
-    const lines: string[] = [];
-    for (const c of def.cases) {
-      const test = c.key.map((k, i) => `a${i} == ${lit(k)}`).join(' && ');
-      lines.push(`if (${test}) return ${this.expr(c.body, c.params)};`);
+    const general = def.general ? this.expr(def.general.body, layout(def.general.params, argDims)) : null;
+    const cases = def.cases.map((c) => ({ key: c.key, vs: this.expr(c.body, layout(c.params, argDims)) }));
+    for (let comp = 0; comp < dim; comp++) {
+      const sigText = `float ${fnames[comp]}(float x, float y${n ? ', ' + params : ''})`;
+      const lines = cases.map((c) => `if (${c.key.map((k, i) => `a${i} == ${lit(k)}`).join(' && ')}) return ${c.vs[comp]};`);
+      lines.push(`return ${general ? general[comp] : 'P_NAN'};`);
+      this.protos.push(sigText + ';');
+      this.defs.push(`${sigText} { ${lines.join(' ')} }`);
     }
-    lines.push(`return ${def.general ? this.expr(def.general.body, def.general.params) : 'P_NAN'};`);
-    this.protos.push(sig + ';');
-    this.defs.push(`${sig} { ${lines.join(' ')} }`);
-    return fname;
+    this.emitting.delete(sig);
+    this.done.add(sig);
+    return fnames;
   }
 
-  private expr(node: Node, params: string[]): string {
+  private scalar(node: Node, params: Param[]): string {
+    const vs = this.expr(node, params);
+    if (vs.length !== 1) throw new GlslUnsupported('数が必要な場所に点があります');
+    return vs[0];
+  }
+
+  // 式を成分ごとの GLSL の式にする
+  private expr(node: Node, params: Param[]): string[] {
     switch (node.k) {
       case 'num':
-        return lit(node.v);
+        return [lit(node.v)];
       case 'var': {
-        const i = params.indexOf(node.name);
-        if (i >= 0) return `a${i}`;
-        if (node.name === 'x' || node.name === 'y') return node.name;
-        if (node.name === 't') return 'u_t';
-        if (node.name in CONSTANTS) return lit(CONSTANTS[node.name]);
-        return `${this.emitVar(node.name)}(x, y)`;
+        const p = findParam(params, node.name);
+        if (p) return Array.from({ length: p.dim }, (_, i) => `a${p.offset + i}`);
+        if (node.name === 'x' || node.name === 'y') return [node.name];
+        if (node.name === 't') return ['u_t'];
+        if (node.name in CONSTANTS) return [lit(CONSTANTS[node.name])];
+        return this.emitVar(node.name).map((f) => `${f}(x, y)`);
       }
       case 'neg':
-        return `(-${this.expr(node.a, params)})`;
+        return this.expr(node.a, params).map((a) => `(-${a})`);
       case 'bin': {
         const a = this.expr(node.a, params);
         const b = this.expr(node.b, params);
-        if (node.op === '^') return `p_pow(${a}, ${b})`;
-        return `(${a} ${node.op} ${b})`;
+        switch (node.op) {
+          case '+':
+          case '-':
+            return a.map((v, i) => `(${v} ${node.op} ${b[i]})`);
+          case '*':
+            if (a.length === 1 && b.length === 1) return [`(${a[0]} * ${b[0]})`];
+            if (a.length === 1) return b.map((v) => `(${a[0]} * ${v})`);
+            if (b.length === 1) return a.map((v) => `(${v} * ${b[0]})`);
+            return [`(${a.map((v, i) => `${v} * ${b[i]}`).join(' + ')})`];
+          case '/':
+            return a.map((v) => `(${v} / ${b[0]})`);
+          case '^':
+            return [`p_pow(${a[0]}, ${b[0]})`];
+        }
+        break;
       }
       case 'call': {
-        const args = node.args.map((a) => this.expr(a, params));
-        if (node.name in UNARY && args.length === 1) return UNARY[node.name](args[0]);
+        const parts = node.args.map((a) => this.expr(a, params));
+        if (node.name === 'abs' && parts.length === 1 && parts[0].length > 1) {
+          return [`sqrt(${parts[0].map((v) => `${v} * ${v}`).join(' + ')})`];
+        }
+        const args = parts.map((p) => p[0]);
+        if (node.name in UNARY && args.length === 1) return [UNARY[node.name](args[0])];
         switch (node.name) {
           case 'mod':
-            return `mod(${args[0]}, ${args[1]})`;
+            return [`mod(${args[0]}, ${args[1]})`];
           case 'logb':
-            return `(log(${args[1]})/log(${args[0]}))`;
+            return [`(log(${args[1]})/log(${args[0]}))`];
           case 'nthroot':
-            return `p_pow(${args[1]}, 1.0/${args[0]})`;
+            return [`p_pow(${args[1]}, 1.0/${args[0]})`];
           case 'min':
           case 'max':
-            return args.reduce((p, a) => `${node.name}(${p}, ${a})`);
+            return [args.reduce((p, a) => `${node.name}(${p}, ${a})`)];
         }
         throw new GlslUnsupported(`${node.name} は GPU では使えません`);
       }
       case 'apply': {
         const r = this.c.resolveApply(node);
         if (r.kind === 'multiply') return this.expr(r.node, params);
-        const fname = this.emitFn(fnKey(node.name, node.sub?.length ?? 0));
-        const args = r.args.map((a) => this.expr(a, params));
-        return `${fname}(x, y${args.length ? ', ' + args.join(', ') : ''})`;
+        const argDims = r.args.map((a) => this.c.shape(a, params) ?? 1);
+        const fnames = this.emitFn(fnKey(node.name, node.sub?.length ?? 0), argDims);
+        const args = r.args.flatMap((a) => this.expr(a, params));
+        return fnames.map((f) => `${f}(x, y${args.length ? ', ' + args.join(', ') : ''})`);
       }
       case 'piecewise': {
-        let out = node.otherwise ? this.expr(node.otherwise, params) : 'P_NAN';
-        for (let i = node.branches.length - 1; i >= 0; i--) {
-          const b = node.branches[i];
-          out = `(${this.cond(b.cond, params)} ? ${this.expr(b.value, params)} : ${out})`;
-        }
-        return out;
+        const conds = node.branches.map((b) => this.cond(b.cond, params));
+        const vals = node.branches.map((b) => this.expr(b.value, params));
+        const other = node.otherwise ? this.expr(node.otherwise, params) : null;
+        return vals[0].map((_, comp) => {
+          let out = other ? other[comp] : 'P_NAN';
+          for (let i = conds.length - 1; i >= 0; i--) out = `(${conds[i]} ? ${vals[i][comp]} : ${out})`;
+          return out;
+        });
       }
       case 'tuple':
-        throw new GlslUnsupported('点は色の計算の中では使えません');
+        return node.items.map((n) => this.scalar(n, params));
+      case 'member':
+        return [this.expr(node.a, params)[node.index]];
+      case 'bigop':
+      case 'integral':
+        return this.loopHelper(node, params);
+      case 'deriv':
+        return this.derivHelper(node, params);
     }
+    throw new GlslUnsupported('内部エラー: 未知のノード');
   }
 
-  private cond(c: Cond, params: string[]): string {
-    const items = c.items.map((n) => this.expr(n, params));
+  // 今の引数（a0, a1, …）をそのまま渡すための文字列
+  private argNames(params: Param[]): string[] {
+    return Array.from({ length: paramsSize(params) }, (_, i) => `a${i}`);
+  }
+
+  private helperSig(name: string, n: number): string {
+    const ps = Array.from({ length: n }, (_, i) => `float a${i}`);
+    return `float ${name}(${['float x', 'float y', ...ps].join(', ')})`;
+  }
+
+  // ∑・∏・∫ は式の中に書けないループなので、ループを含む関数にして呼び出す
+  private loopHelper(node: Extract<Node, { k: 'bigop' | 'integral' }>, params: Param[]): string[] {
+    const off = paramsSize(params);
+    const inner = [...params, { name: node.v, offset: off, dim: 1 }];
+    const lo = this.scalar(node.lo, params);
+    const hi = this.scalar(node.hi, params);
+    const body = this.expr(node.body, inner);
+    const call = (f: string) => `${f}(${['x', 'y', ...this.argNames(params)].join(', ')})`;
+    return body.map((b) => {
+      const name = `h${this.names.size}`;
+      this.names.set(`helper:${name}`, name);
+      const sig = this.helperSig(name, off);
+      let code: string;
+      if (node.k === 'bigop') {
+        const sum = node.op === 'sum';
+        code = `${sig} { float s = ${sum ? '0.0' : '1.0'}; int n = 0; ` +
+          `for (float a${off} = ceil(${lo} - 1e-6); a${off} <= floor(${hi} + 1e-6); a${off} += 1.0) { ` +
+          `s ${sum ? '+=' : '*='} ${b}; if (++n > 100000) break; } return s; }`;
+      } else {
+        // シンプソンの公式（GPU では 64 分割）
+        code = `${sig} { float lo_ = ${lo}; float hi_ = ${hi}; float h_ = (hi_ - lo_) / 64.0; float s = 0.0; ` +
+          `for (int i = 0; i <= 64; i++) { float a${off} = lo_ + float(i) * h_; float w = (i == 0 || i == 64) ? 1.0 : (i % 2 == 1 ? 4.0 : 2.0); s += w * ${b}; } ` +
+          `return s * h_ / 3.0; }`;
+      }
+      this.protos.push(sig + ';');
+      this.defs.push(code);
+      return call(name);
+    });
+  }
+
+  // 数値微分。本体を関数にして、ずらした値で2回呼ぶ
+  private derivHelper(node: Extract<Node, { k: 'deriv' }>, params: Param[]): string[] {
+    const off = paramsSize(params);
+    const args = this.argNames(params);
+    const step = (v: string) => `(1e-3 * max(1.0, abs(${v})))`;
+    if (node.at) {
+      const at = this.scalar(node.at, params);
+      const body = this.expr(node.body, [...params, { name: node.v, offset: off, dim: 1 }]);
+      return body.map((b) => {
+        const name = this.bodyHelper(b, off + 1);
+        const call = (v: string) => `${name}(${['x', 'y', ...args, v].join(', ')})`;
+        const h = step(at);
+        return `((${call(`(${at}) + ${h}`)} - ${call(`(${at}) - ${h}`)}) / (2.0 * ${h}))`;
+      });
+    }
+    const body = this.expr(node.body, params);
+    const p = findParam(params, node.v);
+    if (!p && node.v !== 'x' && node.v !== 'y') throw new GlslUnsupported(`d/d${node.v} は GPU では計算できません`);
+    return body.map((b) => {
+      const name = this.bodyHelper(b, off);
+      const target = p ? `a${p.offset}` : node.v;
+      const h = step(target);
+      const call = (sign: string) => {
+        const shift = (v: string) => (v === target ? `${v} ${sign} ${h}` : v);
+        return `${name}(${['x', 'y', ...args].map(shift).join(', ')})`;
+      };
+      return `((${call('+')} - ${call('-')}) / (2.0 * ${h}))`;
+    });
+  }
+
+  private bodyHelper(body: string, n: number): string {
+    const name = `h${this.names.size}`;
+    this.names.set(`helper:${name}`, name);
+    const sig = this.helperSig(name, n);
+    this.protos.push(sig + ';');
+    this.defs.push(`${sig} { return ${body}; }`);
+    return name;
+  }
+
+  private cond(c: Cond, params: Param[]): string {
+    const items = c.items.map((n) => this.scalar(n, params));
     if (c.ops.length === 0) return `(${items[0]} != 0.0)`;
     const parts = c.ops.map((op, i) => `(${items[i]} ${op === '=' ? '==' : op} ${items[i + 1]})`);
     return `(${parts.join(' && ')})`;

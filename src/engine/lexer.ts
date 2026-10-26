@@ -40,10 +40,15 @@ const CMD_TO_SYM: Record<string, string> = {
   ldots: '...',
   dots: '...',
   cdots: '...',
+  prime: "'",
+  lfloor: 'lfloor',
+  rfloor: 'rfloor',
+  lceil: 'lceil',
+  rceil: 'rceil',
 };
 
 // 読み飛ばすだけのコマンド（空白や大きさ指定）
-const IGNORED_CMDS = new Set(['displaystyle', 'textstyle', 'quad', 'qquad', 'big', 'Big', 'bigg', 'Bigg']);
+const IGNORED_CMDS = new Set(['displaystyle', 'textstyle', 'quad', 'qquad', 'big', 'Big', 'bigg', 'Bigg', 'limits', 'nolimits']);
 
 export function tokenize(src: string): Token[] {
   const out: Token[] = [];
@@ -117,6 +122,13 @@ export function tokenize(src: string): Token[] {
       continue;
     }
 
+    // P.x の「.」（点の成分）
+    if (c === '.' && /[a-zA-Z]/.test(src[i + 1] ?? '')) {
+      push({ t: 'sym', v: '.' });
+      i++;
+      continue;
+    }
+
     if (/[0-9.]/.test(c)) {
       const m = /^(\d+(?:\.\d+)?|\.\d+)/.exec(src.slice(i));
       if (!m) throw new LatexError(`数値を読めません: ${src.slice(i, i + 5)}`);
@@ -137,7 +149,7 @@ export function tokenize(src: string): Token[] {
       continue;
     }
 
-    if ('+-*/^_=<>()[]{},:;!|'.includes(c)) {
+    if ("+-*/^_=<>()[]{},:;!|'".includes(c)) {
       push({ t: 'sym', v: c });
       i++;
       continue;

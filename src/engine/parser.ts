@@ -10,7 +10,7 @@
 //   後置   a!
 //   基本   数値, 変数, (式), (a, b), {条件: 値, …}, \frac, \sqrt, |式|, 関数呼び出し
 
-import type { CmpOp, Cond, ListSpec, Node, Statement } from './ast';
+import type { CmpOp, Cond, ForClause, ListSpec, Node, Statement } from './ast';
 import { bin, num } from './ast';
 import { CMD_FUNCTIONS, INVERSE, PLAIN_FUNCTIONS, SPECIAL_FUNCTIONS } from './builtins';
 import { LatexError, tokenize, type Token } from './lexer';
@@ -102,8 +102,8 @@ function markKeywords(toks: Token[]): Token[] {
   for (let i = 0; i < toks.length; i++) {
     const t = toks[i];
     if (t.t === 'sym') {
-      if (['(', '[', '{', 'lbrace', 'labs'].includes(t.v)) depth++;
-      if ([')', ']', '}', 'rbrace', 'rabs'].includes(t.v)) depth--;
+      if (['(', '[', '{', 'lbrace', 'labs', 'lfloor', 'lceil'].includes(t.v)) depth++;
+      if ([')', ']', '}', 'rbrace', 'rabs', 'rfloor', 'rceil'].includes(t.v)) depth--;
     }
     if (depth === 0) {
       // \text{ with }、\operatorname{\mathrm{for}}
@@ -130,6 +130,8 @@ class Parser {
   private pos = 0;
   // 「|」だけで書かれた絶対値の中にいるか（中にいるとき「|」は閉じ記号とみなす）
   private absDepth = 0;
+  // ∫ の中にいるか（中にいるとき「dx」で積分の中身が終わる）
+  private intDepth = 0;
 
   constructor(
     private toks: Token[],
@@ -177,7 +179,7 @@ class Parser {
     }
 
     const withs: { name: string; value: Node }[] = [];
-    const fors: { name: string; list: ListSpec }[] = [];
+    const fors: ForClause[] = [];
     while (this.isKw()) {
       const kw = (this.next() as { v: string }).v;
       do {
@@ -213,12 +215,24 @@ class Parser {
     return { name: lhs.name, value: this.expr() };
   }
 
-  // for k = [1...5]
-  private forClause(): { name: string; list: ListSpec } {
-    const lhs = this.primary();
-    if (lhs.k !== 'var') throw new ParseError('for の後ろは「変数 = [リスト]」の形にしてください');
-    this.expectSym('=');
-    return { name: lhs.name, list: this.list() };
+  // for k = [1...5]（とびとびの値）または for 0 <= t <= 1（連続した範囲）
+  private forClause(): ForClause {
+    const usage = 'for の後ろは「変数 = [リスト]」か「下限 ≤ 変数 ≤ 上限」の形にしてください';
+    const t0 = this.peek();
+    const t1 = this.peek(1);
+    if ((t0.t === 'id' || t0.t === 'cmd') && this.isSym('=', t1)) {
+      const lhs = this.primary();
+      if (lhs.k !== 'var') throw new ParseError(usage);
+      this.expectSym('=');
+      return { kind: 'list', name: lhs.name, list: this.list() };
+    }
+    const c = this.cond();
+    const [a, v, b] = c.items;
+    if (c.items.length !== 3 || v.k !== 'var') throw new ParseError(usage);
+    const up = c.ops.every((o) => o === '<' || o === '<=');
+    const down = c.ops.every((o) => o === '>' || o === '>=');
+    if (!up && !down) throw new ParseError(usage);
+    return { kind: 'range', name: v.name, lo: up ? a : b, hi: up ? b : a };
   }
 
   // [1, 2, 3]、[1...5]、[0, 0.5 ... 3]
@@ -259,7 +273,13 @@ class Parser {
   private term(): Node {
     let left = this.unary();
     for (;;) {
-      if (this.isSym('*') || this.isSym('/')) {
+      if (this.atDifferential()) return left;
+      const tok = this.peek();
+      if (tok.t === 'cmd' && (tok.v === 'bmod' || tok.v === 'mod')) {
+        // a \bmod b
+        this.next();
+        left = { k: 'call', name: 'mod', args: [left, this.unary()] };
+      } else if (this.isSym('*') || this.isSym('/')) {
         const op = (this.next() as { v: '*' | '/' }).v;
         left = bin(op, left, this.unary());
       } else if (this.startsFactor()) {
@@ -294,11 +314,21 @@ class Parser {
 
   private postfix(): Node {
     let node = this.primary();
-    while (this.isSym('!')) {
-      this.next();
-      node = { k: 'call', name: 'factorial', args: [node] };
+    for (;;) {
+      if (this.isSym('!')) {
+        this.next();
+        node = { k: 'call', name: 'factorial', args: [node] };
+      } else if (this.isSym('.')) {
+        // P.x、P.y、P.z、P.w
+        this.next();
+        const t = this.next();
+        const index = t.t === 'id' ? ['x', 'y', 'z', 'w'].indexOf(t.v) : -1;
+        if (index < 0) throw new ParseError('点の成分は .x .y .z .w で取り出します');
+        node = { k: 'member', a: node, index };
+      } else {
+        return node;
+      }
     }
-    return node;
   }
 
   // ^ や _ の後ろ。{...} ならその中身、そうでなければトークン1つ分。
@@ -328,7 +358,7 @@ class Parser {
         return true;
       case 'sym':
         if (tok.v === '|') return this.absDepth === 0;
-        return ['(', '[', '{', 'labs', 'lbrace'].includes(tok.v);
+        return ['(', '[', '{', 'labs', 'lbrace', 'lfloor', 'lceil'].includes(tok.v);
       default:
         return false;
     }
@@ -354,13 +384,7 @@ class Parser {
             items.push(this.expr());
           }
           this.expectSym(')');
-          let restrict: Cond | null = null;
-          if (this.isSym('lbrace')) {
-            this.next();
-            restrict = this.cond();
-            this.expectSym('rbrace');
-          }
-          return { k: 'tuple', items, restrict };
+          return { k: 'tuple', items };
         }
         case '[': {
           const e = this.expr();
@@ -385,6 +409,12 @@ class Parser {
         }
         case 'lbrace':
           return this.piecewise();
+        case 'lfloor':
+        case 'lceil': {
+          const e = this.expr();
+          this.expectSym(tok.v === 'lfloor' ? 'rfloor' : 'rceil');
+          return { k: 'call', name: tok.v === 'lfloor' ? 'floor' : 'ceil', args: [e] };
+        }
       }
       throw new ParseError(`ここに ${describe(tok)} は置けません`);
     }
@@ -478,13 +508,164 @@ class Parser {
       if (s.labels.length > 0) name += '_' + s.labels.join('');
       if (s.args.length > 0) sub = s.args;
     }
+    const primes = this.primes();
     let args: Node[] | null = null;
     if (this.isSym('(')) {
       this.next();
       args = this.argList(')');
     }
+    if (primes > 0) return this.primeDerivative(name, sub, args, primes);
     if (!sub && !args) return { k: 'var', name };
     return { k: 'apply', name, sub, args };
+  }
+
+  // f' や f'' や f^{\prime} の「′」の数
+  private primes(): number {
+    let n = 0;
+    for (;;) {
+      if (this.isSym("'")) {
+        this.next();
+        n++;
+      } else if (this.isSym('^') && this.isSym("'", this.peek(1))) {
+        this.next();
+        this.next();
+        n++;
+      } else if (this.isSym('^') && this.isSym('{', this.peek(1)) && this.isSym("'", this.peek(2))) {
+        this.next();
+        this.next();
+        while (this.isSym("'")) {
+          this.next();
+          n++;
+        }
+        this.expectSym('}');
+      } else {
+        return n;
+      }
+    }
+  }
+
+  // f'(a) は「f(u) を u で微分して u = a を入れたもの」。f''(a) はそれをもう一度
+  private primeDerivative(name: string, sub: Node[] | null, args: Node[] | null, primes: number): Node {
+    if (!args) throw new ParseError('′（微分）は f\'(x) のように関数につけてください');
+    const [first, ...rest] = args;
+    let node: Node = { k: 'apply', name, sub, args: [{ k: 'var', name: `$d${primes}` }, ...rest] };
+    for (let i = primes; i >= 1; i--) {
+      const at: Node = i === 1 ? first : { k: 'var', name: `$d${i - 1}` };
+      node = { k: 'deriv', v: `$d${i}`, body: node, at };
+    }
+    return node;
+  }
+
+  // ---- 積分・微分の「d」 ----
+
+  // 次が dx（\mathrm{d}x）なら、その変数名と長さ
+  private differentialAt(offset: number): { v: string; len: number } | null {
+    const varName = (t: Token | undefined) =>
+      t && t.t === 'id' ? t.v : t && t.t === 'cmd' && GREEK.has(t.v) ? t.v : null;
+    const t = this.peek(offset);
+    if ((t.t === 'id' && t.v === 'd') || (t.t === 'cmd' && t.v === 'partial')) {
+      const v = varName(this.peek(offset + 1));
+      return v ? { v, len: 2 } : null;
+    }
+    const r = readTextWord(this.toks, this.pos + offset);
+    if (r && r.word === 'd') {
+      const v = varName(this.toks[r.next]);
+      return v ? { v, len: r.next - (this.pos + offset) + 1 } : null;
+    }
+    return null;
+  }
+
+  private atDifferential(): boolean {
+    return this.intDepth > 0 && this.differentialAt(0) !== null;
+  }
+
+  // ∑_{n=1}^{10} 本体、∏_{n=1}^{10} 本体
+  private bigop(op: 'sum' | 'prod'): Node {
+    const sym = op === 'sum' ? '∑' : '∏';
+    const usage = `${sym} は ${sym}_{n=1}^{10} のように、下に「変数 = 開始」、上に「終わり」を書いてください`;
+    if (!this.isSym('_')) throw new ParseError(usage);
+    this.next();
+    if (!this.isSym('{')) throw new ParseError(usage);
+    this.next();
+    const vt = this.next();
+    const v = vt.t === 'id' ? vt.v : vt.t === 'cmd' && GREEK.has(vt.v) ? vt.v : null;
+    if (!v || !this.isSym('=')) throw new ParseError(usage);
+    this.next();
+    const lo = this.expr();
+    this.expectSym('}');
+    if (!this.isSym('^')) throw new ParseError(usage);
+    this.next();
+    const hi = this.script();
+    if (this.peek().t === 'eof') throw new ParseError(`${sym} の後ろに足す式を書いてください`);
+    return { k: 'bigop', op, v, lo, hi, body: this.term() };
+  }
+
+  // ∫_{a}^{b} 本体 dx
+  private integral(): Node {
+    const usage = '∫ は ∫_{a}^{b} … dx のように、下限・上限と積分変数を書いてください（定積分のみ）';
+    if (!this.isSym('_')) throw new ParseError(usage);
+    this.next();
+    const lo = this.script();
+    if (!this.isSym('^')) throw new ParseError(usage);
+    this.next();
+    const hi = this.script();
+    this.intDepth++;
+    let body: Node;
+    try {
+      body = this.expr();
+    } finally {
+      this.intDepth--;
+    }
+    const d = this.differentialAt(0);
+    if (!d) throw new ParseError('∫ の最後に dx のような積分変数を書いてください');
+    this.pos += d.len;
+    return { k: 'integral', v: d.v, lo, hi, body };
+  }
+
+  // \frac{d}{dx} 本体、\frac{d^2}{dx^2} 本体、\frac{\partial}{\partial x} 本体。違えば null（位置は戻す）
+  private derivativeFrac(): Node | null {
+    const start = this.pos;
+    const fail = () => {
+      this.pos = start;
+      return null;
+    };
+    const order = (): number | null => {
+      if (!this.isSym('^')) return 1;
+      this.next();
+      const e = this.script();
+      return e.k === 'num' && Number.isInteger(e.v) && e.v >= 1 && e.v <= 4 ? e.v : null;
+    };
+    const isD = () => {
+      const t = this.peek();
+      if ((t.t === 'id' && t.v === 'd') || (t.t === 'cmd' && t.v === 'partial')) {
+        this.next();
+        return true;
+      }
+      const r = readTextWord(this.toks, this.pos);
+      if (r && r.word === 'd') {
+        this.pos = r.next;
+        return true;
+      }
+      return false;
+    };
+    if (!this.isSym('{')) return fail();
+    this.next();
+    if (!isD()) return fail();
+    const n1 = order();
+    if (n1 === null || !this.isSym('}')) return fail();
+    this.next();
+    if (!this.isSym('{')) return fail();
+    this.next();
+    const d = this.differentialAt(0);
+    if (!d) return fail();
+    this.pos += d.len;
+    const n2 = order();
+    if (n2 !== n1 || !this.isSym('}')) return fail();
+    this.next();
+    if (this.peek().t === 'eof') throw new ParseError('d/dx の後ろに微分する式を書いてください');
+    let node = this.term();
+    for (let i = 0; i < n1; i++) node = { k: 'deriv', v: d.v, body: node, at: null };
+    return node;
   }
 
   // 添字を「ラベル（名前の一部）」と「引数」に分ける。
@@ -557,7 +738,15 @@ class Parser {
   }
 
   private command(name: string): Node {
+    if (name === 'sum' || name === 'prod') return this.bigop(name);
+    if (name === 'int') return this.integral();
+    if (name === 'binom' || name === 'dbinom' || name === 'tbinom') {
+      const n = this.group();
+      return { k: 'call', name: 'binom', args: [n, this.group()] };
+    }
     if (name === 'frac' || name === 'dfrac' || name === 'tfrac') {
+      const deriv = this.derivativeFrac();
+      if (deriv) return deriv;
       const a = this.group();
       const b = this.group();
       return bin('/', a, b);
@@ -637,7 +826,7 @@ class Parser {
       return { k: 'neg', a: this.bareOperand() };
     }
     let node = this.power();
-    while (this.startsFactor() && !this.startsFunction() && !this.isSym('lbrace')) {
+    while (this.startsFactor() && !this.startsFunction() && !this.isSym('lbrace') && !this.atDifferential()) {
       node = bin('*', node, this.power());
     }
     return node;

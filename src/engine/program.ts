@@ -10,11 +10,15 @@ import { CONSTANTS } from './builtins';
 import {
   CompileError,
   Compiler,
+  DEFAULT_MAX_DEPTH,
   RecursionError,
+  ShapeError,
   displayName,
+  type Compiled,
   type Evaluator,
   type FnDef,
   type IvEvaluator,
+  type Param,
   type VarDef,
 } from './compiler';
 import { generateShader, GlslUnsupported } from './glsl';
@@ -69,7 +73,6 @@ export type Plot =
       fns: Evaluator[];
       tMin: number;
       tMax: number;
-      mask: Evaluator | null;
     })
   | (PlotBase & { kind: 'point'; fns: Evaluator[] });
 
@@ -90,11 +93,19 @@ export interface Tone {
   amp: Evaluator;
 }
 
+// 行の値。数か、点（成分の配列）
+export type Value = number | number[];
+
+export interface BuildOptions {
+  // 再帰の深さの上限
+  maxDepth?: number;
+}
+
 export type RowResult =
   | { status: 'empty' }
   | { status: 'error'; message: string }
   | { status: 'definition'; message: string }
-  | { status: 'value'; values: number[] }
+  | { status: 'value'; values: Value[] }
   | { status: 'plot'; message: string }
   | { status: 'unsupported'; message: string };
 
@@ -127,7 +138,7 @@ interface Parsed {
   stmt: ExprStatement;
 }
 
-export function buildProgram(files: SourceFile[], activeName: string): Program {
+export function buildProgram(files: SourceFile[], activeName: string, options: BuildOptions = {}): Program {
   const results = new Map<string, RowResult>();
   const program: Program = {
     results,
@@ -204,7 +215,7 @@ export function buildProgram(files: SourceFile[], activeName: string): Program {
     }
   }
 
-  const compiler = new Compiler(fns, vars);
+  const compiler = new Compiler(fns, vars, options.maxDepth ?? DEFAULT_MAX_DEPTH);
 
   // 定義そのものにエラーがないか確かめる（表示中のファイルの行だけ報告する）
   const isActiveRow = new Set(active.rows.map((r) => r.id));
@@ -212,21 +223,40 @@ export function buildProgram(files: SourceFile[], activeName: string): Program {
     const rowIds = [...(def.general ? [def.general.rowId] : []), ...def.cases.map((c) => c.rowId)];
     if (!rowIds.some((id) => isActiveRow.has(id))) continue;
     try {
-      compiler.fnEntry(def.key);
-      for (const id of rowIds) {
-        if (!results.has(id)) results.set(id, { status: 'definition', message: describeFn(def) });
-      }
+      // 引数がすべて数のときで試す。点を受け取る関数は、数では形が合わないことがあるが
+      // それは呼び出す側で決まるので、ここでは形の誤り（ShapeError）は報告しない
+      compiler.fnEntry(def.key, Array(def.subCount + def.argCount).fill(1));
     } catch (e) {
-      for (const id of rowIds) results.set(id, { status: 'error', message: errorMessage(e) });
+      if (!(e instanceof ShapeError)) {
+        for (const id of rowIds) results.set(id, { status: 'error', message: errorMessage(e) });
+        continue;
+      }
+    }
+    for (const id of rowIds) {
+      if (!results.has(id)) results.set(id, { status: 'definition', message: describeFn(def) });
     }
   }
+  const rowsById = new Map(active.rows.map((r) => [r.id, r]));
   for (const def of vars.values()) {
     if (!isActiveRow.has(def.rowId)) continue;
     try {
       const deps = compiler.dependencies(def.body);
-      const { fn } = compiler.compile(def.body, []);
-      if (deps.size === 0) results.set(def.rowId, { status: 'value', values: [fn(NaN, NaN, [])] });
-      else results.set(def.rowId, { status: 'definition', message: `${[...deps].join(', ')} に依存する式` });
+      const compiled = compiler.compile(def.body, []);
+      const dim = compiled.fns.length;
+      if (deps.has('x') || deps.has('y')) {
+        results.set(def.rowId, { status: 'definition', message: `${[...deps].join(', ')} に依存する式` });
+        continue;
+      }
+      // 点の定義 P = (1, 2) は、その点も描く
+      const row = rowsById.get(def.rowId)!;
+      if (dim >= 2) {
+        if (deps.has('t')) program.animated = true;
+        if (!row.hidden) {
+          program.plots.push({ rowId: row.id, color: row.color, cost: compiled.cost, runtime: { error: null }, kind: 'point', fns: compiled.fns });
+        }
+      }
+      if (deps.size === 0) results.set(def.rowId, { status: 'value', values: [evaluate(compiled)] });
+      else results.set(def.rowId, { status: 'definition', message: dim >= 2 ? `t で動く ${dim} 次元の点` : 't に依存する式' });
     } catch (e) {
       results.set(def.rowId, { status: 'error', message: errorMessage(e) });
     }
@@ -255,11 +285,12 @@ export function buildProgram(files: SourceFile[], activeName: string): Program {
   for (const p of plotRows) {
     try {
       const instances = expandFor(p.stmt, compiler);
-      const values: number[] = [];
+      const range = paramRange(p.stmt, compiler);
+      const values: Value[] = [];
       let message = '';
       for (const [i, inst] of instances.entries()) {
         const items = rename ? inst.map((n) => substitute(n, rename!)) : inst;
-        const r = compileRow(items, p.stmt.ops, p.row, `${p.row.id}#${i}`, compiler, program);
+        const r = compileRow(items, p.stmt.ops, range, p.row, `${p.row.id}#${i}`, compiler, program);
         if (r.kind === 'value') values.push(r.value);
         else message = r.message;
       }
@@ -279,11 +310,7 @@ export function buildProgram(files: SourceFile[], activeName: string): Program {
     try {
       program.shader = generateShader(
         compiler,
-        program.fields.map((f) => ({
-          dims: f.dims,
-          items: (f as ColorField & { nodes: Node[] }).nodes,
-          rgb: hexToRgb(f.color),
-        })),
+        program.fields.map((f) => ({ node: (f as ColorField & { node: Node }).node, rgb: hexToRgb(f.color) })),
       );
     } catch (e) {
       program.shaderError = e instanceof GlslUnsupported ? e.message : String(e);
@@ -294,6 +321,12 @@ export function buildProgram(files: SourceFile[], activeName: string): Program {
 }
 
 class Unsupported extends Error {}
+
+// x, y, t に依存しない式の値
+function evaluate(c: Compiled): Value {
+  const vs = c.fns.map((f) => f(NaN, NaN, []));
+  return vs.length === 1 ? vs[0] : vs;
+}
 
 function errorMessage(e: unknown): string {
   if (e instanceof CompileError || e instanceof ParseError || e instanceof RecursionError || e instanceof Unsupported) {
@@ -442,10 +475,11 @@ function describeFn(def: FnDef): string {
   return `関数 ${def.name}(${def.general?.params.join(', ') ?? ''})`;
 }
 
-// for を展開して、変数に値を入れた式の組を作る
+// for k = [リスト] を展開して、変数に値を入れた式の組を作る（for 0 <= t <= 1 は展開しない）
 function expandFor(stmt: ExprStatement, c: Compiler): Node[][] {
   let instances: Node[][] = [stmt.items];
   for (const f of stmt.fors) {
+    if (f.kind !== 'list') continue;
     const values = listValues(f.list, c);
     const next: Node[][] = [];
     for (const inst of instances) {
@@ -460,9 +494,28 @@ function expandFor(stmt: ExprStatement, c: Compiler): Node[][] {
   return instances;
 }
 
+// for 0 <= t <= 1 の範囲（媒介変数）
+interface ParamRange {
+  name: string;
+  lo: number;
+  hi: number;
+}
+
+function paramRange(stmt: ExprStatement, c: Compiler): ParamRange | null {
+  const ranges = stmt.fors.filter((f) => f.kind === 'range');
+  if (ranges.length === 0) return null;
+  if (ranges.length > 1) throw new CompileError('連続した範囲の for（媒介変数）は1つまでです');
+  const r = ranges[0];
+  if (RESERVED.has(r.name) && r.name !== 't') throw new CompileError(`"${r.name}" は媒介変数に使えません`);
+  const lo = constant(r.lo, c);
+  const hi = constant(r.hi, c);
+  if (!(lo < hi)) throw new CompileError('媒介変数の範囲は「下限 < 上限」にしてください');
+  return { name: r.name, lo, hi };
+}
+
 function constant(n: Node, c: Compiler): number {
-  if (c.dependencies(n).size > 0) throw new CompileError('リストの値は x, y, t を含まない式にしてください');
-  return c.compile(n, []).fn(NaN, NaN, []);
+  if (c.dependencies(n).size > 0) throw new CompileError('範囲やリストの値は x, y, t を含まない式にしてください');
+  return c.compileScalar(n, [], '範囲やリストの値').fn(NaN, NaN, []);
 }
 
 function listValues(list: { items: Node[]; dotsAt: number | null }, c: Compiler): number[] {
@@ -506,10 +559,18 @@ function parseAxes(args: Node[], c: Compiler) {
   return { rename: null, indices: [i - 1, j - 1] as [number, number], message: `点の第 ${i}・第 ${j} 成分を表示` };
 }
 
-type RowOutcome = { kind: 'value'; value: number } | { kind: 'plot'; message: string };
+type RowOutcome = { kind: 'value'; value: Value } | { kind: 'plot'; message: string };
 
 // 1つの式（for を展開した後）を分類してコンパイルし、program に追加する
-function compileRow(items: Node[], ops: CmpOp[], row: Row, key: string, c: Compiler, program: Program): RowOutcome {
+function compileRow(
+  items: Node[],
+  ops: CmpOp[],
+  range: ParamRange | null,
+  row: Row,
+  key: string,
+  c: Compiler,
+  program: Program,
+): RowOutcome {
   const base = (cost: number): PlotBase => ({ rowId: row.id, color: row.color, cost, runtime: { error: null } });
   const push = (p: Plot, deps: Set<string>) => {
     if (deps.has('t')) program.animated = true;
@@ -520,29 +581,53 @@ function compileRow(items: Node[], ops: CmpOp[], row: Row, key: string, c: Compi
     const e = items[0];
 
     if (e.k === 'call' && e.name === 'tone') {
+      if (range) throw new Unsupported('tone には連続した範囲の for を使えません');
       if (e.args.length < 1 || e.args.length > 2) throw new CompileError('tone の引数は tone(周波数, 音量) です');
-      const freq = c.compile(e.args[0], []).fn;
-      const amp = e.args[1] ? c.compile(e.args[1], []).fn : () => 0.5;
+      const freq = c.compileScalar(e.args[0], [], '周波数').fn;
+      const amp = e.args[1] ? c.compileScalar(e.args[1], [], '音量').fn : () => 0.5;
       if (!row.hidden) program.tones.push({ key, rowId: row.id, freq, amp });
       program.animated = true;
       return { kind: 'plot', message: '音（▶ 再生で鳴ります）' };
     }
 
-    if (e.k === 'tuple') return compileTuple(e, row, c, program, base);
+    // for 0 <= t <= 1 があるときだけ媒介変数表示
+    const params: Param[] = range ? [{ name: range.name, offset: 0, dim: 1 }] : [];
+    const compiled = c.compile(e, params);
+    const dim = compiled.fns.length;
+    const deps = c.dependencies(e, range ? [range.name] : []);
 
-    const deps = c.dependencies(e);
-    if (deps.size === 0) return { kind: 'value', value: c.compile(e, []).fn(NaN, NaN, []) };
-    if (deps.has('y')) {
-      // x と y を含む値 → 濃淡の色マッピング
-      const { fn, cost } = c.compile(e, []);
-      addField(program, row, 1, [fn], [e], cost, deps);
-      return { kind: 'plot', message: '色マッピング（濃淡）' };
+    if (range) {
+      if (dim < 2) throw new Unsupported('連続した範囲の for（媒介変数表示）は、点 (a, b) の式にだけ使えます');
+      if (deps.has('x') || deps.has('y')) throw new Unsupported('媒介変数表示の式に x, y は使えません');
+      push({ ...base(compiled.cost), kind: 'parametric', fns: compiled.fns, tMin: range.lo, tMax: range.hi }, deps);
+      return { kind: 'plot', message: `媒介変数表示（${fmt(range.lo)} ≤ ${range.name} ≤ ${fmt(range.hi)}）` };
     }
-    const { fn, cost } = c.compile(e, []);
-    push({ ...base(cost), kind: 'explicit-y', fn }, deps);
-    return { kind: 'plot', message: 'y = f(x)' };
+
+    if (deps.has('x') || deps.has('y')) {
+      // 数なら x と y の両方を含むときだけ色。点なら x か y を含めば色
+      if (dim === 1 && !deps.has('y')) {
+        push({ ...base(compiled.cost), kind: 'explicit-y', fn: compiled.fns[0] }, deps);
+        return { kind: 'plot', message: 'y = f(x)' };
+      }
+      if (dim > 3) throw new CompileError('色マッピングの成分は 3 つまでです');
+      addField(program, row, compiled, e, deps);
+      const label = dim === 1 ? '濃淡' : dim === 2 ? '色相, 明るさ' : 'R, G, B';
+      return { kind: 'plot', message: `色マッピング（${label}）` };
+    }
+
+    if (dim >= 2) {
+      push({ ...base(compiled.cost), kind: 'point', fns: compiled.fns }, deps);
+      return { kind: 'plot', message: `${dim} 次元の点` };
+    }
+    if (deps.size > 0) {
+      // t だけに依存する数 → 時間とともに変わる値。グラフとしては y = f(x) と同じ（定数の横線）
+      push({ ...base(compiled.cost), kind: 'explicit-y', fn: compiled.fns[0] }, deps);
+      return { kind: 'plot', message: 'y = f(x)' };
+    }
+    return { kind: 'value', value: compiled.fns[0](NaN, NaN, []) };
   }
 
+  if (range) throw new Unsupported('連続した範囲の for（媒介変数表示）は、点 (a, b) の式にだけ使えます');
   if (ops.includes('!=')) throw new Unsupported('≠ は条件分岐の中でだけ使えます');
   const deps = new Set(items.flatMap((n) => [...c.dependencies(n)]));
   if (!deps.has('x') && !deps.has('y')) throw new Unsupported('x か y を含む式にしてください');
@@ -552,7 +637,7 @@ function compileRow(items: Node[], ops: CmpOp[], row: Row, key: string, c: Compi
     // y = f(x) の形なら速い陽関数として描く
     const isVar = (n: Node, name: string) => n.k === 'var' && n.name === name;
     const explicit = (kind: 'explicit-y' | 'explicit-x', body: Node): RowOutcome => {
-      const { fn, cost } = c.compile(body, []);
+      const { fn, cost } = c.compileScalar(body, [], kind === 'explicit-y' ? 'y = … の右辺' : 'x = … の右辺');
       push({ ...base(cost), kind, fn }, c.dependencies(body));
       return { kind: 'plot', message: kind === 'explicit-y' ? 'y = f(x)' : 'x = g(y)' };
     };
@@ -568,81 +653,25 @@ function compileRow(items: Node[], ops: CmpOp[], row: Row, key: string, c: Compi
     const [a, b] = [items[i], items[i + 1]];
     const flip = op === '<' || op === '<=';
     const body = flip ? bin('-', b, a) : bin('-', a, b);
-    cost += c.compile(body, []).cost;
+    cost += c.compileScalar(body, [], '陰関数・不等式の両辺').cost;
     const rel: ImplicitRel = op === '=' ? '=' : op === '<' || op === '>' ? '>' : '>=';
-    return { g: c.compileInterval(body, []), rel };
+    return { g: c.compileIntervalScalar(body, []), rel };
   });
   push({ ...base(cost), kind: 'implicit', conds }, deps);
   return { kind: 'plot', message: ops.every((o) => o === '=') ? '陰関数' : '不等式' };
 }
 
-function compileTuple(
-  e: Extract<Node, { k: 'tuple' }>,
-  row: Row,
-  c: Compiler,
-  program: Program,
-  base: (cost: number) => PlotBase,
-): RowOutcome {
-  // 組の中では t は時間ではなく媒介変数
-  const all = [...e.items, ...(e.restrict?.items ?? [])];
-  const depsNoT = new Set(all.flatMap((n) => [...c.dependencies(n, ['t'])]));
-  const usesT = all.some((n) => c.dependencies(n).has('t'));
-
-  if (depsNoT.has('x') || depsNoT.has('y')) {
-    if (e.items.length > 3) throw new CompileError('色マッピングの成分は 3 つまでです');
-    if (e.restrict) throw new CompileError('色マッピングには { } の制限をつけられません');
-    const compiled = e.items.map((n) => c.compile(n, []));
-    const dims = e.items.length as 2 | 3;
-    addField(program, row, dims, compiled.map((x) => x.fn), e.items, compiled.reduce((s, x) => s + x.cost, 0), depsNoT);
-    return { kind: 'plot', message: dims === 2 ? '色マッピング（色相, 明るさ）' : '色マッピング（R, G, B）' };
-  }
-
-  const compiled = e.items.map((n) => c.compile(n, ['t']));
-  const cost = compiled.reduce((s, x) => s + x.cost, 0);
-  const fns = compiled.map((x) => x.fn);
-  if (!usesT) {
-    if (!row.hidden) program.plots.push({ ...base(cost), kind: 'point', fns });
-    return { kind: 'plot', message: `${e.items.length} 次元の点` };
-  }
-
-  // 媒介変数表示。{a <= t <= b} があればその範囲、なければ 0 〜 2π
-  let tMin = 0;
-  let tMax = 2 * Math.PI;
-  let mask: Evaluator | null = null;
-  if (e.restrict) {
-    const range = tRange(e.restrict, c);
-    if (range) [tMin, tMax] = range;
-    else {
-      const cond: Node = { k: 'piecewise', branches: [{ cond: e.restrict, value: num(1) }], otherwise: null };
-      mask = c.compile(cond, ['t']).fn;
-    }
-  }
-  if (!row.hidden) program.plots.push({ ...base(cost), kind: 'parametric', fns, tMin, tMax, mask });
-  return { kind: 'plot', message: `媒介変数表示（${fmt(tMin)} ≤ t ≤ ${fmt(tMax)}）` };
-}
-
-// {a <= t <= b} の形から t の範囲を取り出す
-function tRange(cond: { items: Node[]; ops: CmpOp[] }, c: Compiler): [number, number] | null {
-  const { items, ops } = cond;
-  if (items.length !== 3 || items[1].k !== 'var' || items[1].name !== 't') return null;
-  if (!ops.every((o) => o === '<' || o === '<=')) return null;
-  const lo = items[0];
-  const hi = items[2];
-  if (c.dependencies(lo).size > 0 || c.dependencies(hi).size > 0) return null;
-  return [c.compile(lo, []).fn(NaN, NaN, []), c.compile(hi, []).fn(NaN, NaN, [])];
-}
-
-function addField(program: Program, row: Row, dims: 1 | 2 | 3, fns: Evaluator[], nodes: Node[], cost: number, deps: Set<string>) {
+function addField(program: Program, row: Row, compiled: Compiled, node: Node, deps: Set<string>) {
   if (deps.has('t')) program.animated = true;
   if (row.hidden) return;
-  const field: ColorField & { nodes: Node[] } = {
+  const field: ColorField & { node: Node } = {
     rowId: row.id,
-    dims,
-    fns,
+    dims: compiled.fns.length as 1 | 2 | 3,
+    fns: compiled.fns,
     color: row.color,
-    cost,
+    cost: compiled.cost,
     runtime: { error: null },
-    nodes,
+    node,
   };
   program.fields.push(field);
 }

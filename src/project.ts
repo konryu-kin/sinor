@@ -56,7 +56,7 @@ const SAMPLE_ROWS = (): Row[] =>
     'a_{0}=4',
     'a_{n}=\\frac{a_{n-1}}{2}+1',
     '\\left(n,a_{n}\\right)\\text{ for }n=\\left[0...6\\right]',
-    '\\left(3\\cos t,2\\sin3t\\right)',
+    '\\left(3\\cos t,2\\sin3t\\right)\\operatorname{for}0\\le t\\le2\\pi',
     ['0.3\\sin\\left(x\\right)\\sin\\left(y\\right)+0.3', true],
     ['\\operatorname{tone}\\left(\\operatorname{midi}\\left(57+12\\left\\{\\sin\\left(\\pi t\\right)>0:1,0\\right\\}\\right),0.2\\right)', true],
   ]);

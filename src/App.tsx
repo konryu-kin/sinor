@@ -5,7 +5,7 @@ import { GraphCanvas } from './components/GraphCanvas';
 import { MetaPanel } from './components/MetaPanel';
 import { Timelapse } from './components/Timelapse';
 import { ToneEngine } from './engine/audio';
-import { clock } from './engine/compiler';
+import { clock, DEFAULT_MAX_DEPTH } from './engine/compiler';
 import { buildProgram, PRELUDE, type Row, type SourceFile } from './engine/program';
 import { DEFAULT_VIEW, type RenderMode, type RenderStats, type View } from './engine/renderer';
 import { exportCmykTiff, exportPng } from './exporters';
@@ -30,6 +30,7 @@ export function App() {
   const [view, setView] = useState<View>(initial.view);
   const [history, setHistory] = useState<Snapshot[]>(initial.history);
   const [step, setStep] = useState(1);
+  const [maxDepth, setMaxDepth] = useState(DEFAULT_MAX_DEPTH);
   const [mode, setMode] = useState<RenderMode>('gpu');
   const [playing, setPlaying] = useState(false);
   const [t, setT] = useState(0);
@@ -59,7 +60,7 @@ export function App() {
   const shownActive = snap ? snap.file : activeFile.name;
   const shownRows = shownFiles.find((f) => f.name === shownActive)?.rows ?? [];
 
-  const program = useMemo(() => buildProgram(shownFiles, shownActive), [shownFiles, shownActive]);
+  const program = useMemo(() => buildProgram(shownFiles, shownActive, { maxDepth }), [shownFiles, shownActive, maxDepth]);
   const programRef = useRef(program);
   programRef.current = program;
 
@@ -242,6 +243,8 @@ export function App() {
           playing={playing}
           t={t}
           onStepChange={setStep}
+          maxDepth={maxDepth}
+          onMaxDepthChange={setMaxDepth}
           onModeChange={setMode}
           onTogglePlay={togglePlay}
           onResetTime={resetTime}

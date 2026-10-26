@@ -397,10 +397,6 @@ function drawParametric(
   let prev: [number, number] | null = null;
   for (let i = 0; i <= n; i++) {
     args[0] = plot.tMin + ((plot.tMax - plot.tMin) * i) / n;
-    if (plot.mask && Number.isNaN(plot.mask(NaN, NaN, args))) {
-      prev = null;
-      continue;
-    }
     const x = fx(NaN, NaN, args);
     const y = fy(NaN, NaN, args);
     if (!Number.isFinite(x) || !Number.isFinite(y)) {

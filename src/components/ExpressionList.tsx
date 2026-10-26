@@ -1,4 +1,4 @@
-import type { Row, RowResult } from '../engine/program';
+import type { Row, RowResult, Value } from '../engine/program';
 import { MathInput } from './MathInput';
 
 interface Props {
@@ -73,7 +73,7 @@ function ResultLine({ result, warning }: { result?: RowResult; warning?: string 
     case 'plot':
       return <div className="expr-note">{result.message}</div>;
     case 'value': {
-      const shown = result.values.slice(0, 20).map(formatNumber).join(', ');
+      const shown = result.values.slice(0, 20).map(formatValue).join(', ');
       return (
         <div className="expr-note value">
           = {shown}
@@ -82,6 +82,11 @@ function ResultLine({ result, warning }: { result?: RowResult; warning?: string 
       );
     }
   }
+}
+
+// 点は (1, 2) の形で表示する
+function formatValue(v: Value): string {
+  return Array.isArray(v) ? `(${v.map(formatNumber).join(', ')})` : formatNumber(v);
 }
 
 function formatNumber(v: number): string {

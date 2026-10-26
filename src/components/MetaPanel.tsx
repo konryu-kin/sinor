@@ -11,6 +11,8 @@ interface Props {
   playing: boolean;
   t: number;
   onStepChange: (step: number) => void;
+  maxDepth: number;
+  onMaxDepthChange: (depth: number) => void;
   onModeChange: (mode: RenderMode) => void;
   onTogglePlay: () => void;
   onResetTime: () => void;
@@ -111,6 +113,16 @@ export function MetaPanel(p: Props) {
             <option value={1}>1 px</option>
             <option value={2}>2 px</option>
             <option value={4}>4 px（軽量）</option>
+          </select>
+        </label>
+        <label title="再帰する関数・数列を何段まで呼べるか。大きくするとブラウザの上限に先に達することがあります">
+          再帰
+          <select value={p.maxDepth} onChange={(e) => p.onMaxDepthChange(Number(e.target.value))}>
+            {[100, 500, 1000, 2000, 5000, 10000].map((d) => (
+              <option key={d} value={d}>
+                {d} 段{d === 1000 ? '（標準）' : ''}
+              </option>
+            ))}
           </select>
         </label>
         <button onClick={p.onResetView}>原点に戻す</button>
