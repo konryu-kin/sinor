@@ -32,6 +32,35 @@ const BASE_SHORTCUTS: Record<string, string> = {
   abs: '\\operatorname{abs}',
 };
 
+// 選択範囲の四角（.ML__selection）を、全部を囲む1つの四角にまとめる
+function unifySelection(mf: MathfieldElement) {
+  const boxes = [...(mf.shadowRoot?.querySelectorAll<HTMLElement>('.ML__selection') ?? [])];
+  if (boxes.length === 0) return;
+  let [left, top, right, bottom] = [Infinity, Infinity, -Infinity, -Infinity];
+  for (const b of boxes) {
+    const x = parseFloat(b.style.left);
+    const y = parseFloat(b.style.top);
+    const w = parseFloat(b.style.width) || 0;
+    const h = parseFloat(b.style.height) || 0;
+    if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
+    left = Math.min(left, x);
+    top = Math.min(top, y);
+    right = Math.max(right, x + w);
+    bottom = Math.max(bottom, y + h);
+  }
+  if (!(right > left && bottom > top)) return;
+  const [first, ...rest] = boxes;
+  // 何度呼んでも同じ結果になるように、囲む四角そのものにする（余白は足さない）
+  Object.assign(first.style, {
+    left: `${left}px`,
+    top: `${top}px`,
+    width: `${right - left}px`,
+    height: `${bottom - top}px`,
+    borderRadius: '2px',
+  });
+  for (const b of rest) b.style.display = 'none';
+}
+
 export function MathInput(props: Props) {
   const host = useRef<HTMLDivElement>(null);
   const field = useRef<MathfieldElement | null>(null);
@@ -63,7 +92,19 @@ export function MathInput(props: Props) {
     );
     host.current!.appendChild(mf);
     field.current = mf;
+    // MathLive は選択範囲を記号ごとの高さの違う四角で塗るので、ぎざぎざに見える。
+    // 描き直されるたびに、それらをまとめた1つの四角にする
+    // 四角は先に置かれ、位置（style）はあとから入るので、style の変化も見張る。
+    // 自分で書き換えるあいだは見張りを止める（書き換えでまた呼ばれないように）
+    const watch = { childList: true, subtree: true, attributes: true, attributeFilter: ['style'] };
+    const observer = new MutationObserver(() => {
+      observer.disconnect();
+      unifySelection(mf);
+      if (mf.shadowRoot) observer.observe(mf.shadowRoot, watch);
+    });
+    if (mf.shadowRoot) observer.observe(mf.shadowRoot, watch);
     return () => {
+      observer.disconnect();
       mf.remove();
       field.current = null;
     };
