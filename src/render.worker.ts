@@ -1,0 +1,47 @@
+/// <reference lib="webworker" />
+// 描画用の Web Worker。重い計算（陰関数の区間演算、色マッピング、∑ や再帰など）を
+// 画面の操作とは別のスレッドで行い、描けた画像（ImageBitmap）をメインスレッドに送り返す。
+//
+// コンパイル済みの式（JS の関数）はスレッドをまたいで送れないので、
+// Worker は式の元のデータ（ファイルと設定）を受け取って、自分でプログラムを組み立てる。
+
+import { clock } from './engine/compiler';
+import { buildProgram, type Program } from './engine/program';
+import { render } from './engine/renderer';
+import type { FrameMessage, ToWorker } from './renderProtocol';
+
+let program: Program | null = null;
+let version = -1;
+let canvas: OffscreenCanvas | null = null;
+
+self.onmessage = (e: MessageEvent<ToWorker>) => {
+  const m = e.data;
+  if (m.type === 'program') {
+    program = buildProgram(m.files, m.active, m.options);
+    version = m.version;
+    return;
+  }
+
+  // 描画の依頼。まだ新しいプログラムが届いていなければ、手元のプログラムで描く
+  if (!program) return;
+  const { w, h, dpr } = m;
+  canvas ??= new OffscreenCanvas(1, 1);
+  canvas.width = Math.max(1, Math.round(w * dpr));
+  canvas.height = Math.max(1, Math.round(h * dpr));
+  const ctx = canvas.getContext('2d')!;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  clock.t = m.opts.t;
+  const stats = render(ctx, w, h, m.view, program, { ...m.opts, dpr });
+  const bitmap = canvas.transferToImageBitmap();
+  const reply: FrameMessage = {
+    type: 'frame',
+    id: m.id,
+    version,
+    bitmap,
+    view: m.view,
+    w,
+    h,
+    stats: { ...stats, warnings: [...stats.warnings], perRow: [...stats.perRow] },
+  };
+  (self as unknown as DedicatedWorkerGlobalScope).postMessage(reply, [bitmap]);
+};

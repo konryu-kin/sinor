@@ -22,6 +22,7 @@ import {
   type VarDef,
 } from './compiler';
 import { generateShader, GlslUnsupported } from './glsl';
+import { resolveStyle, type RowStyle, type Style } from './style';
 import { definedWords, parseStatement, ParseError } from './parser';
 
 export type { Evaluator, IvEvaluator } from './compiler';
@@ -31,6 +32,7 @@ export interface Row {
   latex: string;
   color: string;
   hidden?: boolean;
+  style?: RowStyle;
 }
 
 export interface SourceFile {
@@ -49,6 +51,7 @@ export interface Runtime {
 interface PlotBase {
   rowId: string;
   color: string;
+  style: Style;
   // 1回評価するのにかかる演算数の概算
   cost: number;
   runtime: Runtime;
@@ -83,6 +86,8 @@ export interface ColorField {
   dims: 1 | 2 | 3;
   fns: Evaluator[];
   color: string;
+  // 色マッピング全体に掛ける不透明度（行のスタイルの「不透明度」）
+  opacity: number;
   cost: number;
   runtime: Runtime;
 }
@@ -258,7 +263,15 @@ export function buildProgram(files: SourceFile[], activeName: string, options: B
       if (dim >= 2) {
         if (deps.has('t')) program.animated = true;
         if (!row.hidden) {
-          program.plots.push({ rowId: row.id, color: row.color, cost: compiled.cost, runtime: { error: null }, kind: 'point', fns: compiled.fns });
+          program.plots.push({
+            rowId: row.id,
+            color: row.color,
+            style: resolveStyle(row.style),
+            cost: compiled.cost,
+            runtime: { error: null },
+            kind: 'point',
+            fns: compiled.fns,
+          });
         }
       }
       if (deps.size === 0) results.set(def.rowId, { status: 'value', values: [evaluate(compiled)] });
@@ -316,7 +329,7 @@ export function buildProgram(files: SourceFile[], activeName: string, options: B
     try {
       program.shader = generateShader(
         compiler,
-        program.fields.map((f) => ({ node: (f as ColorField & { node: Node }).node, rgb: hexToRgb(f.color) })),
+        program.fields.map((f) => ({ node: (f as ColorField & { node: Node }).node, rgb: hexToRgb(f.color), opacity: f.opacity })),
       );
     } catch (e) {
       program.shaderError = e instanceof GlslUnsupported ? e.message : String(e);
@@ -577,7 +590,8 @@ function compileRow(
   c: Compiler,
   program: Program,
 ): RowOutcome {
-  const base = (cost: number): PlotBase => ({ rowId: row.id, color: row.color, cost, runtime: { error: null } });
+  const style = resolveStyle(row.style);
+  const base = (cost: number): PlotBase => ({ rowId: row.id, color: row.color, style, cost, runtime: { error: null } });
   const push = (p: Plot, deps: Set<string>) => {
     if (deps.has('t')) program.animated = true;
     if (!row.hidden) program.plots.push(p);
@@ -676,6 +690,7 @@ function addField(program: Program, row: Row, compiled: Compiled, node: Node, de
     dims: compiled.fns.length as 1 | 2 | 3,
     fns: compiled.fns,
     color: row.color,
+    opacity: resolveStyle(row.style).opacity,
     cost: compiled.cost,
     runtime: { error: null },
     node,

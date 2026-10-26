@@ -1,5 +1,8 @@
+import { useState } from 'react';
 import type { Row, RowResult, Value } from '../engine/program';
+import type { RowStyle } from '../engine/style';
 import { MathInput } from './MathInput';
+import { StylePopover } from './StylePopover';
 
 interface Props {
   rows: Row[];
@@ -13,11 +16,14 @@ interface Props {
   onInsertAfter: (id: string) => void;
   onDelete: (id: string) => void;
   onToggleHidden: (id: string) => void;
+  onStyleChange: (id: string, color: string, style: RowStyle | undefined) => void;
   onFocus: (id: string) => void;
   onAdd: () => void;
 }
 
 export function ExpressionList(props: Props) {
+  // スタイルのメニューを開いている行
+  const [styling, setStyling] = useState<string | null>(null);
   return (
     <div className="expr-list">
       {props.rows.map((row, i) => (
@@ -31,6 +37,19 @@ export function ExpressionList(props: Props) {
               disabled={props.readOnly}
               onClick={() => props.onToggleHidden(row.id)}
             />
+            {!props.readOnly && (
+              <button className="expr-style" title="スタイル（色・線・点）" onClick={() => setStyling(styling === row.id ? null : row.id)}>
+                ◐
+              </button>
+            )}
+            {styling === row.id && (
+              <StylePopover
+                color={row.color}
+                style={row.style}
+                onChange={(color, style) => props.onStyleChange(row.id, color, style)}
+                onClose={() => setStyling(null)}
+              />
+            )}
           </div>
           <div className="expr-body">
             <MathInput

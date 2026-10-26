@@ -8,7 +8,9 @@ import { ToneEngine } from './engine/audio';
 import { clock, DEFAULT_MAX_DEPTH } from './engine/compiler';
 import { buildProgram, PRELUDE, type Row, type SourceFile } from './engine/program';
 import { DEFAULT_VIEW, type RenderMode, type RenderStats, type View } from './engine/renderer';
+import type { GraphStyle, RowStyle } from './engine/style';
 import { exportCmykTiff, exportPng } from './exporters';
+import { Throughput } from './timeOrder';
 import {
   downloadProject,
   HISTORY_LIMIT,
@@ -29,6 +31,7 @@ export function App() {
   const [active, setActive] = useState(initial.active);
   const [view, setView] = useState<View>(initial.view);
   const [history, setHistory] = useState<Snapshot[]>(initial.history);
+  const [graph, setGraph] = useState<GraphStyle>(initial.graph);
   const [step, setStep] = useState(1);
   const [maxDepth, setMaxDepth] = useState(DEFAULT_MAX_DEPTH);
   // 許容誤差の指数（10 のべき）。null は 0（丸め誤差だけ）
@@ -63,24 +66,26 @@ export function App() {
   const shownActive = snap ? snap.file : activeFile.name;
   const shownRows = shownFiles.find((f) => f.name === shownActive)?.rows ?? [];
 
-  const program = useMemo(
-    () => buildProgram(shownFiles, shownActive, { maxDepth, tolerance }),
+  // 式の元データ。描画用の Web Worker にも同じものを送って、Worker 側でもプログラムを組み立てる
+  const source = useMemo(
+    () => ({ files: shownFiles, active: shownActive, options: { maxDepth, tolerance } }),
     [shownFiles, shownActive, maxDepth, tolerance],
   );
+  const program = useMemo(() => buildProgram(source.files, source.active, source.options), [source]);
   const programRef = useRef(program);
   programRef.current = program;
 
   // 少し間をおいて自動保存
   useEffect(() => {
-    const id = setTimeout(() => saveProject({ format: 'photon', version: 2, files, active, view, history }), 300);
+    const id = setTimeout(() => saveProject({ format: 'photon', version: 2, files, active, view, history, graph }), 300);
     return () => clearTimeout(id);
-  }, [files, active, view, history]);
+  }, [files, active, view, history, graph]);
 
   // 作業記録: 編集が2秒止まったら、そのときの内容を1コマとして残す
   useEffect(() => {
     if (timelapse !== null) return;
     const id = setTimeout(() => {
-      const rowsSnap = rows.map(({ latex, color, hidden }) => ({ latex, color, hidden }));
+      const rowsSnap = rows.map(({ latex, color, hidden, style }) => ({ latex, color, hidden, style }));
       setHistory((h) => {
         const last = h[h.length - 1];
         if (last && last.file === active && JSON.stringify(last.rows) === JSON.stringify(rowsSnap)) return h;
@@ -94,10 +99,12 @@ export function App() {
   const tRef = useRef(0);
   useEffect(() => {
     if (!playing) return;
-    const start = performance.now() - tRef.current * 1000;
+    let last = performance.now();
     let raf = 0;
     const tick = (now: number) => {
-      const tt = (now - start) / 1000;
+      // 前のフレームからの経過時間だけ進める（再生中に t を書き換えても、そこから続けて進む）
+      const tt = tRef.current + (now - last) / 1000;
+      last = now;
       tRef.current = tt;
       clock.t = tt;
       setT(tt);
@@ -118,14 +125,52 @@ export function App() {
     }
   };
 
-  const resetTime = () => {
-    tRef.current = 0;
-    clock.t = 0;
-    setT(0);
-  };
+  const setTime = useCallback((v: number) => {
+    if (!Number.isFinite(v)) return;
+    tRef.current = v;
+    clock.t = v;
+    setT(v);
+  }, []);
+  const resetTime = () => setTime(0);
+
+  // キーボード: Space で再生 / 停止、← → で t を動かす（Shift で 10 倍）、Home で 0 に戻す。
+  // 数式や入力欄を編集中のときは何もしない
+  const togglePlayRef = useRef(togglePlay);
+  togglePlayRef.current = togglePlay;
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const el = e.target as HTMLElement | null;
+      const tag = el?.tagName ?? '';
+      if (['MATH-FIELD', 'INPUT', 'TEXTAREA', 'SELECT'].includes(tag) || el?.isContentEditable) return;
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      const delta = e.shiftKey ? 1 : 0.1;
+      switch (e.key) {
+        case ' ':
+          togglePlayRef.current();
+          break;
+        case 'ArrowRight':
+          setTime(Math.round((tRef.current + delta) * 1000) / 1000);
+          break;
+        case 'ArrowLeft':
+          setTime(Math.round((tRef.current - delta) * 1000) / 1000);
+          break;
+        case 'Home':
+          setTime(0);
+          break;
+        default:
+          return;
+      }
+      e.preventDefault();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [setTime]);
 
   const onViewChange = useCallback((update: (v: View) => View) => setView(update), []);
+  // この端末で1ミリ秒あたり何演算できるか（描画のたびに測る）
+  const throughput = useRef(new Throughput());
   const onStats = useCallback((s: RenderStats, size: { w: number; h: number }) => {
+    throughput.current.update(s.cpuOps, s.ms);
     setStats(s);
     setCanvasSize((prev) => (prev.w === size.w && prev.h === size.h ? prev : size));
   }, []);
@@ -212,6 +257,7 @@ export function App() {
       setActive(p.active);
       setView(p.view);
       setHistory(p.history);
+      setGraph(p.graph);
       setTimelapse(null);
     } catch (e) {
       alert(`読み込めませんでした: ${e instanceof Error ? e.message : e}`);
@@ -232,15 +278,19 @@ export function App() {
           view={view}
           onViewChange={onViewChange}
           program={program}
+          source={source}
           step={step}
           dark={dark}
           mode={mode}
           t={t}
+          graph={graph}
           canvasRef={canvasRef}
           onStats={onStats}
         />
         <MetaPanel
           stats={stats}
+          throughput={throughput.current}
+          rowIds={shownRows.map((r) => r.id)}
           program={program}
           view={view}
           canvasSize={canvasSize}
@@ -256,8 +306,11 @@ export function App() {
           onModeChange={setMode}
           onTogglePlay={togglePlay}
           onResetTime={resetTime}
+          onSetTime={setTime}
+          graph={graph}
+          onGraphChange={setGraph}
           onResetView={() => setView(DEFAULT_VIEW)}
-          onExport={() => downloadProject({ format: 'photon', version: 2, files, active, view, history })}
+          onExport={() => downloadProject({ format: 'photon', version: 2, files, active, view, history, graph })}
           onImport={() => fileInput.current?.click()}
           onExportPng={() => canvasRef.current && exportPng(canvasRef.current)}
           onExportCmyk={() => canvasRef.current && exportCmykTiff(canvasRef.current)}
@@ -322,6 +375,9 @@ export function App() {
           onInsertAfter={insertAfter}
           onDelete={deleteRow}
           onToggleHidden={(id) => updateRows((rs) => rs.map((r) => (r.id === id ? { ...r, hidden: !r.hidden } : r)))}
+          onStyleChange={(id, color: string, style: RowStyle | undefined) =>
+            updateRows((rs) => rs.map((r) => (r.id === id ? { ...r, color, style } : r)))
+          }
           onFocus={setFocusId}
           onAdd={addRow}
         />

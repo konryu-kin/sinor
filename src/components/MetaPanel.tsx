@@ -1,5 +1,8 @@
 import type { Program } from '../engine/program';
+import { useState } from 'react';
 import type { RenderMode, RenderStats, View } from '../engine/renderer';
+import type { GraphStyle } from '../engine/style';
+import { sci, timeOrder, type Throughput } from '../timeOrder';
 
 interface Props {
   stats: RenderStats | null;
@@ -19,12 +22,47 @@ interface Props {
   onModeChange: (mode: RenderMode) => void;
   onTogglePlay: () => void;
   onResetTime: () => void;
+  onSetTime: (t: number) => void;
+  graph: GraphStyle;
+  onGraphChange: (g: GraphStyle) => void;
   onResetView: () => void;
   onExport: () => void;
   onImport: () => void;
   onExportPng: () => void;
   onExportCmyk: () => void;
   onTimelapse: () => void;
+  // この端末の速さ（演算/ms）
+  throughput: Throughput;
+  // 表示中のファイルの行の順番（内訳に行番号を出すため）
+  rowIds: string[];
+}
+
+// 行ごとの演算数と時間の桁（重い順）
+function CostBreakdown(p: { stats: RenderStats; rowIds: string[]; program: Program; opsPerMs: number }) {
+  const total = p.stats.ops || 1;
+  const rows = [...p.stats.perRow.entries()].sort((a, b) => b[1].ops - a[1].ops);
+  return (
+    <details className="cost-breakdown">
+      <summary>行ごとの内訳</summary>
+      <table>
+        <tbody>
+          {rows.map(([id, c]) => {
+            const r = p.program.results.get(id);
+            const kind = r && (r.status === 'plot' || r.status === 'definition') ? r.message : '';
+            return (
+              <tr key={id}>
+                <td>{p.rowIds.indexOf(id) + 1} 行目</td>
+                <td className="num">{sci(c.ops)} 演算</td>
+                <td className="num">{c.gpu ? 'GPU（並列）' : timeOrder(c.ops / p.opsPerMs)}</td>
+                <td className="num">{Math.round((c.ops / total) * 100)}%</td>
+                <td className="kind">{kind}</td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+    </details>
+  );
 }
 
 export function MetaPanel(p: Props) {
@@ -52,7 +90,7 @@ export function MetaPanel(p: Props) {
         <button className="play" onClick={p.onTogglePlay} title="時間 t を進める（音も鳴ります）">
           {p.playing ? '⏸ 停止' : '▶ 再生'}
         </button>
-        <span className="meta-t">t = {p.t.toFixed(2)}</span>
+        <TimeInput t={p.t} onSet={p.onSetTime} />
         <button onClick={p.onResetTime} title="t を 0 に戻す">
           ⟲
         </button>
@@ -70,7 +108,19 @@ export function MetaPanel(p: Props) {
         </div>
         <div title="評価回数 × 式1回あたりの演算数の目安（sin は四則演算約8回分など）">
           <dt>推定演算数</dt>
-          <dd>{p.stats ? compact(p.stats.ops) : '—'}</dd>
+          <dd>{p.stats ? sci(p.stats.ops) : '—'}</dd>
+        </div>
+        <div
+          title={`推定演算数（CPU の分）を、この端末の実測の速さ（約 ${sci(p.throughput.opsPerMs)} 演算/ms）で割った時間の桁${
+            p.throughput.measured ? '' : '（まだ測っていないので仮の速さ）'
+          }`}
+        >
+          <dt>時間のオーダー</dt>
+          <dd>{p.stats ? timeOrder(p.stats.cpuOps / p.throughput.opsPerMs) : '—'}</dd>
+        </div>
+        <div title="描画の計算をしたスレッド。Worker なら重い式でも画面の操作は止まりません">
+          <dt>描画</dt>
+          <dd>{p.stats?.thread === 'worker' ? 'Worker（別スレッド）' : p.stats ? 'メインスレッド' : '—'}</dd>
         </div>
         <div title="ユーザー定義の関数・数列を呼んだ回数（再帰の重さの目安）">
           <dt>関数呼び出し</dt>
@@ -90,6 +140,11 @@ export function MetaPanel(p: Props) {
             x ∈ {range(p.view.cx, halfW)}　y ∈ {range(p.view.cy, halfH)}
           </dd>
         </div>
+        {p.stats && p.stats.perRow.size > 0 && (
+          <div className="wide">
+            <CostBreakdown stats={p.stats} rowIds={p.rowIds} program={p.program} opsPerMs={p.throughput.opsPerMs} />
+          </div>
+        )}
         {p.stats?.fieldMode && !p.stats.fieldNote && (
           <div className="wide">
             <dd className="meta-hint">色マッピング: {p.stats.fieldMode === 'gpu' ? 'GPU（シェーダー）' : 'CPU'} で描画</dd>
@@ -154,6 +209,7 @@ export function MetaPanel(p: Props) {
             )}
           </span>
         </label>
+        <GraphSettings graph={p.graph} onChange={p.onGraphChange} />
         <button onClick={p.onResetView}>原点に戻す</button>
         <span className="sep" />
         <button onClick={p.onExport} title=".photon.json として保存">
@@ -167,6 +223,79 @@ export function MetaPanel(p: Props) {
         <button onClick={p.onTimelapse}>タイムラプス</button>
       </div>
     </div>
+  );
+}
+
+// t の入力欄。編集していないときは今の t を表示し、Enter か欄の外に出たときに設定する
+function TimeInput({ t, onSet }: { t: number; onSet: (t: number) => void }) {
+  const [draft, setDraft] = useState<string | null>(null);
+  const commit = () => {
+    if (draft !== null) {
+      const v = Number(draft);
+      if (draft.trim() !== '' && Number.isFinite(v)) onSet(v);
+    }
+    setDraft(null);
+  };
+  return (
+    <label className="meta-t" title="数値を入力して Enter（↑↓ で ±0.1、Shift で ±1）。式の入力中でなければ Space で再生、← → で t を動かせます">
+      t =
+      <input
+        type="number"
+        step={0.1}
+        value={draft ?? String(Math.round(t * 100) / 100)}
+        onFocus={(e) => {
+          setDraft(String(Math.round(t * 1000) / 1000));
+          e.target.select();
+        }}
+        onChange={(e) => setDraft(e.target.value)}
+        onBlur={commit}
+        onKeyDown={(e) => {
+          if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+            // ↑↓ は打ちかけの値から増減して、すぐ反映する
+            e.preventDefault();
+            const base = Number(draft ?? t);
+            const v = Math.round(((Number.isFinite(base) ? base : t) + (e.key === 'ArrowUp' ? 1 : -1) * (e.shiftKey ? 1 : 0.1)) * 1000) / 1000;
+            setDraft(String(v));
+            onSet(v);
+          } else if (e.key === 'Enter') {
+            commit();
+            (e.target as HTMLInputElement).blur();
+          } else if (e.key === 'Escape') {
+            setDraft(null);
+            (e.target as HTMLInputElement).blur();
+          }
+        }}
+      />
+    </label>
+  );
+}
+
+// グラフ全体の表示設定（格子・軸・目盛り・背景）
+function GraphSettings({ graph, onChange }: { graph: GraphStyle; onChange: (g: GraphStyle) => void }) {
+  const toggle = (key: 'grid' | 'minorGrid' | 'axes' | 'labels', label: string) => (
+    <label className="gs-check">
+      <input type="checkbox" checked={graph[key]} onChange={(e) => onChange({ ...graph, [key]: e.target.checked })} />
+      {label}
+    </label>
+  );
+  return (
+    <details className="graph-settings">
+      <summary>表示</summary>
+      <div className="gs-panel">
+        {toggle('grid', '格子')}
+        {toggle('minorGrid', '細かい格子')}
+        {toggle('axes', '軸')}
+        {toggle('labels', '目盛りの数値')}
+        <label className="gs-check">
+          背景
+          <select value={graph.background} onChange={(e) => onChange({ ...graph, background: e.target.value as GraphStyle['background'] })}>
+            <option value="auto">自動（画面に合わせる）</option>
+            <option value="light">白</option>
+            <option value="dark">黒</option>
+          </select>
+        </label>
+      </div>
+    </details>
   );
 }
 

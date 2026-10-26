@@ -1,5 +1,5 @@
 // WebGL2 でシェーダーを動かし、色マッピングを描く。
-// 描いた結果は 2D の Canvas に drawImage で貼り付ける。
+// 描いた結果は 2D の Canvas に drawImage で貼り付ける。Web Worker の中でも動く（OffscreenCanvas）。
 
 export interface GpuFrame {
   width: number; // デバイスピクセル
@@ -16,15 +16,15 @@ void main() { gl_Position = vec4(pos, 0.0, 1.0); }
 `;
 
 export class ShaderRenderer {
-  readonly canvas: HTMLCanvasElement;
+  readonly canvas: HTMLCanvasElement | OffscreenCanvas;
   private gl: WebGL2RenderingContext | null;
   private source: string | null = null;
   private prog: WebGLProgram | null = null;
   private uniforms: Record<string, WebGLUniformLocation | null> = {};
 
   constructor() {
-    this.canvas = document.createElement('canvas');
-    this.gl = this.canvas.getContext('webgl2', { premultipliedAlpha: true, antialias: false });
+    this.canvas = typeof OffscreenCanvas !== 'undefined' ? new OffscreenCanvas(1, 1) : document.createElement('canvas');
+    this.gl = this.canvas.getContext('webgl2', { premultipliedAlpha: true, antialias: false }) as WebGL2RenderingContext | null;
     if (this.gl) {
       const gl = this.gl;
       const buf = gl.createBuffer();
@@ -38,7 +38,7 @@ export class ShaderRenderer {
   }
 
   // シェーダーを描く。失敗したらエラーメッセージを投げる
-  draw(source: string, f: GpuFrame): HTMLCanvasElement {
+  draw(source: string, f: GpuFrame): HTMLCanvasElement | OffscreenCanvas {
     const gl = this.gl;
     if (!gl) throw new Error('このブラウザは WebGL2 に対応していません');
     if (source !== this.source) this.compile(source);

@@ -3,6 +3,7 @@
 
 import { PRELUDE, type Row, type SourceFile } from './engine/program';
 import { DEFAULT_VIEW, type View } from './engine/renderer';
+import { DEFAULT_GRAPH_STYLE, sanitizeGraphStyle, sanitizeStyle, type GraphStyle } from './engine/style';
 
 // タイムラプス用の作業記録。その時点の、表示していたファイルの全行
 export interface Snapshot {
@@ -18,6 +19,8 @@ export interface Project {
   active: string;
   view: View;
   history: Snapshot[];
+  // グラフ全体の表示設定（格子・軸・背景）
+  graph: GraphStyle;
 }
 
 const STORAGE_KEY = 'photon:project';
@@ -72,6 +75,7 @@ export function newProject(): Project {
     active: 'main',
     view: DEFAULT_VIEW,
     history: [],
+    graph: DEFAULT_GRAPH_STYLE,
   };
 }
 
@@ -104,6 +108,7 @@ const parseRows = (rows: unknown): Row[] =>
     latex: String(r.latex ?? ''),
     color: String(r.color ?? PALETTE[i % PALETTE.length]),
     hidden: Boolean(r.hidden),
+    style: sanitizeStyle(r.style),
   }));
 
 export function parseProject(text: string): Project {
@@ -133,7 +138,7 @@ export function parseProject(text: string): Project {
   const history: Snapshot[] = (Array.isArray(data.history) ? data.history : [])
     .filter((s: Snapshot) => typeof s?.time === 'number' && Array.isArray(s.rows))
     .slice(-HISTORY_LIMIT);
-  return { format: 'photon', version: 2, files, active, view, history };
+  return { format: 'photon', version: 2, files, active, view, history, graph: sanitizeGraphStyle(data.graph) };
 }
 
 // ファイル名は import で書けるように英数字だけにする

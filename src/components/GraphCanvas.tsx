@@ -1,20 +1,40 @@
 import { useEffect, useRef, useState, type RefObject } from 'react';
-import type { Program } from '../engine/program';
-import { render, type RenderMode, type RenderStats, type View } from '../engine/renderer';
+import type { BuildOptions, Program, SourceFile } from '../engine/program';
+import { graphTheme, render, type RenderMode, type RenderStats, type View } from '../engine/renderer';
+import type { GraphStyle } from '../engine/style';
+import type { FrameMessage, RenderMessage } from '../renderProtocol';
 
 interface Props {
   view: View;
   onViewChange: (update: (v: View) => View) => void;
+  // メインスレッドで組み立てたプログラム（Worker が使えないときの描画と、アニメーションの判定に使う）
   program: Program;
+  // Worker にプログラムを組み立てさせるための元データ
+  source: { files: SourceFile[]; active: string; options: BuildOptions };
   step: number;
   dark: boolean;
   mode: RenderMode;
   t: number;
+  graph: GraphStyle;
   canvasRef: RefObject<HTMLCanvasElement | null>;
   onStats: (s: RenderStats, size: { w: number; h: number }) => void;
 }
 
-export function GraphCanvas({ view, onViewChange, program, step, dark, mode, t, canvasRef, onStats }: Props) {
+// Worker で描けるか（OffscreenCanvas から画像を取り出せる必要がある）
+const canUseWorker =
+  typeof Worker !== 'undefined' &&
+  typeof OffscreenCanvas !== 'undefined' &&
+  'transferToImageBitmap' in OffscreenCanvas.prototype;
+
+interface Frame {
+  bitmap: ImageBitmap;
+  view: View;
+  w: number;
+  h: number;
+}
+
+export function GraphCanvas(props: Props) {
+  const { view, onViewChange, program, source, step, dark, mode, t, graph, canvasRef, onStats } = props;
   const wrap = useRef<HTMLDivElement>(null);
   const canvas = canvasRef;
   const [size, setSize] = useState({ w: 0, h: 0 });
@@ -22,6 +42,7 @@ export function GraphCanvas({ view, onViewChange, program, step, dark, mode, t, 
   onStatsRef.current = onStats;
   // 時間に依存しない描画なら、t が進んでも描き直さない
   const frameT = program.animated ? t : 0;
+  const [useWorker, setUseWorker] = useState(canUseWorker);
 
   useEffect(() => {
     const ro = new ResizeObserver(([entry]) => {
@@ -32,8 +53,130 @@ export function GraphCanvas({ view, onViewChange, program, step, dark, mode, t, 
     return () => ro.disconnect();
   }, []);
 
-  // 描画。連続して状態が変わってもフレームごとに1回だけ描く
+  // ---- Web Worker で描く ----
+
+  const workerRef = useRef<Worker | null>(null);
+  const busy = useRef(false);
+  // Worker が描いている間に来た依頼のうち、いちばん新しいもの（古いものは捨てる）
+  const pending = useRef<RenderMessage | null>(null);
+  const lastFrame = useRef<Frame | null>(null);
+  const reqId = useRef(0);
+  const version = useRef(0);
+  // 最新の表示範囲と背景色（届いた画像を、今の表示範囲に合わせて貼るため）
+  const latest = useRef({ view, bg: '#fff' });
+  latest.current = {
+    view,
+    bg: graphTheme(graph.background === 'auto' ? dark : graph.background === 'dark').bg,
+  };
+
+  // 画像を今の表示範囲に合わせて貼る。表示範囲が描いたときと違えば、ずらして拡大・縮小する
+  const paint = (f: Frame) => {
+    const c = canvas.current;
+    if (!c) return;
+    const dpr = window.devicePixelRatio || 1;
+    const [cw, ch] = [Math.round(f.w * dpr), Math.round(f.h * dpr)];
+    if (c.width !== cw || c.height !== ch) {
+      c.width = cw;
+      c.height = ch;
+    }
+    const ctx = c.getContext('2d')!;
+    const v = latest.current.view;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    if (v.cx === f.view.cx && v.cy === f.view.cy && v.scale === f.view.scale) {
+      ctx.drawImage(f.bitmap, 0, 0, f.w, f.h);
+      return;
+    }
+    // 描いたときの表示範囲 f.view の画面座標を、今の表示範囲 v の画面座標に写す
+    const k = v.scale / f.view.scale;
+    const dx = (-f.w / 2) * k + f.w / 2 + (f.view.cx - v.cx) * v.scale;
+    const dy = (-f.h / 2) * k + f.h / 2 - (f.view.cy - v.cy) * v.scale;
+    ctx.fillStyle = latest.current.bg;
+    ctx.fillRect(0, 0, f.w, f.h);
+    ctx.drawImage(f.bitmap, dx, dy, f.w * k, f.h * k);
+  };
+
+  const send = (m: RenderMessage) => {
+    busy.current = true;
+    workerRef.current!.postMessage(m);
+  };
+
   useEffect(() => {
+    if (!useWorker) return;
+    let worker: Worker;
+    try {
+      worker = new Worker(new URL('../render.worker.ts', import.meta.url), { type: 'module' });
+    } catch {
+      setUseWorker(false);
+      return;
+    }
+    worker.onmessage = (e: MessageEvent<FrameMessage>) => {
+      const f = e.data;
+      busy.current = false;
+      const frame = { bitmap: f.bitmap, view: f.view, w: f.w, h: f.h };
+      lastFrame.current?.bitmap.close();
+      lastFrame.current = frame;
+      paint(frame);
+      onStatsRef.current(
+        { ...f.stats, warnings: new Map(f.stats.warnings), perRow: new Map(f.stats.perRow), thread: 'worker' },
+        { w: f.w, h: f.h },
+      );
+      const next = pending.current;
+      pending.current = null;
+      if (next) send(next);
+    };
+    // Worker が動かなければ、メインスレッドで描く方に切り替える
+    worker.onerror = () => {
+      worker.terminate();
+      workerRef.current = null;
+      setUseWorker(false);
+    };
+    workerRef.current = worker;
+    return () => {
+      worker.terminate();
+      workerRef.current = null;
+      busy.current = false;
+      pending.current = null;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [useWorker]);
+
+  // 式や設定が変わったら、Worker にプログラムを組み立て直させる（描画の依頼より先に送る）
+  useEffect(() => {
+    const worker = workerRef.current;
+    if (!useWorker || !worker) return;
+    version.current++;
+    worker.postMessage({
+      type: 'program',
+      version: version.current,
+      files: source.files,
+      active: source.active,
+      options: source.options,
+    });
+    // source は呼び出し側で useMemo しておく（毎回作り直すと、そのたびに組み立て直しになる）
+  }, [useWorker, source]);
+
+  useEffect(() => {
+    if (!useWorker || !workerRef.current || size.w === 0) return;
+    const msg: RenderMessage = {
+      type: 'render',
+      id: ++reqId.current,
+      view,
+      w: size.w,
+      h: size.h,
+      dpr: window.devicePixelRatio || 1,
+      opts: { step, dark, mode, t: frameT, graph },
+    };
+    // 前の画像をすぐ今の表示範囲に合わせて貼っておく（ドラッグ中も止まって見えないように）
+    if (lastFrame.current) paint(lastFrame.current);
+    if (busy.current) pending.current = msg;
+    else send(msg);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [useWorker, size, view, program, step, dark, mode, frameT, graph]);
+
+  // ---- メインスレッドで描く（Worker が使えないとき） ----
+
+  useEffect(() => {
+    if (useWorker) return;
     const c = canvas.current;
     if (!c || size.w === 0) return;
     const id = requestAnimationFrame(() => {
@@ -42,10 +185,13 @@ export function GraphCanvas({ view, onViewChange, program, step, dark, mode, t, 
       c.height = size.h * dpr;
       const ctx = c.getContext('2d')!;
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      onStatsRef.current(render(ctx, size.w, size.h, view, program, { step, dark, mode, dpr, t: frameT }), size);
+      const stats = render(ctx, size.w, size.h, view, program, { step, dark, mode, dpr, t: frameT, graph });
+      onStatsRef.current({ ...stats, thread: 'main' }, size);
     });
     return () => cancelAnimationFrame(id);
-  }, [size, view, program, step, dark, mode, frameT, canvas]);
+  }, [useWorker, size, view, program, step, dark, mode, frameT, graph, canvas]);
+
+  // ---- 操作 ----
 
   // ホイールでズーム（カーソル位置を中心に）。preventDefault するため passive: false で登録する
   useEffect(() => {

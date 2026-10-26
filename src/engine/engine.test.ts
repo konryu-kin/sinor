@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { clock } from './compiler';
-import { judge, marchingSquares } from './renderer';
+import { judge, marchingSquares, stitch } from './renderer';
+import { DEFAULT_GRAPH_STYLE, DEFAULT_STYLE, sanitizeGraphStyle, sanitizeStyle } from './style';
 import { buildProgram, type Program, type Row, type SourceFile, type Value } from './program';
 
 const rows = (...latex: string[]): Row[] => latex.map((l, i) => ({ id: String(i), latex: l, color: '#ff0000' }));
@@ -346,6 +347,27 @@ describe('マーチングスクエア（細い線）', () => {
     const b = record();
     marchingSquares(b.path, 0, 0, 2, 1, -1, 1, -1, -1);
     expect(b.segs).not.toEqual(a.segs);
+  });
+});
+
+describe('スタイル', () => {
+  it('線分をつないで折れ線にする（破線の模様が途切れないように）', () => {
+    // (0,0)-(1,0)、(2,0)-(1,0)（向きが逆）、(2,0)-(3,1) と、離れた (5,5)-(6,6)
+    const lines = stitch([0, 0, 1, 0, 2, 0, 1, 0, 2, 0, 3, 1, 5, 5, 6, 6]);
+    expect(lines.length).toBe(2);
+    expect(lines[0]).toEqual([0, 0, 1, 0, 2, 0, 3, 1]);
+    expect(lines[1]).toEqual([5, 5, 6, 6]);
+  });
+
+  it('保存データのスタイルは正しい値だけ残す', () => {
+    expect(sanitizeStyle({ width: 4, dash: 'dashed', opacity: 2, pointShape: 'star' })).toEqual({ width: 4, dash: 'dashed', opacity: 1 });
+    expect(sanitizeStyle({})).toBeUndefined();
+    expect(sanitizeGraphStyle({ grid: false, background: 'dark' })).toEqual({ ...DEFAULT_GRAPH_STYLE, grid: false, background: 'dark' });
+  });
+
+  it('行のスタイルが描画に渡る', () => {
+    const p = buildProgram([{ name: 'main', rows: [{ id: 'a', latex: 'y=x', color: '#123456', style: { width: 6, dash: 'dotted' } }] }], 'main');
+    expect(p.plots[0].style).toEqual({ ...DEFAULT_STYLE, width: 6, dash: 'dotted' });
   });
 });
 

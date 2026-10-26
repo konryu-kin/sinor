@@ -15,6 +15,8 @@ export interface GlslField {
   node: Node;
   // 1成分のときに使う行の色（0〜1 の RGB）
   rgb: [number, number, number];
+  // 行のスタイルの不透明度
+  opacity: number;
 }
 
 const HEADER = `#version 300 es
@@ -119,7 +121,8 @@ class Generator {
         if (vs.length === 1) color = `vec4(${f.rgb.map(lit).join(', ')}, clamp(v${i}_0, 0.0, 1.0))`;
         else if (vs.length === 2) color = `vec4(p_hsv(fract(v${i}_0), 1.0, clamp(v${i}_1, 0.0, 1.0)), 1.0)`;
         else color = `vec4(clamp(vec3(v${i}_0, v${i}_1, v${i}_2), 0.0, 1.0), 1.0)`;
-        return `  { ${decl} if (!(${nan})) acc = p_over(acc, ${color}); }`;
+        const faded = f.opacity === 1 ? color : `(${color} * vec4(1.0, 1.0, 1.0, ${lit(f.opacity)}))`;
+        return `  { ${decl} if (!(${nan})) acc = p_over(acc, ${faded}); }`;
       })
       .join('\n');
     return `${HEADER}

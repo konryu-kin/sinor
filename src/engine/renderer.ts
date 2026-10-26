@@ -4,11 +4,25 @@ import { counters, RecursionError } from './compiler';
 import { ShaderRenderer } from './gpu';
 import { range, type Iv } from './interval';
 import { hexToRgb, type ColorField, type ImplicitRel, type Plot, type Program } from './program';
+import { dashPattern, DEFAULT_GRAPH_STYLE, type GraphStyle, type Style } from './style';
 
 type ImplicitPlot = Extract<Plot, { kind: 'implicit' }>;
 type ExplicitPlot = Extract<Plot, { kind: 'explicit-y' | 'explicit-x' }>;
 type ParametricPlot = Extract<Plot, { kind: 'parametric' }>;
 type PointPlot = Extract<Plot, { kind: 'point' }>;
+// メインスレッドの Canvas と、Web Worker の OffscreenCanvas の両方で描けるようにする
+export type Ctx2D = CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D;
+export type AnyCanvas = HTMLCanvasElement | OffscreenCanvas;
+
+// Worker の中には document がないので、使えるなら OffscreenCanvas を作る
+export function makeCanvas(w: number, h: number): AnyCanvas {
+  if (typeof OffscreenCanvas !== 'undefined') return new OffscreenCanvas(Math.max(1, w), Math.max(1, h));
+  const c = document.createElement('canvas');
+  c.width = w;
+  c.height = h;
+  return c;
+}
+
 type Guard = (rowId: string, runtime: { error: string | null }, f: () => void) => void;
 
 export interface View {
@@ -24,10 +38,19 @@ export type RenderMode = 'cpu' | 'gpu';
 export interface RenderOptions {
   // 何ピクセルごとに式を評価するか（小さいほど精細で重い）
   step: number;
+  // 画面全体がダークモードか（背景が「自動」のときに使う）
   dark: boolean;
   mode: RenderMode;
   dpr: number;
   t: number;
+  graph?: GraphStyle;
+}
+
+// 背景が暗いか明るいかで、格子・軸の色を変える
+export function graphTheme(dark: boolean) {
+  return dark
+    ? { bg: '#16181d', minor: '#23262d', major: '#30343c', axis: '#8b919c', label: '#8b919c' }
+    : { bg: '#ffffff', minor: '#f0f1f3', major: '#dfe1e5', axis: '#5f6670', label: '#5f6670' };
 }
 
 export interface RenderStats {
@@ -41,6 +64,18 @@ export interface RenderStats {
   fieldNote: string | null;
   // 描画中に起きたエラー（行 id → メッセージ）
   warnings: Map<string, string>;
+  // どのスレッドで描いたか（画面側で付ける）
+  thread?: 'worker' | 'main';
+  // CPU で計算した演算数（GPU で描いた色マッピングを除く。時間の見積もりに使う）
+  cpuOps: number;
+  // 行ごとの内訳（行 id → 評価回数・演算数・GPU で描いたか）
+  perRow: Map<string, RowCost>;
+}
+
+export interface RowCost {
+  samples: number;
+  ops: number;
+  gpu: boolean;
 }
 
 export const DEFAULT_VIEW: View = { cx: 0, cy: 0, scale: 50 };
@@ -48,7 +83,7 @@ export const DEFAULT_VIEW: View = { cx: 0, cy: 0, scale: 50 };
 let gpu: ShaderRenderer | null = null;
 
 export function render(
-  ctx: CanvasRenderingContext2D,
+  ctx: Ctx2D,
   width: number,
   height: number,
   view: View,
@@ -57,10 +92,19 @@ export function render(
 ): RenderStats {
   const t0 = performance.now();
   counters.calls = 0;
-  const theme = opts.dark
-    ? { bg: '#16181d', minor: '#23262d', major: '#30343c', axis: '#8b919c', label: '#8b919c' }
-    : { bg: '#ffffff', minor: '#f0f1f3', major: '#dfe1e5', axis: '#5f6670', label: '#5f6670' };
-  const stats: RenderStats = { samples: 0, ops: 0, ms: 0, calls: 0, fieldMode: null, fieldNote: null, warnings: new Map() };
+  const graph = opts.graph ?? DEFAULT_GRAPH_STYLE;
+  const theme = graphTheme(graph.background === 'auto' ? opts.dark : graph.background === 'dark');
+  const stats: RenderStats = {
+    samples: 0,
+    ops: 0,
+    cpuOps: 0,
+    ms: 0,
+    calls: 0,
+    fieldMode: null,
+    fieldNote: null,
+    warnings: new Map(),
+    perRow: new Map(),
+  };
 
   // エラーが出た描画は、その行だけ止めて他の行は描き続ける
   const guard: Guard = (rowId, runtime, f) => {
@@ -79,7 +123,7 @@ export function render(
 
   if (program.fields.length > 0) drawFields(ctx, width, height, view, program, opts, stats, guard);
 
-  drawGrid(ctx, width, height, view, theme);
+  drawGrid(ctx, width, height, view, theme, graph);
 
   for (const plot of program.plots) {
     guard(plot.rowId, plot.runtime, () => {
@@ -104,8 +148,7 @@ export function render(
           n = drawPoint(ctx, width, height, view, plot, program.axes);
           break;
       }
-      stats.samples += n;
-      stats.ops += n * Math.max(1, plot.cost) * factor;
+      addCost(stats, plot.rowId, n, n * Math.max(1, plot.cost) * factor, false);
     });
   }
 
@@ -114,10 +157,22 @@ export function render(
   return stats;
 }
 
+// 演算数を合計と行ごとの内訳に足す。for で1行から複数描くときは同じ行にまとめる
+function addCost(stats: RenderStats, rowId: string, samples: number, ops: number, gpu: boolean) {
+  stats.samples += samples;
+  stats.ops += ops;
+  if (!gpu) stats.cpuOps += ops;
+  const r = stats.perRow.get(rowId) ?? { samples: 0, ops: 0, gpu };
+  r.samples += samples;
+  r.ops += ops;
+  r.gpu = r.gpu && gpu;
+  stats.perRow.set(rowId, r);
+}
+
 // ---- 色マッピング ----
 
 function drawFields(
-  ctx: CanvasRenderingContext2D,
+  ctx: Ctx2D,
   w: number,
   h: number,
   view: View,
@@ -142,8 +197,7 @@ function drawFields(
         });
         ctx.drawImage(canvas, 0, 0, w, h);
         stats.fieldMode = 'gpu';
-        stats.samples += dw * dh * program.fields.length;
-        stats.ops += dw * dh * program.fields.reduce((s, f) => s + Math.max(1, f.cost), 0);
+        for (const f of program.fields) addCost(stats, f.rowId, dw * dh, dw * dh * Math.max(1, f.cost), true);
         return;
       } catch (e) {
         stats.fieldNote = `GPU で描けなかったため CPU で描きました（${e instanceof Error ? e.message : e}）`;
@@ -156,10 +210,10 @@ function drawFields(
   drawFieldsCpu(ctx, w, h, view, program.fields, opts.step, stats, guard);
 }
 
-let fieldCanvas: HTMLCanvasElement | null = null;
+let fieldCanvas: AnyCanvas | null = null;
 
 function drawFieldsCpu(
-  ctx: CanvasRenderingContext2D,
+  ctx: Ctx2D,
   w: number,
   h: number,
   view: View,
@@ -190,7 +244,8 @@ function drawFieldsCpu(
             vals[k] = v;
           }
           if (!ok) continue;
-          const [r, g, b, a] = fieldColor(f.dims, vals, rgb);
+          const [r, g, b, a0] = fieldColor(f.dims, vals, rgb);
+          const a = a0 * f.opacity;
           const o = (j * nx + i) * 4;
           // 下の色の上に重ねる（over 合成）
           const da = buf[o + 3];
@@ -202,17 +257,16 @@ function drawFieldsCpu(
           buf[o + 3] = na;
         }
       }
-      stats.samples += nx * ny;
-      stats.ops += nx * ny * Math.max(1, f.cost);
+      addCost(stats, f.rowId, nx * ny, nx * ny * Math.max(1, f.cost), false);
     });
   }
 
   const img = new ImageData(nx, ny);
   for (let i = 0; i < nx * ny * 4; i++) img.data[i] = Math.round(buf[i] * 255);
-  fieldCanvas ??= document.createElement('canvas');
+  fieldCanvas ??= makeCanvas(nx, ny);
   fieldCanvas.width = nx;
   fieldCanvas.height = ny;
-  fieldCanvas.getContext('2d')!.putImageData(img, 0, 0);
+  (fieldCanvas.getContext('2d') as Ctx2D).putImageData(img, 0, 0);
   ctx.imageSmoothingEnabled = cell > 2;
   ctx.drawImage(fieldCanvas, 0, 0, nx * cell, ny * cell);
   ctx.imageSmoothingEnabled = true;
@@ -248,11 +302,12 @@ function gridStep(scale: number): number {
 }
 
 function drawGrid(
-  ctx: CanvasRenderingContext2D,
+  ctx: Ctx2D,
   w: number,
   h: number,
   view: View,
   theme: { minor: string; major: string; axis: string; label: string },
+  graph: GraphStyle,
 ) {
   const step = gridStep(view.scale);
   const minor = step / 5;
@@ -279,22 +334,25 @@ function drawGrid(
     }
     ctx.stroke();
   };
-  lines(minor, theme.minor);
-  lines(step, theme.major);
+  if (graph.grid && graph.minorGrid) lines(minor, theme.minor);
+  if (graph.grid) lines(step, theme.major);
 
   // 軸
   const ax = Math.round(toPx(0)) + 0.5;
   const ay = Math.round(toPy(0)) + 0.5;
-  ctx.strokeStyle = theme.axis;
-  ctx.lineWidth = 1.5;
-  ctx.beginPath();
-  ctx.moveTo(ax, 0);
-  ctx.lineTo(ax, h);
-  ctx.moveTo(0, ay);
-  ctx.lineTo(w, ay);
-  ctx.stroke();
+  if (graph.axes) {
+    ctx.strokeStyle = theme.axis;
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(ax, 0);
+    ctx.lineTo(ax, h);
+    ctx.moveTo(0, ay);
+    ctx.lineTo(w, ay);
+    ctx.stroke();
+  }
 
   // 目盛りの数値。軸が画面外に出たときは端に寄せて表示する
+  if (!graph.labels) return;
   ctx.fillStyle = theme.label;
   ctx.font = '12px system-ui, sans-serif';
   const fmt = (v: number) => String(parseFloat(v.toPrecision(10)));
@@ -320,12 +378,10 @@ function drawGrid(
 const clampPx = (v: number, size: number) => Math.min(Math.max(v, -size * 10), size * 11);
 
 // y = f(x): 横方向に step ピクセルごとに評価して線でつなぐ
-function drawExplicitY(ctx: CanvasRenderingContext2D, w: number, h: number, view: View, plot: ExplicitPlot, step: number): number {
+function drawExplicitY(ctx: Ctx2D, w: number, h: number, view: View, plot: ExplicitPlot, step: number): number {
   const f = plot.fn;
   const noArgs: number[] = [];
-  ctx.strokeStyle = plot.color;
-  ctx.lineWidth = 2.5;
-  ctx.lineJoin = 'round';
+  beginLine(ctx, plot.color, plot.style);
   ctx.beginPath();
   let prev: number | null = null;
   let samples = 0;
@@ -344,16 +400,15 @@ function drawExplicitY(ctx: CanvasRenderingContext2D, w: number, h: number, view
     prev = py;
   }
   ctx.stroke();
+  endLine(ctx);
   return samples;
 }
 
 // x = g(y): 縦方向に評価する
-function drawExplicitX(ctx: CanvasRenderingContext2D, w: number, h: number, view: View, plot: ExplicitPlot, step: number): number {
+function drawExplicitX(ctx: Ctx2D, w: number, h: number, view: View, plot: ExplicitPlot, step: number): number {
   const f = plot.fn;
   const noArgs: number[] = [];
-  ctx.strokeStyle = plot.color;
-  ctx.lineWidth = 2.5;
-  ctx.lineJoin = 'round';
+  beginLine(ctx, plot.color, plot.style);
   ctx.beginPath();
   let prev: number | null = null;
   let samples = 0;
@@ -371,13 +426,14 @@ function drawExplicitX(ctx: CanvasRenderingContext2D, w: number, h: number, view
     prev = px;
   }
   ctx.stroke();
+  endLine(ctx);
   return samples;
 }
 
 // ---- 媒介変数表示と点 ----
 
 function drawParametric(
-  ctx: CanvasRenderingContext2D,
+  ctx: Ctx2D,
   w: number,
   h: number,
   view: View,
@@ -390,9 +446,7 @@ function drawParametric(
   if (!fx || !fy) return 0;
   const n = Math.round(2000 / Math.max(step, 0.5));
   const args = [0];
-  ctx.strokeStyle = plot.color;
-  ctx.lineWidth = 2.5;
-  ctx.lineJoin = 'round';
+  beginLine(ctx, plot.color, plot.style);
   ctx.beginPath();
   let prev: [number, number] | null = null;
   for (let i = 0; i <= n; i++) {
@@ -410,10 +464,11 @@ function drawParametric(
     prev = [px, py];
   }
   ctx.stroke();
+  endLine(ctx);
   return (n + 1) * plot.fns.length;
 }
 
-function drawPoint(ctx: CanvasRenderingContext2D, w: number, h: number, view: View, plot: PointPlot, axes: [number, number]): number {
+function drawPoint(ctx: Ctx2D, w: number, h: number, view: View, plot: PointPlot, axes: [number, number]): number {
   const fx = plot.fns[axes[0]];
   const fy = plot.fns[axes[1]];
   if (!fx || !fy) return 0;
@@ -422,11 +477,51 @@ function drawPoint(ctx: CanvasRenderingContext2D, w: number, h: number, view: Vi
   if (!Number.isFinite(x) || !Number.isFinite(y)) return 1;
   const px = w / 2 + (x - view.cx) * view.scale;
   const py = h / 2 - (y - view.cy) * view.scale;
+  const { pointSize: r, pointShape, opacity } = plot.style;
+  ctx.globalAlpha = opacity;
   ctx.fillStyle = plot.color;
+  ctx.strokeStyle = plot.color;
+  ctx.lineWidth = Math.max(1.5, r / 2.5);
   ctx.beginPath();
-  ctx.arc(px, py, 4.5, 0, Math.PI * 2);
-  ctx.fill();
+  switch (pointShape) {
+    case 'circle':
+      ctx.arc(px, py, r, 0, Math.PI * 2);
+      ctx.fill();
+      break;
+    case 'ring':
+      ctx.arc(px, py, r, 0, Math.PI * 2);
+      ctx.stroke();
+      break;
+    case 'square':
+      ctx.rect(px - r, py - r, r * 2, r * 2);
+      ctx.fill();
+      break;
+    case 'cross':
+      ctx.moveTo(px - r, py - r);
+      ctx.lineTo(px + r, py + r);
+      ctx.moveTo(px + r, py - r);
+      ctx.lineTo(px - r, py + r);
+      ctx.stroke();
+      break;
+  }
+  ctx.globalAlpha = 1;
   return plot.fns.length;
+}
+
+// 行のスタイルを線の描き方に反映する。描き終わったら endLine で戻す
+function beginLine(ctx: Ctx2D, color: string, style: Style) {
+  ctx.strokeStyle = color;
+  ctx.lineWidth = style.width;
+  ctx.lineJoin = 'round';
+  ctx.lineCap = 'round';
+  ctx.globalAlpha = style.opacity;
+  ctx.setLineDash(dashPattern(style.dash, style.width));
+}
+
+function endLine(ctx: Ctx2D) {
+  ctx.setLineDash([]);
+  ctx.globalAlpha = 1;
+  ctx.lineCap = 'butt';
 }
 
 // ---- 陰関数・不等式 ----
@@ -530,7 +625,7 @@ const IMPLICIT_BUDGET = 3_000_000;
 const REFINE_LEVELS = 3;
 
 function drawImplicit(
-  ctx: CanvasRenderingContext2D,
+  ctx: Ctx2D,
   w: number,
   h: number,
   view: View,
@@ -549,8 +644,9 @@ function drawImplicit(
   const toX = (px: number) => view.cx + (px - w / 2) / view.scale;
   const toY = (py: number) => view.cy - (py - h / 2) / view.scale;
   const inside = new Path2D(); // 塗り（領域の内側）
-  const lines = new Path2D(); // 細い線（マーチングスクエア）
+  const lines = segmentCollector(); // 細い線（マーチングスクエアの線分）
   const dots = new Path2D(); // 接するだけの解（cos x ≥ 1 など）を細かく調べて残った点
+  const dotSize = Math.max(1.5, plot.style.width * 0.6);
   let evals = 0;
 
   // マス全体の判定（区間演算）。絶対に満たさなければ null
@@ -584,8 +680,8 @@ function drawImplicit(
       return;
     }
     if (level === 0) {
-      // 点が見えなくならないように 1.5px 程度に広げる
-      const d = Math.max(0, (1.5 - size) / 2);
+      // 点が見えなくならないように、線の太さに合わせて広げる（最低 1.5px）
+      const d = Math.max(0, (dotSize - size) / 2);
       dots.rect(px - d, py - d, size + d * 2, size + d * 2);
       return;
     }
@@ -654,15 +750,82 @@ function drawImplicit(
     for (let tx = 0; tx < w; tx += tile) visit(tx, ty, tile);
   }
 
+  const { style } = plot;
   ctx.fillStyle = plot.color;
-  ctx.globalAlpha = onlyEquations ? 1 : 0.3;
+  // 許容誤差つきの等式の帯は線の仲間なので線の不透明度、不等式の内側は塗りの濃さ
+  ctx.globalAlpha = onlyEquations ? style.opacity : style.fillOpacity;
   ctx.fill(inside);
-  ctx.globalAlpha = 1;
+  ctx.globalAlpha = style.opacity;
   ctx.fill(dots);
-  ctx.strokeStyle = plot.color;
-  ctx.lineWidth = 2.5;
-  ctx.lineCap = 'round';
-  ctx.lineJoin = 'round';
-  ctx.stroke(lines);
+  // マスごとの短い線分を1本の折れ線につなげてから描く（破線・点線の模様が途切れないように）
+  beginLine(ctx, plot.color, style);
+  const path = new Path2D();
+  for (const pts of stitch(lines.segs)) {
+    path.moveTo(pts[0], pts[1]);
+    for (let k = 2; k < pts.length; k += 2) path.lineTo(pts[k], pts[k + 1]);
+  }
+  ctx.stroke(path);
+  endLine(ctx);
   return evals;
+}
+
+// 線分を集める入れ物（marchingSquares に渡す）
+function segmentCollector() {
+  const segs: number[] = [];
+  let sx = 0;
+  let sy = 0;
+  return {
+    segs,
+    moveTo(x: number, y: number) {
+      sx = x;
+      sy = y;
+    },
+    lineTo(x: number, y: number) {
+      segs.push(sx, sy, x, y);
+    },
+  };
+}
+
+// 端点を共有する線分をつないで折れ線にする。隣り合うマスは同じ辺の上で同じ点を計算するので、端点はぴったり一致する
+// 返り値は折れ線ごとの座標の並び [x0, y0, x1, y1, ...]
+export function stitch(segs: number[]): number[][] {
+  const polylines: number[][] = [];
+  const n = segs.length / 4;
+  const key = (x: number, y: number) => `${Math.round(x * 1000)},${Math.round(y * 1000)}`;
+  // 端点 → その点を端に持つ線分の番号
+  const ends = new Map<string, number[]>();
+  for (let i = 0; i < n; i++) {
+    for (const k of [key(segs[i * 4], segs[i * 4 + 1]), key(segs[i * 4 + 2], segs[i * 4 + 3])]) {
+      const list = ends.get(k);
+      if (list) list.push(i);
+      else ends.set(k, [i]);
+    }
+  }
+  const used = new Uint8Array(n);
+  // 点 (x, y) から、まだ使っていない線分をたどって伸ばす
+  const extend = (x: number, y: number, out: number[]) => {
+    for (;;) {
+      const next = (ends.get(key(x, y)) ?? []).find((j) => !used[j]);
+      if (next === undefined) return;
+      used[next] = 1;
+      const [ax, ay, bx, by] = segs.slice(next * 4, next * 4 + 4);
+      [x, y] = key(ax, ay) === key(x, y) ? [bx, by] : [ax, ay];
+      out.push(x, y);
+    }
+  };
+  for (let i = 0; i < n; i++) {
+    if (used[i]) continue;
+    used[i] = 1;
+    const [ax, ay, bx, by] = segs.slice(i * 4, i * 4 + 4);
+    // 両方向に伸ばして1本にする
+    const forward: number[] = [bx, by];
+    extend(bx, by, forward);
+    const backward: number[] = [];
+    extend(ax, ay, backward);
+    const pts: number[] = [];
+    for (let k = backward.length - 2; k >= 0; k -= 2) pts.push(backward[k], backward[k + 1]);
+    pts.push(ax, ay, ...forward);
+    polylines.push(pts);
+  }
+  return polylines;
 }

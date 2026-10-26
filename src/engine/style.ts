@@ -1,0 +1,90 @@
+// 見た目の設定。行ごとのスタイル（線の太さ・種類など）と、グラフ全体の表示設定。
+
+export type LineDash = 'solid' | 'dashed' | 'dotted';
+export type PointShape = 'circle' | 'ring' | 'square' | 'cross';
+
+// 行ごとのスタイル。保存するのは標準から変えた項目だけ
+export interface RowStyle {
+  width?: number;
+  dash?: LineDash;
+  // 線・点の不透明度
+  opacity?: number;
+  // 領域（不等式）と色マッピングの濃さ
+  fillOpacity?: number;
+  pointSize?: number;
+  pointShape?: PointShape;
+}
+
+export type Style = Required<RowStyle>;
+
+export const DEFAULT_STYLE: Style = {
+  width: 2.5,
+  dash: 'solid',
+  opacity: 1,
+  fillOpacity: 0.3,
+  pointSize: 4.5,
+  pointShape: 'circle',
+};
+
+export const resolveStyle = (s?: RowStyle): Style => ({ ...DEFAULT_STYLE, ...s });
+
+// 読み込んだデータを、正しい値だけのスタイルにする
+export function sanitizeStyle(raw: unknown): RowStyle | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const r = raw as Record<string, unknown>;
+  const num = (v: unknown, lo: number, hi: number) =>
+    typeof v === 'number' && Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : undefined;
+  const pick = <T extends string>(v: unknown, opts: readonly T[]) => (opts.includes(v as T) ? (v as T) : undefined);
+  const s: RowStyle = {
+    width: num(r.width, 0.5, 12),
+    dash: pick(r.dash, ['solid', 'dashed', 'dotted'] as const),
+    opacity: num(r.opacity, 0, 1),
+    fillOpacity: num(r.fillOpacity, 0, 1),
+    pointSize: num(r.pointSize, 1, 20),
+    pointShape: pick(r.pointShape, ['circle', 'ring', 'square', 'cross'] as const),
+  };
+  const entries = Object.entries(s).filter(([, v]) => v !== undefined);
+  return entries.length ? (Object.fromEntries(entries) as RowStyle) : undefined;
+}
+
+// 線の種類を Canvas の破線の指定にする（太さに合わせて間隔を変える）
+export function dashPattern(dash: LineDash, width: number): number[] {
+  switch (dash) {
+    case 'solid':
+      return [];
+    case 'dashed':
+      return [width * 4, width * 2.5];
+    case 'dotted':
+      // 長さ 0 の線分 + 丸い端で点になる
+      return [0.01, width * 2.2];
+  }
+}
+
+// グラフ全体の表示設定
+export interface GraphStyle {
+  grid: boolean;
+  minorGrid: boolean;
+  axes: boolean;
+  labels: boolean;
+  background: 'auto' | 'light' | 'dark';
+}
+
+export const DEFAULT_GRAPH_STYLE: GraphStyle = {
+  grid: true,
+  minorGrid: true,
+  axes: true,
+  labels: true,
+  background: 'auto',
+};
+
+export function sanitizeGraphStyle(raw: unknown): GraphStyle {
+  const r = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+  const bool = (v: unknown, d: boolean) => (typeof v === 'boolean' ? v : d);
+  return {
+    grid: bool(r.grid, true),
+    minorGrid: bool(r.minorGrid, true),
+    axes: bool(r.axes, true),
+    labels: bool(r.labels, true),
+    background: r.background === 'light' || r.background === 'dark' ? r.background : 'auto',
+  };
+}
