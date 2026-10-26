@@ -621,8 +621,6 @@ export function marchingSquares(
 
 // 1回の描画で評価する回数の上限（激しく振動する式で固まらないように）
 const IMPLICIT_BUDGET = 3_000_000;
-// 符号が変わらないのに「成り立つかもしれない」マスを、何段まで細かく調べ直すか（3 段 = 1/8 マス）
-const REFINE_LEVELS = 3;
 
 function drawImplicit(
   ctx: Ctx2D,
@@ -645,7 +643,7 @@ function drawImplicit(
   const toY = (py: number) => view.cy - (py - h / 2) / view.scale;
   const inside = new Path2D(); // 塗り（領域の内側）
   const lines = segmentCollector(); // 細い線（マーチングスクエアの線分）
-  const dots = new Path2D(); // 接するだけの解（cos x ≥ 1 など）を細かく調べて残った点
+  const dots = new Path2D(); // 接するだけの解（cos x ≥ 1 など）の点
   const dotSize = Math.max(1.5, plot.style.width * 0.6);
   let evals = 0;
 
@@ -669,30 +667,59 @@ function drawImplicit(
   };
 
   // 符号が変わらないのに区間演算では「かもしれない」マス。
-  // 区間演算の見積もりの広がりはマスが小さいほど小さくなるので、細かく調べ直すと
-  // 見積もりが広かっただけのマスは「満たさない」になり、本当に接している解（cos x ≥ 1）だけが残る
-  const refine = (px: number, py: number, size: number, level: number) => {
-    if (evals >= IMPLICIT_BUDGET) return;
-    const r = cellVerdict(px, py, size);
-    if (!r || !r.cont) return;
-    if (r.verdict === 'yes') {
-      (allRegion ? inside : dots).rect(px, py, size, size);
-      return;
+  // g が 0 に接するだけの解（|h| = 0、cos x ≥ 1 など）か、区間演算の見積もりが広かっただけ。
+  // 4隅と中央の数値から「条件を満たす場所までの距離」を |g| ÷（g の変化の速さ）で見積もり、
+  // マスの中にありそうなときだけ点を打つ。V 字型（|h|）や放物線型（cos x − 1）の解もこれで拾える。
+  // （区間演算でさらに細かく調べる方法は、f(8x) のように見積もりが広い式では絞り込めず、計算も重かった）
+  const touch = (px: number, py: number, size: number, corners: number[][], center: number[]) => {
+    // 隅と中央の位置（ピクセル）
+    const pos: [number, number][] = [
+      [px, py],
+      [px + size, py],
+      [px + size, py + size],
+      [px, py + size],
+      [px + size / 2, py + size / 2],
+    ];
+    // 点同士の組（4辺と、中央と各隅）と、その距離
+    const pairs: [number, number, number][] = [
+      [0, 1, size],
+      [1, 2, size],
+      [2, 3, size],
+      [3, 0, size],
+      ...[0, 1, 2, 3].map((k) => [4, k, size * Math.SQRT1_2] as [number, number, number]),
+    ];
+    // 条件を満たすまでの不足分（0 なら満たしている）
+    const deficit = (v: number, rel: ImplicitRel) =>
+      rel === '=' ? Math.max(0, Math.abs(v) - eps) : Math.max(0, -(v + eps));
+    const score = [0, 0, 0, 0, 0];
+    for (let i = 0; i < conds.length; i++) {
+      const vals = [...corners[i], center[i]];
+      // g の変化の速さ（1ピクセルあたり）の見積もり
+      let rate = 0;
+      for (const [a, b, d] of pairs) {
+        if (Number.isFinite(vals[a]) && Number.isFinite(vals[b])) rate = Math.max(rate, Math.abs(vals[a] - vals[b]) / d);
+      }
+      let best = Infinity;
+      vals.forEach((v, k) => {
+        if (!Number.isFinite(v)) {
+          score[k] = Infinity;
+          return;
+        }
+        const def = deficit(v, conds[i].rel);
+        best = Math.min(best, def);
+        score[k] += rate > 0 ? def / rate : def > 0 ? Infinity : 0;
+      });
+      // いちばん近い点からでも、マスの半分より遠そうなら、この条件を満たす場所はマスの中にない
+      if (!(best <= rate * size * 0.5)) return false;
     }
-    if (level === 0) {
-      // 点が見えなくならないように、線の太さに合わせて広げる（最低 1.5px）
-      const d = Math.max(0, (dotSize - size) / 2);
-      dots.rect(px - d, py - d, size + d * 2, size + d * 2);
-      return;
-    }
-    const half = size / 2;
-    refine(px, py, half, level - 1);
-    refine(px + half, py, half, level - 1);
-    refine(px, py + half, half, level - 1);
-    refine(px + half, py + half, half, level - 1);
+    // 満たす場所にいちばん近そうな点に、線の太さに合わせた点を打つ
+    const k = score.indexOf(Math.min(...score));
+    if (!Number.isFinite(score[k])) return false;
+    dots.rect(pos[k][0] - dotSize / 2, pos[k][1] - dotSize / 2, dotSize, dotSize);
+    return true;
   };
 
-  // 解像度の大きさのマス。数値で線の位置を計算し、線が引けなければ細かく調べ直す
+  // 解像度の大きさのマス。数値で線の位置を計算し、線が引けなければ接する解かどうか調べる
   const finest = (px: number, py: number, size: number) => {
     const [x0, x1] = [toX(px), toX(px + size)];
     const [y0, y1] = [toY(py), toY(py + size)];
@@ -706,7 +733,7 @@ function drawImplicit(
     let drew = false;
 
     // 中央だけが満たして4隅はどれも満たさないなら、マスより細い解（cos x ≥ 1 の x = 0 など）。
-    // 薄い塗りでは見えないので、塗らずに下の refine で点として描く
+    // 薄い塗りでは見えないので、塗らずに下の touch で点として描く
     const cornerOk = [0, 1, 2, 3].some((k) => okAt(corners.map((v) => v[k])));
     if (allRegion && okAt(center) && cornerOk) {
       inside.rect(px, py, size, size);
@@ -721,7 +748,7 @@ function drawImplicit(
       if (marchingSquares(lines, px, py, size, v00, v10, v11, v01, center[i])) drew = true;
     });
 
-    if (!drew) refine(px, py, size, REFINE_LEVELS);
+    if (!drew) touch(px, py, size, corners, center);
   };
 
   const visit = (px: number, py: number, size: number) => {

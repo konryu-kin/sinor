@@ -648,3 +648,22 @@ math-field::part(menu-toggle) {
 .cost-breakdown td.kind {
   color: var(--muted);
 }
+
+/* Worker が計算中のしるし */
+.graph {
+  position: relative;
+}
+
+.graph-busy {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  z-index: 1;
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  color: var(--muted);
+  font-size: 12px;
+  pointer-events: none;
+}

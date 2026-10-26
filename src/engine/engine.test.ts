@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { clock } from './compiler';
-import { judge, marchingSquares, stitch } from './renderer';
+import { judge, marchingSquares, render, stitch } from './renderer';
 import { DEFAULT_GRAPH_STYLE, DEFAULT_STYLE, sanitizeGraphStyle, sanitizeStyle } from './style';
 import { buildProgram, type Program, type Row, type SourceFile, type Value } from './program';
 
@@ -368,6 +368,53 @@ describe('スタイル', () => {
   it('行のスタイルが描画に渡る', () => {
     const p = buildProgram([{ name: 'main', rows: [{ id: 'a', latex: 'y=x', color: '#123456', style: { width: 6, dash: 'dotted' } }] }], 'main');
     expect(p.plots[0].style).toEqual({ ...DEFAULT_STYLE, width: 6, dash: 'dotted' });
+  });
+});
+
+describe('陰関数の描画（画面なしで数える）', () => {
+  // Path2D と Canvas の代わりに、描いた四角（点・塗り）と線分の数だけ数える
+  const draw = (latex: string[], scale = 40, width = 400) => {
+    const counts = { rect: 0, line: 0 };
+    (globalThis as { Path2D?: unknown }).Path2D = class {
+      rect() {
+        counts.rect++;
+      }
+      moveTo() {}
+      lineTo() {
+        counts.line++;
+      }
+    };
+    const noop = () => {};
+    const ctx = new Proxy({}, { get: (_t, k) => (k === 'measureText' ? () => ({ width: 0 }) : noop), set: () => true });
+    const p = build(...latex);
+    const t0 = performance.now();
+    render(ctx as never, width, 300, { cx: 0, cy: 0, scale }, p, { step: 1, dark: false, mode: 'cpu', dpr: 1, t: 0 });
+    return { ...counts, ms: performance.now() - t0 };
+  };
+
+  it('接するだけの解（cos x ≥ 1）は点で描き、cos x > 1 は何も描かない', () => {
+    // x = 0 がマスの境目に来る幅（値がちょうど 0 になる隅を線でつなぐ）と、マスの中央に来る幅（点で描く）
+    for (const width of [400, 401]) {
+      const r = draw(['\\cos x\\ge1'], 40, width);
+      expect(r.rect + r.line).toBeGreaterThan(100); // x = 0 の縦線（高さ 300px）
+      const none = draw(['\\cos x>1'], 40, width);
+      expect(none.rect + none.line).toBe(0);
+    }
+    expect(draw(['\\cos x\\ge1'], 40, 401).rect).toBeGreaterThan(100);
+  });
+
+  it('普通の曲線はマーチングスクエアの線で描く', () => {
+    const r = draw(['x^{2}+y^{2}=9']);
+    expect(r.line).toBeGreaterThan(300);
+    expect(r.rect).toBeLessThan(50);
+  });
+
+  it('見積もりが広い |h| = 0 の式でも、点は曲線のまわりだけ（画面全体を埋めない）', () => {
+    const f = 'f\\left(x,y\\right)=\\sin\\left(x+\\sin y\\right)+\\cos\\left(y+\\sin x\\right)';
+    const g = '0=\\left|\\sum_{n=-3}^3\\frac{1}{2^{\\max\\left(0,n\\right)}}f\\left(2^{n}x,2^{n}y\\right)-0.1\\right|';
+    const r = draw([f, g], 8);
+    expect(r.rect).toBeGreaterThan(0);
+    expect(r.rect).toBeLessThan(400 * 300 * 0.3);
   });
 });
 

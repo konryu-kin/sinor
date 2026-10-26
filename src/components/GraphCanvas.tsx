@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type RefObject } from 'react';
-import type { BuildOptions, Program, SourceFile } from '../engine/program';
+import { buildProgram, type BuildOptions, type Program, type SourceFile } from '../engine/program';
 import { graphTheme, render, type RenderMode, type RenderStats, type View } from '../engine/renderer';
 import type { GraphStyle } from '../engine/style';
 import type { FrameMessage, RenderMessage } from '../renderProtocol';
@@ -26,6 +26,12 @@ const canUseWorker =
   typeof OffscreenCanvas !== 'undefined' &&
   'transferToImageBitmap' in OffscreenCanvas.prototype;
 
+// 式のない空のプログラム（最初の画像が届くまで、格子と軸だけを先に描くのに使う）
+const EMPTY_PROGRAM = buildProgram([], '');
+
+// この時間より長く Worker が計算していたら「計算中…」を出す
+const BUSY_NOTICE_MS = 300;
+
 interface Frame {
   bitmap: ImageBitmap;
   view: View;
@@ -43,6 +49,8 @@ export function GraphCanvas(props: Props) {
   // 時間に依存しない描画なら、t が進んでも描き直さない
   const frameT = program.animated ? t : 0;
   const [useWorker, setUseWorker] = useState(canUseWorker);
+  const [computing, setComputing] = useState(false);
+  const busyTimer = useRef<number | undefined>(undefined);
 
   useEffect(() => {
     const ro = new ResizeObserver(([entry]) => {
@@ -95,9 +103,27 @@ export function GraphCanvas(props: Props) {
     ctx.drawImage(f.bitmap, dx, dy, f.w * k, f.h * k);
   };
 
+  const paintGridOnly = () => {
+    const c = canvas.current;
+    if (!c) return;
+    const dpr = window.devicePixelRatio || 1;
+    c.width = size.w * dpr;
+    c.height = size.h * dpr;
+    const ctx = c.getContext('2d')!;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    render(ctx, size.w, size.h, view, EMPTY_PROGRAM, { step, dark, mode, dpr, t: 0, graph });
+  };
+
   const send = (m: RenderMessage) => {
     busy.current = true;
     workerRef.current!.postMessage(m);
+    clearTimeout(busyTimer.current);
+    busyTimer.current = window.setTimeout(() => setComputing(true), BUSY_NOTICE_MS);
+  };
+
+  const idle = () => {
+    clearTimeout(busyTimer.current);
+    setComputing(false);
   };
 
   useEffect(() => {
@@ -112,6 +138,7 @@ export function GraphCanvas(props: Props) {
     worker.onmessage = (e: MessageEvent<FrameMessage>) => {
       const f = e.data;
       busy.current = false;
+      if (!pending.current) idle();
       const frame = { bitmap: f.bitmap, view: f.view, w: f.w, h: f.h };
       lastFrame.current?.bitmap.close();
       lastFrame.current = frame;
@@ -136,6 +163,7 @@ export function GraphCanvas(props: Props) {
       workerRef.current = null;
       busy.current = false;
       pending.current = null;
+      idle();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [useWorker]);
@@ -166,8 +194,10 @@ export function GraphCanvas(props: Props) {
       dpr: window.devicePixelRatio || 1,
       opts: { step, dark, mode, t: frameT, graph },
     };
-    // 前の画像をすぐ今の表示範囲に合わせて貼っておく（ドラッグ中も止まって見えないように）
+    // 前の画像をすぐ今の表示範囲に合わせて貼っておく（ドラッグ中も止まって見えないように）。
+    // まだ画像がなければ、格子と軸だけをこのスレッドで先に描く（式の計算はしないのですぐ終わる）
     if (lastFrame.current) paint(lastFrame.current);
+    else paintGridOnly();
     if (busy.current) pending.current = msg;
     else send(msg);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -232,6 +262,7 @@ export function GraphCanvas(props: Props) {
 
   return (
     <div className="graph" ref={wrap}>
+      {computing && <div className="graph-busy">計算中…</div>}
       <canvas
         ref={canvas}
         style={{ width: size.w, height: size.h }}
