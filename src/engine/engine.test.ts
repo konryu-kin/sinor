@@ -7,7 +7,7 @@ const rows = (...latex: string[]): Row[] => latex.map((l, i) => ({ id: String(i)
 function evalAt(x: number, ...latex: string[]): number {
   const p = buildProgram(rows(...latex));
   const plot = p.plots.find((pl) => pl.rowId === String(latex.length - 1));
-  if (!plot) throw new Error(JSON.stringify([...p.results.values()]));
+  if (!plot || plot.kind === 'implicit') throw new Error(JSON.stringify([...p.results.values()]));
   return plot.fn(x, NaN, []);
 }
 
@@ -56,14 +56,27 @@ describe('式の評価', () => {
 
   it('x = g(y) の判定', () => {
     const p = buildProgram(rows('x=y^{2}'));
-    expect(p.plots[0].kind).toBe('explicit-x');
-    expect(p.plots[0].fn(NaN, 3, [])).toBe(9);
+    const plot = p.plots[0];
+    expect(plot.kind).toBe('explicit-x');
+    if (plot.kind !== 'implicit') expect(plot.fn(NaN, 3, [])).toBe(9);
+  });
+
+  it('陰関数・不等式の判定', () => {
+    const kinds = (l: string) => {
+      const pl = buildProgram(rows(l)).plots[0];
+      return pl?.kind === 'implicit' ? pl.rel : pl?.kind;
+    };
+    expect(kinds('x^{2}+y^{2}=1')).toBe('=');
+    expect(kinds('y>\\sin x')).toBe('>');
+    expect(kinds('y\\le x')).toBe('>=');
+    expect(kinds('\\cos x\\ge1')).toBe('>=');
+    expect(kinds('y=x^{2}')).toBe('explicit-y');
   });
 
   it('エラー', () => {
     const r = buildProgram(rows('a=b', 'b=a')).results;
     expect(r.get('0')!.status).toBe('error');
     expect(buildProgram(rows('y=q')).results.get('0')!.status).toBe('error');
-    expect(buildProgram(rows('x^{2}+y^{2}=1')).results.get('0')!.status).toBe('unsupported');
+    expect(buildProgram(rows('1<2')).results.get('0')!.status).toBe('unsupported');
   });
 });

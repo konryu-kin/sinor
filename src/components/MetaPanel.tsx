@@ -23,7 +23,13 @@ export function MetaPanel(p: Props) {
 
   const halfW = p.canvasSize.w / 2 / p.view.scale;
   const halfH = p.canvasSize.h / 2 / p.view.scale;
-  const range = (c: number, h: number) => `[${fmt(c - h)}, ${fmt(c + h)}]`;
+  // 拡大すると両端の値が近くなるので、違いが見える桁数まで表示する
+  const range = (c: number, h: number) => {
+    const d = Math.ceil(Math.log10(Math.abs(c) / h + 1)) + 3;
+    // 起動直後はキャンバスの大きさが 0 で h = 0 になる
+    const digits = Number.isFinite(d) ? Math.min(17, Math.max(4, d)) : 4;
+    return `[${fmt(c - h, digits)}, ${fmt(c + h, digits)}]`;
+  };
 
   return (
     <div className="meta">
@@ -81,8 +87,8 @@ export function MetaPanel(p: Props) {
   );
 }
 
-function fmt(v: number): string {
-  return String(parseFloat(v.toPrecision(4)));
+function fmt(v: number, digits: number): string {
+  return String(parseFloat(v.toPrecision(digits)));
 }
 
 function compact(n: number): string {

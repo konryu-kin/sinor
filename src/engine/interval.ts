@@ -1,0 +1,271 @@
+// 区間演算。数の代わりに「区間 [lo, hi]」で計算し、
+// 「この範囲の x, y に対して、式の値は必ずこの区間に入る」ことを保証する。
+//
+// 保証を守るため、計算結果の端は毎回わずかに外側へ広げる（外向き丸め）。
+// こうしておけば浮動小数点の丸め誤差で解を見落とすことがない。
+// 逆に言えば「誤差の範囲内でなら成り立つかもしれない」場所は描かれる。
+//
+// 区間には値の範囲のほかに2つの情報を持たせる（Tupper 2001 の方式を簡略化したもの）。
+//   def:  0 = 区間内のどこでも定義されない（sqrt(-1) など）
+//         1 = 定義されない点があるかもしれない
+//         2 = 区間内のどこでも定義される
+//   cont: 区間内で連続か（floor の段差や 1/x の極をまたぐと false）
+
+export interface Iv {
+  lo: number;
+  hi: number;
+  def: 0 | 1 | 2;
+  cont: boolean;
+}
+
+export const EMPTY: Iv = { lo: NaN, hi: NaN, def: 0, cont: true };
+
+const ULP = 2 * Number.EPSILON;
+
+// 丸め誤差の分だけ外側に広げる。0 は四則演算で厳密に得られるので広げない。
+const down = (x: number) => (x === 0 || !Number.isFinite(x) ? x : x - Math.abs(x) * ULP);
+const up = (x: number) => (x === 0 || !Number.isFinite(x) ? x : x + Math.abs(x) * ULP);
+
+const minDef = (a: Iv, b: Iv): 0 | 1 | 2 => Math.min(a.def, b.def) as 0 | 1 | 2;
+
+// 結果を作る。lo/hi は丸め前の値を渡す。
+function make(lo: number, hi: number, def: 0 | 1 | 2, cont: boolean): Iv {
+  if (def === 0 || Number.isNaN(lo) || Number.isNaN(hi)) return EMPTY;
+  return { lo: down(lo), hi: up(hi), def, cont };
+}
+
+export function point(v: number): Iv {
+  if (Number.isNaN(v)) return EMPTY;
+  // 整数はそのまま正確。0.1 のような小数はもともと誤差を含むので広げる
+  if (Number.isInteger(v) || !Number.isFinite(v)) return { lo: v, hi: v, def: 2, cont: true };
+  return { lo: down(v), hi: up(v), def: 2, cont: true };
+}
+
+export function range(lo: number, hi: number): Iv {
+  return { lo, hi, def: 2, cont: true };
+}
+
+const contains = (a: Iv, v: number) => a.lo <= v && v <= a.hi;
+
+// 値域の上限・下限で切る（sin が 1 を超えないように、など）
+function clamp(a: Iv, lo: number, hi: number): Iv {
+  if (a.def === 0) return a;
+  return { ...a, lo: Math.max(a.lo, lo), hi: Math.min(a.hi, hi) };
+}
+
+// ---- 四則演算 ----
+
+export function add(a: Iv, b: Iv): Iv {
+  return make(a.lo + b.lo, a.hi + b.hi, minDef(a, b), a.cont && b.cont);
+}
+
+export function sub(a: Iv, b: Iv): Iv {
+  return make(a.lo - b.hi, a.hi - b.lo, minDef(a, b), a.cont && b.cont);
+}
+
+export function neg(a: Iv): Iv {
+  if (a.def === 0) return a;
+  return { lo: -a.hi, hi: -a.lo, def: a.def, cont: a.cont };
+}
+
+// 0 × ∞ を NaN でなく 0 とする掛け算
+const mul0 = (x: number, y: number) => (x === 0 || y === 0 ? 0 : x * y);
+
+export function mul(a: Iv, b: Iv): Iv {
+  const p = [mul0(a.lo, b.lo), mul0(a.lo, b.hi), mul0(a.hi, b.lo), mul0(a.hi, b.hi)];
+  return make(Math.min(...p), Math.max(...p), minDef(a, b), a.cont && b.cont);
+}
+
+export function div(a: Iv, b: Iv): Iv {
+  if (b.def === 0 || a.def === 0) return EMPTY;
+  if (b.lo === 0 && b.hi === 0) return EMPTY;
+  if (b.lo > 0 || b.hi < 0) {
+    return mul(a, make(1 / b.hi, 1 / b.lo, b.def, b.cont));
+  }
+  // 分母が 0 を含む: 極があるかもしれないので値は何でもありうる
+  return { lo: -Infinity, hi: Infinity, def: 1, cont: false };
+}
+
+// ---- 累乗 ----
+
+function powInt(a: Iv, n: number): Iv {
+  if (n === 0) return { lo: 1, hi: 1, def: a.def, cont: a.cont };
+  if (n < 0) return div(point(1), powInt(a, -n));
+  const lo = Math.pow(a.lo, n);
+  const hi = Math.pow(a.hi, n);
+  if (n % 2 === 1) return make(lo, hi, a.def, a.cont);
+  // 偶数乗: 0 をまたぐと最小値は 0
+  if (contains(a, 0)) return make(0, Math.max(lo, hi), a.def, a.cont);
+  return make(Math.min(lo, hi), Math.max(lo, hi), a.def, a.cont);
+}
+
+// 正の底どうしの a^b。各変数について単調なので、角の4点で最大・最小が決まる。
+function powPositive(a: Iv, b: Iv, def: 0 | 1 | 2): Iv {
+  const p = [Math.pow(a.lo, b.lo), Math.pow(a.lo, b.hi), Math.pow(a.hi, b.lo), Math.pow(a.hi, b.hi)];
+  const finite = p.filter((v) => !Number.isNaN(v));
+  if (finite.length === 0) return EMPTY;
+  return make(Math.min(...finite), Math.max(...finite), def, a.cont && b.cont);
+}
+
+export function pow(a: Iv, b: Iv): Iv {
+  if (a.def === 0 || b.def === 0) return EMPTY;
+  // 指数が整数の定数（x^2 など）。x·x と違って同じ変数の依存関係で区間が広がらない
+  if (b.lo === b.hi && Number.isInteger(b.lo)) {
+    const r = powInt(a, b.lo);
+    return { ...r, def: minDef(r, b), cont: r.cont && b.cont };
+  }
+  // 指数が「分母が奇数の分数」の定数（x^{1/3} など）は負の底でも実数
+  if (b.lo === b.hi || b.hi - b.lo < 1e-12) {
+    const e = (b.lo + b.hi) / 2;
+    for (let q = 3; q <= 15; q += 2) {
+      const p = Math.round(e * q);
+      if (Math.abs(p / q - e) < 1e-12) return oddRootPow(a, p, q, minDef(a, b));
+    }
+  }
+  if (a.lo >= 0) return powPositive(a, b, minDef(a, b));
+  if (a.hi < 0) return EMPTY;
+  // 底が負の部分では定義されない
+  return { ...powPositive({ ...a, lo: 0 }, b, 1), def: 1 };
+}
+
+// x^(p/q)、q は奇数: 符号つきの実数乗
+function oddRootPow(a: Iv, p: number, q: number, def: 0 | 1 | 2): Iv {
+  const f = (x: number) => {
+    const r = Math.pow(Math.abs(x), p / q);
+    return x < 0 && p % 2 !== 0 ? -r : r;
+  };
+  const cands = [f(a.lo), f(a.hi)];
+  if (contains(a, 0)) cands.push(f(0));
+  const lo = Math.min(...cands);
+  const hi = Math.max(...cands);
+  // 指数が負なら 0 で極
+  if (p < 0 && contains(a, 0)) return { lo: -Infinity, hi: Infinity, def: 1, cont: false };
+  return make(lo, hi, def, a.cont);
+}
+
+// ---- 単調な関数 ----
+
+function increasing(f: (x: number) => number, a: Iv, domainLo = -Infinity, domainHi = Infinity): Iv {
+  if (a.def === 0 || a.hi < domainLo || a.lo > domainHi) return EMPTY;
+  const def = a.lo < domainLo || a.hi > domainHi ? 1 : a.def;
+  const lo = Math.max(a.lo, domainLo);
+  const hi = Math.min(a.hi, domainHi);
+  return make(f(lo), f(hi), def, a.cont);
+}
+
+function decreasing(f: (x: number) => number, a: Iv, domainLo = -Infinity, domainHi = Infinity): Iv {
+  if (a.def === 0 || a.hi < domainLo || a.lo > domainHi) return EMPTY;
+  const def = a.lo < domainLo || a.hi > domainHi ? 1 : a.def;
+  const lo = Math.max(a.lo, domainLo);
+  const hi = Math.min(a.hi, domainHi);
+  return make(f(hi), f(lo), def, a.cont);
+}
+
+// ---- 三角関数 ----
+
+const TAU = 2 * Math.PI;
+
+// 区間 a の中に c + 2πk の形の点があるか。
+// 点の計算自体に誤差があるので、少しだけ広めに判定する（見落とさない側に倒す）。
+function hitsPeriodic(a: Iv, c: number): boolean {
+  const k = Math.ceil((a.lo - c) / TAU);
+  // k の計算も丸められるので、1つ手前の点も調べる
+  for (const p of [c + TAU * (k - 1), c + TAU * k]) {
+    const slack = (Math.abs(p) + 1) * ULP * 4;
+    if (p + slack >= a.lo && p - slack <= a.hi) return true;
+  }
+  return false;
+}
+
+function sinCos(a: Iv, f: (x: number) => number, maxAt: number, minAt: number): Iv {
+  if (a.def === 0) return a;
+  if (a.hi - a.lo >= TAU || !Number.isFinite(a.lo) || !Number.isFinite(a.hi)) {
+    return { lo: -1, hi: 1, def: a.def, cont: a.cont };
+  }
+  const fl = f(a.lo);
+  const fh = f(a.hi);
+  // 頂点を含むなら、その値は丸めずに正確な ±1 を使う
+  const hasMax = hitsPeriodic(a, maxAt);
+  const hasMin = hitsPeriodic(a, minAt);
+  const r = make(Math.min(fl, fh), Math.max(fl, fh), a.def, a.cont);
+  return clamp({ ...r, lo: hasMin ? -1 : r.lo, hi: hasMax ? 1 : r.hi }, -1, 1);
+}
+
+export const sin = (a: Iv) => sinCos(a, Math.sin, Math.PI / 2, -Math.PI / 2);
+export const cos = (a: Iv) => sinCos(a, Math.cos, 0, Math.PI);
+
+export function tan(a: Iv): Iv {
+  if (a.def === 0) return a;
+  // π/2 + kπ（極）をまたぐか
+  if (a.hi - a.lo >= Math.PI || hitsPeriodic(a, Math.PI / 2) || hitsPeriodic(a, -Math.PI / 2)) {
+    return { lo: -Infinity, hi: Infinity, def: 1, cont: false };
+  }
+  return make(Math.tan(a.lo), Math.tan(a.hi), a.def, a.cont);
+}
+
+// ---- 段差のある関数 ----
+
+function step(f: (x: number) => number, a: Iv): Iv {
+  if (a.def === 0) return a;
+  const lo = f(a.lo);
+  const hi = f(a.hi);
+  return { lo, hi, def: a.def, cont: a.cont && lo === hi };
+}
+
+function absIv(a: Iv): Iv {
+  if (a.def === 0) return a;
+  if (a.lo >= 0) return a;
+  if (a.hi <= 0) return neg(a);
+  return { lo: 0, hi: Math.max(-a.lo, a.hi), def: a.def, cont: a.cont };
+}
+
+function mod(a: Iv, b: Iv): Iv {
+  if (a.def === 0 || b.def === 0) return EMPTY;
+  if (b.lo === b.hi && b.lo > 0) {
+    const m = b.lo;
+    const k = Math.floor(a.lo / m);
+    if (Math.floor(a.hi / m) === k) return sub(a, point(k * m));
+    return { lo: 0, hi: m, def: minDef(a, b), cont: false };
+  }
+  return { lo: -Infinity, hi: Infinity, def: 1, cont: false };
+}
+
+// ---- 組み込み関数の区間版 ----
+
+// 区間版がない関数（階乗など）は「何もわからない」を返す。
+// cont を false にしておくと、陰関数では誤って描かれない。
+export const UNKNOWN: Iv = { lo: -Infinity, hi: Infinity, def: 1, cont: false };
+
+export const INTERVAL_BUILTINS: Record<string, (...args: Iv[]) => Iv> = {
+  sin,
+  cos,
+  tan,
+  sec: (a) => div(point(1), cos(a)),
+  csc: (a) => div(point(1), sin(a)),
+  cot: (a) => div(cos(a), sin(a)),
+  arcsin: (a) => increasing(Math.asin, a, -1, 1),
+  arccos: (a) => decreasing(Math.acos, a, -1, 1),
+  arctan: (a) => increasing(Math.atan, a),
+  sinh: (a) => increasing(Math.sinh, a),
+  cosh: (a) => clamp(powCosh(a), 1, Infinity),
+  tanh: (a) => increasing(Math.tanh, a),
+  exp: (a) => clamp(increasing(Math.exp, a), 0, Infinity),
+  ln: (a) => increasing(Math.log, a, 0),
+  log: (a) => increasing(Math.log10, a, 0),
+  logb: (b, x) => div(increasing(Math.log, x, 0), increasing(Math.log, b, 0)),
+  sqrt: (a) => clamp(increasing(Math.sqrt, a, 0), 0, Infinity),
+  nthroot: (n, x) => (n.lo === n.hi ? pow(x, div(point(1), n)) : UNKNOWN),
+  abs: absIv,
+  floor: (a) => step(Math.floor, a),
+  ceil: (a) => step(Math.ceil, a),
+  round: (a) => step(Math.round, a),
+  sign: (a) => step(Math.sign, a),
+  mod,
+  min: (...xs) => xs.reduce((p, c) => make(Math.min(p.lo, c.lo), Math.min(p.hi, c.hi), minDef(p, c), p.cont && c.cont)),
+  max: (...xs) => xs.reduce((p, c) => make(Math.max(p.lo, c.lo), Math.max(p.hi, c.hi), minDef(p, c), p.cont && c.cont)),
+};
+
+function powCosh(a: Iv): Iv {
+  const m = absIv(a);
+  return make(Math.cosh(m.lo), Math.cosh(m.hi), m.def, m.cont);
+}

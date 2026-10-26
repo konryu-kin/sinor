@@ -1,6 +1,10 @@
 // Canvas 2D で格子・軸・グラフを描く。
 
+import { range, type Iv } from './interval';
 import type { Plot } from './program';
+
+type ImplicitPlot = Extract<Plot, { kind: 'implicit' }>;
+type ExplicitPlot = Exclude<Plot, ImplicitPlot>;
 
 export interface View {
   // 画面中央の数学座標
@@ -44,6 +48,13 @@ export function render(
   let samples = 0;
   let ops = 0;
   for (const plot of plots) {
+    if (plot.kind === 'implicit') {
+      const n = drawImplicit(ctx, width, height, view, plot, opts.step);
+      samples += n;
+      // 区間演算は1演算あたり通常の数倍重いので、目安として4倍で数える
+      ops += n * Math.max(1, plot.cost) * 4;
+      continue;
+    }
     const n = plot.kind === 'explicit-y'
       ? drawExplicitY(ctx, width, height, view, plot, opts.step)
       : drawExplicitX(ctx, width, height, view, plot, opts.step);
@@ -135,7 +146,7 @@ function drawGrid(
 const clampPx = (v: number, size: number) => Math.min(Math.max(v, -size * 10), size * 11);
 
 // y = f(x): 横方向に step ピクセルごとに評価して線でつなぐ
-function drawExplicitY(ctx: CanvasRenderingContext2D, w: number, h: number, view: View, plot: Plot, step: number): number {
+function drawExplicitY(ctx: CanvasRenderingContext2D, w: number, h: number, view: View, plot: ExplicitPlot, step: number): number {
   const f = plot.fn;
   const noArgs: number[] = [];
   ctx.strokeStyle = plot.color;
@@ -163,7 +174,7 @@ function drawExplicitY(ctx: CanvasRenderingContext2D, w: number, h: number, view
 }
 
 // x = g(y): 縦方向に評価する
-function drawExplicitX(ctx: CanvasRenderingContext2D, w: number, h: number, view: View, plot: Plot, step: number): number {
+function drawExplicitX(ctx: CanvasRenderingContext2D, w: number, h: number, view: View, plot: ExplicitPlot, step: number): number {
   const f = plot.fn;
   const noArgs: number[] = [];
   ctx.strokeStyle = plot.color;
@@ -187,4 +198,83 @@ function drawExplicitX(ctx: CanvasRenderingContext2D, w: number, h: number, view
   }
   ctx.stroke();
   return samples;
+}
+
+// 陰関数・不等式: 区間演算 + 四分木（Tupper 2001 の方式を簡略化したもの）
+//
+// 画面を大きなマスに分け、各マスで g(X, Y) の区間を計算する。
+//   - 条件を「絶対に満たさない」マス → 何も描かない
+//   - 「全体が必ず満たす」マス       → 塗る（不等式の内側）
+//   - 「どちらとも言えない」マス     → 4分割して調べ直す
+// 解像度（step ピクセル）まで分割しても決まらないマスは、
+// 誤差の範囲内で条件を満たしうる場所なので「成り立つ」とみなして描く。
+// cos x ≥ 1 のように解が線や点しかない式も、これで見落とさずに描ける。
+
+type Verdict = 'no' | 'yes' | 'maybe';
+
+function judge(g: Iv, rel: ImplicitPlot['rel']): Verdict {
+  if (g.def === 0) return 'no';
+  switch (rel) {
+    case '=':
+      return g.lo > 0 || g.hi < 0 ? 'no' : 'maybe';
+    case '>=':
+      if (g.hi < 0) return 'no';
+      return g.def === 2 && g.lo >= 0 ? 'yes' : 'maybe';
+    case '>':
+      if (g.hi <= 0) return 'no';
+      return g.def === 2 && g.lo > 0 ? 'yes' : 'maybe';
+  }
+}
+
+// 1回の描画で評価する回数の上限（激しく振動する式で固まらないように）
+const IMPLICIT_BUDGET = 3_000_000;
+
+function drawImplicit(ctx: CanvasRenderingContext2D, w: number, h: number, view: View, plot: ImplicitPlot, step: number): number {
+  const g = plot.g;
+  const noArgs: Iv[] = [];
+  const toX = (px: number) => view.cx + (px - w / 2) / view.scale;
+  const toY = (py: number) => view.cy - (py - h / 2) / view.scale;
+  // 内側（塗り）と、解像度まで分割しても決まらなかった場所（線）を別々に集めて最後にまとめて描く
+  const inside = new Path2D();
+  const edge = new Path2D();
+  // 線が細くなりすぎないように、最小のマスは 2px 程度に広げて描く
+  const pad = Math.max(0, (2 - step) / 2);
+  let evals = 0;
+
+  const visit = (px: number, py: number, size: number) => {
+    if (evals >= IMPLICIT_BUDGET) return;
+    const X = range(toX(px), toX(px + size));
+    const Y = range(toY(py + size), toY(py));
+    const v = g(X, Y, noArgs);
+    evals++;
+    const verdict = judge(v, plot.rel);
+    if (verdict === 'no') return;
+    if (verdict === 'yes') {
+      inside.rect(px, py, size, size);
+      return;
+    }
+    if (size <= step) {
+      // 段差（floor など）や極をまたぐマスは、値が 0 を「飛び越えた」だけかもしれないので描かない
+      if (v.cont) edge.rect(px - pad, py - pad, size + pad * 2, size + pad * 2);
+      return;
+    }
+    const half = size / 2;
+    visit(px, py, half);
+    visit(px + half, py, half);
+    visit(px, py + half, half);
+    visit(px + half, py + half, half);
+  };
+
+  // 最初のマスの大きさは step の 2 の累乗倍にして、分割が step ちょうどで止まるようにする
+  const tile = step * 64;
+  for (let ty = 0; ty < h; ty += tile) {
+    for (let tx = 0; tx < w; tx += tile) visit(tx, ty, tile);
+  }
+
+  ctx.fillStyle = plot.color;
+  ctx.globalAlpha = 0.3;
+  ctx.fill(inside);
+  ctx.globalAlpha = 1;
+  ctx.fill(edge);
+  return evals;
 }

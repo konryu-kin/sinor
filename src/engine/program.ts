@@ -4,8 +4,10 @@
 //   3. 残りの行を「何を描くか」に分類する（y=f(x), x=g(y), 値の表示 …）
 //   4. 描画する式を JS の関数（クロージャ）にコンパイルする
 
-import type { Node, Statement } from './ast';
+import { bin, type Node, type Statement } from './ast';
 import { BUILTINS, CONSTANTS } from './builtins';
+import * as iv from './interval';
+import type { Iv } from './interval';
 import { parseStatement, ParseError } from './parser';
 
 export interface Row {
@@ -18,15 +20,28 @@ export interface Row {
 // コンパイル済みの式。x, y と関数の引数 a を受け取って数値を返す。
 export type Evaluator = (x: number, y: number, a: number[]) => number;
 
-export interface Plot {
-  rowId: string;
-  // 'y' なら y = f(x)（x を動かして y を求める）、'x' なら x = g(y)
-  kind: 'explicit-y' | 'explicit-x';
-  fn: Evaluator;
-  color: string;
-  // 1回評価するのにかかる演算数の概算
-  cost: number;
-}
+// 区間版のコンパイル済みの式。x, y の区間を受け取り、式の値が必ず入る区間を返す。
+export type IvEvaluator = (x: Iv, y: Iv, a: Iv[]) => Iv;
+
+export type Plot =
+  | {
+      rowId: string;
+      // 'explicit-y' なら y = f(x)（x を動かして y を求める）、'explicit-x' なら x = g(y)
+      kind: 'explicit-y' | 'explicit-x';
+      fn: Evaluator;
+      color: string;
+      // 1回評価するのにかかる演算数の概算
+      cost: number;
+    }
+  | {
+      rowId: string;
+      // 陰関数・不等式。g(x, y) rel 0 を満たす場所を描く
+      kind: 'implicit';
+      rel: '=' | '>' | '>=';
+      g: IvEvaluator;
+      color: string;
+      cost: number;
+    };
 
 export type RowResult =
   | { status: 'empty' }
@@ -135,6 +150,14 @@ export function buildProgram(rows: Row[]): Program {
         results.set(row.id, { status: 'unsupported', message: r.message });
         continue;
       }
+      if (r.status === 'implicit') {
+        // 通常版のコンパイルでエラー（未定義の変数など）を先に検出し、コストも得る
+        const { cost } = compiler.compile(r.body, []);
+        const g = compiler.compileInterval(r.body, []);
+        results.set(row.id, { status: 'plot', message: r.rel === '=' ? '陰関数' : '不等式' });
+        if (!row.hidden) plots.push({ rowId: row.id, kind: 'implicit', rel: r.rel, g, color: row.color, cost });
+        continue;
+      }
       const { fn, cost } = compiler.compile(r.body, []);
       results.set(row.id, { status: 'plot', message: r.kind === 'explicit-y' ? 'y = f(x)' : 'x = g(y)' });
       if (!row.hidden) plots.push({ rowId: row.id, kind: r.kind, fn, color: row.color, cost });
@@ -168,7 +191,8 @@ function classifyDefinition(stmt: Statement, rowId: string): Classified {
 }
 
 type PlotClass =
-  | { status: 'plot'; kind: Plot['kind']; body: Node }
+  | { status: 'plot'; kind: 'explicit-y' | 'explicit-x'; body: Node }
+  | { status: 'implicit'; rel: '=' | '>' | '>='; body: Node }
   | { status: 'value-expr'; body: Node }
   | { status: 'unsupported'; message: string };
 
@@ -182,17 +206,30 @@ function classifyPlot(stmt: Statement, c: Compiler): PlotClass {
     return { status: 'unsupported', message: 'x と y を両方含む式（色へのマッピング）は次のステップで対応予定です' };
   }
 
-  if (op !== '=') {
-    return { status: 'unsupported', message: '不等式は次のステップで対応予定です' };
+  const deps = new Set([...c.dependencies(lhs), ...c.dependencies(rhs)]);
+  if (deps.size === 0) {
+    return { status: 'unsupported', message: 'x か y を含む式にしてください' };
   }
 
+  // 不等式は「左辺 − 右辺 > 0」の形にそろえる（< は左右を入れ替える）
+  switch (op) {
+    case '>':
+    case '>=':
+      return { status: 'implicit', rel: op, body: bin('-', lhs, rhs) };
+    case '<':
+      return { status: 'implicit', rel: '>', body: bin('-', rhs, lhs) };
+    case '<=':
+      return { status: 'implicit', rel: '>=', body: bin('-', rhs, lhs) };
+  }
+
+  // y = f(x) の形なら速い陽関数として描く
   const isVar = (n: Node, name: string) => n.k === 'var' && n.name === name;
   if (isVar(lhs, 'y') && !c.dependencies(rhs).has('y')) return { status: 'plot', kind: 'explicit-y', body: rhs };
   if (isVar(rhs, 'y') && !c.dependencies(lhs).has('y')) return { status: 'plot', kind: 'explicit-y', body: lhs };
   if (isVar(lhs, 'x') && !c.dependencies(rhs).has('x')) return { status: 'plot', kind: 'explicit-x', body: rhs };
   if (isVar(rhs, 'x') && !c.dependencies(lhs).has('x')) return { status: 'plot', kind: 'explicit-x', body: lhs };
 
-  return { status: 'unsupported', message: '陰関数（例: x^2 + y^2 = 1）は次のステップで対応予定です' };
+  return { status: 'implicit', rel: '=', body: bin('-', lhs, rhs) };
 }
 
 interface Compiled {
@@ -203,6 +240,8 @@ interface Compiled {
 class Compiler {
   private fnCache = new Map<string, Compiled>();
   private varCache = new Map<string, Compiled>();
+  private ivFnCache = new Map<string, IvEvaluator>();
+  private ivVarCache = new Map<string, IvEvaluator>();
   // コンパイル中の定義名。ここに再び出てきたら循環定義。
   private inProgress = new Set<string>();
 
@@ -279,6 +318,73 @@ class Compiler {
       return c;
     } finally {
       this.inProgress.delete(name);
+    }
+  }
+
+  // 区間版のコンパイル。構造は compile と同じで、計算を区間演算に置き換えたもの。
+  // 循環定義や引数の数の誤りは、先に compile を通したときに検出済みという前提。
+  compileInterval(node: Node, params: string[]): IvEvaluator {
+    switch (node.k) {
+      case 'num': {
+        const v = iv.point(node.v);
+        return () => v;
+      }
+
+      case 'var': {
+        const i = params.indexOf(node.name);
+        if (i >= 0) return (_x, _y, a) => a[i];
+        if (node.name === 'x') return (x) => x;
+        if (node.name === 'y') return (_x, y) => y;
+        if (node.name in CONSTANTS) {
+          const v = iv.point(CONSTANTS[node.name]);
+          return () => v;
+        }
+        let cached = this.ivVarCache.get(node.name);
+        if (!cached) {
+          cached = this.compileInterval(this.vars.get(node.name)!.body, []);
+          this.ivVarCache.set(node.name, cached);
+        }
+        const f = cached;
+        return (x, y) => f(x, y, []);
+      }
+
+      case 'neg': {
+        const fa = this.compileInterval(node.a, params);
+        return (x, y, p) => iv.neg(fa(x, y, p));
+      }
+
+      case 'bin': {
+        const fa = this.compileInterval(node.a, params);
+        const fb = this.compileInterval(node.b, params);
+        const op = { '+': iv.add, '-': iv.sub, '*': iv.mul, '/': iv.div, '^': iv.pow }[node.op];
+        return (x, y, p) => op(fa(x, y, p), fb(x, y, p));
+      }
+
+      case 'call': {
+        const impl = iv.INTERVAL_BUILTINS[node.name];
+        if (!impl) return () => iv.UNKNOWN;
+        const fs = node.args.map((a) => this.compileInterval(a, params));
+        if (fs.length === 1) {
+          const f0 = fs[0];
+          return (x, y, p) => impl(f0(x, y, p));
+        }
+        return (x, y, p) => impl(...fs.map((f) => f(x, y, p)));
+      }
+
+      case 'apply': {
+        if (this.fns.has(node.name)) {
+          let body = this.ivFnCache.get(node.name);
+          if (!body) {
+            const def = this.fns.get(node.name)!;
+            body = this.compileInterval(def.body, def.params);
+            this.ivFnCache.set(node.name, body);
+          }
+          const bodyFn = body;
+          const fs = node.args.map((a) => this.compileInterval(a, params));
+          return (x, y, p) => bodyFn(x, y, fs.map((f) => f(x, y, p)));
+        }
+        return this.compileInterval({ k: 'bin', op: '*', a: { k: 'var', name: node.name }, b: node.args[0] }, params);
+      }
     }
   }
 

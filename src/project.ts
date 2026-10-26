@@ -25,6 +25,8 @@ export const SAMPLE_ROWS: Row[] = [
   'a=3',
   'y=\\frac{1}{a}\\tan\\left(x\\right)',
   'x=\\cos\\left(2y\\right)+4',
+  'x^{2}+y^{2}=16',
+  '\\cos x\\ge1',
 ].map((latex, i) => ({ id: newId(), latex, color: PALETTE[i % PALETTE.length] }));
 
 export function loadProject(): Project {
