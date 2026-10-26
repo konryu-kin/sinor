@@ -13,6 +13,7 @@ import { DEFAULT_VIEW, type RenderMode, type RenderStats, type View } from './en
 import type { GraphStyle, RowStyle } from './engine/style';
 import type { SnapshotFn } from './renderProtocol';
 import { Throughput } from './timeOrder';
+import { initUndo, record, redo, undo, whereChanged } from './undo';
 import {
   downloadProject,
   HISTORY_LIMIT,
@@ -115,6 +116,26 @@ export function App() {
     return () => clearTimeout(id);
   }, [files, active, view, history, graph]);
 
+  // 元に戻す / やり直し: 式・ファイル・グラフの設定が変わるたびに履歴に積む
+  const undoRef = useRef(initUndo({ files, graph }));
+  useEffect(() => {
+    undoRef.current = record(undoRef.current, { files, graph }, performance.now());
+  }, [files, graph]);
+
+  const undoRedo = (dir: 'undo' | 'redo') => {
+    const cur = undoRef.current;
+    const next = dir === 'undo' ? undo(cur) : redo(cur);
+    if (!next) return;
+    // 戻した場所のファイルと行へ移る
+    const where = whereChanged(next.present, cur.present);
+    undoRef.current = next;
+    const { files: fs, graph: g } = next.present;
+    setFiles(fs);
+    setGraph(g);
+    setActive((a) => (where.file && fs.some((f) => f.name === where.file) ? where.file : fs.some((f) => f.name === a) ? a : fs[0].name));
+    if (where.rowId) setFocusId(where.rowId);
+  };
+
   // 作業記録: 編集が2秒止まったら、そのときの内容を1コマとして残す
   useEffect(() => {
     if (timelapse !== null) return;
@@ -199,6 +220,29 @@ export function App() {
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [setTime]);
+
+  // Ctrl+Z で元に戻す、Ctrl+Shift+Z（または Ctrl+Y）でやり直す（Mac は ⌘）。
+  // 数式の欄で打っていても、欄ごとではなく全体の履歴で戻す（capture で MathLive より先に受け取る）。
+  // 普通の入力欄（t や数値）は、ブラウザの元に戻すに任せる
+  const undoRedoRef = useRef(undoRedo);
+  undoRedoRef.current = undoRedo;
+  const blockUndo = useRef(false);
+  blockUndo.current = timelapse !== null || exporting !== null;
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
+      const k = e.key.toLowerCase();
+      const dir = k === 'z' ? (e.shiftKey ? 'redo' : 'undo') : k === 'y' && !e.shiftKey ? 'redo' : null;
+      if (!dir) return;
+      const tag = (e.target as HTMLElement | null)?.tagName ?? '';
+      if (['INPUT', 'TEXTAREA', 'SELECT'].includes(tag)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (!blockUndo.current) undoRedoRef.current(dir);
+    };
+    window.addEventListener('keydown', onKey, { capture: true });
+    return () => window.removeEventListener('keydown', onKey, { capture: true });
+  }, []);
 
   const onViewChange = useCallback((update: (v: View) => View) => setView(update), []);
   // この端末で1ミリ秒あたり何演算できるか（描画のたびに測る）

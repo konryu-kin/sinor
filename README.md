@@ -77,6 +77,7 @@ src/
   renderProtocol.ts    Worker とやりとりするメッセージの型
   project.ts           保存・読み込み・標準ライブラリの初期内容
   exporters.ts         PNG / CMYK TIFF の書き出し
+  undo.ts              元に戻す / やり直しの履歴
   video.ts             MP4（WebCodecs + mp4-muxer）・GIF（gifenc）の書き出しと、音のオフライン合成
 public/
   sw.js                オフライン用の Service Worker
