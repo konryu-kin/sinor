@@ -10,6 +10,8 @@ export interface Snapshot {
   time: number;
   file: string;
   rows: Omit<Row, 'id'>[];
+  // そのときの表示範囲（古い記録にはない）
+  view?: View;
 }
 
 export interface Project {
@@ -148,6 +150,11 @@ export function parseProject(text: string, fileName?: string): Project {
   const active = files.some((f) => f.name === data.active) ? data.active : files[0].name;
   const history: Snapshot[] = (Array.isArray(data.history) ? data.history : [])
     .filter((s: Snapshot) => typeof s?.time === 'number' && Array.isArray(s.rows))
+    .map((s: Snapshot): Snapshot => {
+      const v = s.view;
+      const ok = !!v && [v.cx, v.cy, v.scale].every(Number.isFinite) && v.scale > 0;
+      return { time: s.time, file: s.file, rows: s.rows, ...(ok ? { view: { cx: v.cx, cy: v.cy, scale: v.scale } } : {}) };
+    })
     .slice(-HISTORY_LIMIT);
   return { format: 'photon', version: 2, name, files, active, view, history, graph: sanitizeGraphStyle(data.graph) };
 }

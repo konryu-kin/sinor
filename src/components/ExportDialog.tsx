@@ -101,9 +101,14 @@ export function ExportDialog(p: Props) {
   const cmyk = p.graph.colorMode === 'cmyk';
 
   // 1枚描く。CMYK の TIFF は分版を自分でするので、表示用の色の制限（ソフトプルーフ）をかけずに描く
-  const shoot = (t: number, rawRgb = false, source?: { files: SourceFile[]; active: string; options: BuildOptions }) =>
+  const shoot = (
+    t: number,
+    rawRgb = false,
+    source?: { files: SourceFile[]; active: string; options: BuildOptions },
+    view: View = frame.view,
+  ) =>
     p.snapshot({
-      view: frame.view,
+      view,
       w: frame.w,
       h: frame.h,
       opts: { step: p.step, dark: p.dark, mode: p.mode, t, graph: rawRgb ? { ...p.graph, colorMode: 'rgb' } : p.graph },
@@ -178,7 +183,12 @@ export function ExportDialog(p: Props) {
         const files = p.files.some((f) => f.name === snap.file)
           ? p.files.map((f) => (f.name === snap.file ? { ...f, rows } : f))
           : [...p.files, { name: snap.file, rows }];
-        const image = await shoot(p.t, false, { files, active: snap.file, options: p.options });
+        // 「表示範囲」のときは、記録したときの表示範囲で描く（画像の大きさは全コマ同じ）
+        const view =
+          range.mode === 'view' && snap.view
+            ? { cx: snap.view.cx, cy: snap.view.cy, scale: (snap.view.scale * frame.w) / p.canvasSize.w }
+            : frame.view;
+        const image = await shoot(p.t, false, { files, active: snap.file, options: p.options }, view);
         // 最後のコマは余韻のぶん長く表示する
         const durationUs = (frameMs + (i === n - 1 ? holdSec * 1000 : 0)) * 1000;
         return { image, durationUs };
@@ -215,7 +225,8 @@ export function ExportDialog(p: Props) {
           <fieldset disabled={busy}>
             <legend>範囲</legend>
             <label>
-              <input type="radio" checked={range.mode === 'view'} onChange={() => set({ mode: 'view' })} /> 今の表示範囲
+              <input type="radio" checked={range.mode === 'view'} onChange={() => set({ mode: 'view' })} />{' '}
+              {tab === 'timelapse' ? '記録したときの表示範囲' : '今の表示範囲'}
             </label>
             <label>
               <input type="radio" checked={range.mode === 'custom'} onChange={() => set({ mode: 'custom' })} /> 範囲を指定

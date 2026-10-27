@@ -37,6 +37,10 @@ const ITEMS: Item[] = [
   { expr: 'y=f\\left(x\\right)' },
   { expr: 'A=2' },
   { expr: 'y=\\left\\{x<0:-Ax,\\sqrt{x}\\right\\}' },
+  { note: '複数文字の名前はローマン体です。"speed" のように " で囲んで打つとローマン体になります。v_"max" と打てば下付き文字に。イタリックの ab は a × b です。' },
+  { expr: '\\operatorname{speed}=3' },
+  { expr: 'v_{\\mathrm{max}}=2' },
+  { expr: 'y=\\operatorname{speed}\\cdot v_{\\mathrm{max}}' },
 
   { folder: '4. 数列と再帰' },
   { note: '添字は列の番号です。項をカンマで並べると、1 番目からの列になります（... は前の項の差で続ける）。列の名前だけを書くと、項ごとに計算します。' },

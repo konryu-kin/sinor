@@ -105,6 +105,8 @@ export function App() {
       : [...files, { name: snap.file, rows: snapRows }];
   }, [files, snap]);
   const shownActive = snap ? snap.file : activeFile.name;
+  // 記録した表示範囲があればそれを見せる（そのあいだはグラフを動かせない）
+  const shownView = snap?.view ?? view;
   const shownRows = shownFiles.find((f) => f.name === shownActive)?.rows ?? [];
 
   // 式の元データ。描画用の Web Worker にも同じものを送って、Worker 側でもプログラムを組み立てる
@@ -147,19 +149,20 @@ export function App() {
     if (where.rowId) setFocusId(where.rowId);
   };
 
-  // 作業記録: 編集が2秒止まったら、そのときの内容を1コマとして残す
+  // 作業記録: 編集や表示範囲の移動が2秒止まったら、そのときの内容と表示範囲を1コマとして残す
   useEffect(() => {
     if (timelapse !== null) return;
     const id = setTimeout(() => {
       const rowsSnap = rows.map(({ id: _id, ...rest }) => rest);
       setHistory((h) => {
         const last = h[h.length - 1];
-        if (last && last.file === active && JSON.stringify(last.rows) === JSON.stringify(rowsSnap)) return h;
-        return [...h, { time: Date.now(), file: active, rows: rowsSnap }].slice(-HISTORY_LIMIT);
+        const sameView = last?.view && last.view.cx === view.cx && last.view.cy === view.cy && last.view.scale === view.scale;
+        if (last && last.file === active && sameView && JSON.stringify(last.rows) === JSON.stringify(rowsSnap)) return h;
+        return [...h, { time: Date.now(), file: active, rows: rowsSnap, view }].slice(-HISTORY_LIMIT);
       });
     }, 2000);
     return () => clearTimeout(id);
-  }, [rows, active, timelapse]);
+  }, [rows, active, view, timelapse]);
 
   // 再生: 毎フレーム t を進め、音を更新する
   const tRef = useRef(0);
@@ -256,6 +259,7 @@ export function App() {
   }, []);
 
   const onViewChange = useCallback((update: (v: View) => View) => setView(update), []);
+  const ignoreViewChange = useCallback(() => {}, []);
   // この端末で1ミリ秒あたり何演算できるか（描画のたびに測る）
   const throughput = useRef(new Throughput());
   const onStats = useCallback((s: RenderStats, size: { w: number; h: number }) => {
@@ -421,8 +425,8 @@ export function App() {
       <section className="left" ref={leftRef}>
         <div className="graph-area" ref={graphAreaRef}>
         <GraphCanvas
-          view={view}
-          onViewChange={onViewChange}
+          view={shownView}
+          onViewChange={snap?.view ? ignoreViewChange : onViewChange}
           program={program}
           source={source}
           step={step}
@@ -484,7 +488,7 @@ export function App() {
           throughput={throughput.current}
           rowIds={shownRows.map((r) => r.id)}
           program={program}
-          view={view}
+          view={shownView}
           canvasSize={canvasSize}
           step={step}
           mode={mode}

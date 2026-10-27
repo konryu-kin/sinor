@@ -30,18 +30,20 @@ const KEYWORDS = ['with', 'for'] as const;
 
 export class ParseError extends Error {}
 
-// words: ユーザーが定義した複数文字の関数名（lerp など）。1文字ずつ並んでいても関数名として読む
-export function parseStatement(latex: string, words: Iterable<string> = []): Statement {
+// 変数・関数の名前は次の形だけ（複数文字の名前はローマン体 \operatorname{…} で書く）:
+//   a、a_{\mathrm{max}}、\operatorname{speed}、a_{n}、a_{\mathrm{max},n}、\operatorname{speed}_{n}
+// イタリックの文字の並び ab は a と b の積
+export function parseStatement(latex: string): Statement {
   try {
-    return new Parser(markKeywords(tokenize(latex)), [...words]).statement();
+    return new Parser(markKeywords(tokenize(latex))).statement();
   } catch (e) {
     if (e instanceof LatexError) throw new ParseError(e.message);
     throw e;
   }
 }
 
-// 「定義の左辺に書かれた複数文字の関数名」を探す。lerp(a,b,s) = … の lerp など。
-// （1回目のパースの前に、全行からユーザー定義の関数名を集めるのに使う）
+// 行に書かれたローマン体の複数文字の名前（\operatorname{lerp} など）を集める。
+// 入力欄で、同じ文字を打つと自動でローマン体にするのに使う（添字の中の下付き文字は除く）
 export function definedWords(latex: string): string[] {
   let toks: Token[];
   try {
@@ -53,21 +55,10 @@ export function definedWords(latex: string): string[] {
   // \operatorname{name} の形
   for (let i = 0; i + 1 < toks.length; i++) {
     const r = readTextWord(toks, i);
-    if (r && r.word.length >= 2 && /^[a-zA-Z]+$/.test(r.word) && !['with', 'for', 'import'].includes(r.word)) {
+    const inSub = isSym(toks[i - 1], '_') || (isSym(toks[i - 1], '{') && isSym(toks[i - 2], '_'));
+    if (r && !inSub && r.word.length >= 2 && /^[a-zA-Z]+$/.test(r.word) && !['with', 'for', 'import'].includes(r.word)) {
       out.push(r.word);
     }
-  }
-  // 行頭の「文字の並び(」… ) = の形
-  let j = 0;
-  let w = '';
-  while (toks[j] && toks[j].t === 'id') w += (toks[j++] as { v: string }).v;
-  if (w.length >= 2 && isSym(toks[j], '(')) {
-    let depth = 0;
-    for (; j < toks.length; j++) {
-      if (isSym(toks[j], '(')) depth++;
-      else if (isSym(toks[j], ')') && --depth === 0) break;
-    }
-    if (isSym(toks[j + 1], '=')) out.push(w);
   }
   return out;
 }
@@ -136,10 +127,7 @@ class Parser {
   // ∫ の中にいるか（中にいるとき「dx」で積分の中身が終わる）
   private intDepth = 0;
 
-  constructor(
-    private toks: Token[],
-    private words: string[],
-  ) {}
+  constructor(private toks: Token[]) {}
 
   private peek(offset = 0): Token {
     return this.toks[Math.max(0, Math.min(this.pos + offset, this.toks.length - 1))];
@@ -458,14 +446,6 @@ class Parser {
           return this.specialCall(name);
         }
       }
-      // ユーザー定義の複数文字の関数名（直後に「(」があるときだけ）
-      const word = this.words
-        .filter((w) => this.matchLetters(-1, w) && (this.isSym('(', this.peek(w.length - 1)) || this.isSym('_', this.peek(w.length - 1))))
-        .sort((a, b) => b.length - a.length)[0];
-      if (word) {
-        this.pos += word.length - 1;
-        return this.identifier(word);
-      }
       return this.identifier(tok.v);
     }
 
@@ -521,14 +501,17 @@ class Parser {
     return true;
   }
 
-  // 変数名（添字つきも）と、その直後の (引数) を読む
-  private identifier(base: string): Node {
+  // 変数名（添字つきも）と、その直後の (引数) を読む。multi は複数文字のローマン体の名前
+  private identifier(base: string, multi = false): Node {
     let name = base;
     let sub: Node[] | null = null;
     if (this.isSym('_')) {
       this.next();
       const s = this.subscript();
-      if (s.labels.length > 0) name += '_' + s.labels.join('');
+      if (s.label !== null) {
+        if (multi) throw new ParseError(`複数文字の名前 ${base} には下付き文字を付けられません（添字はインデックスだけ）`);
+        name += '_' + s.label;
+      }
       if (s.args.length > 0) sub = s.args;
     }
     const primes = this.primes();
@@ -691,56 +674,38 @@ class Parser {
     return node;
   }
 
-  // 添字を「ラベル（名前の一部）」と「引数」に分ける。
-  //   立体の文字 \mathrm{p}         → ラベル
-  //   2文字以上の文字だけ a_{max}   → ラベル
-  //   それ以外 a_{n}, a_{n+1}, a_1   → 引数
-  private subscript(): { labels: string[]; args: Node[] } {
-    const labels: string[] = [];
+  // 添字を「下付き文字（名前の一部）」と「インデックス」に分ける。
+  //   ローマン体だけの項 a_{\mathrm{max}} は下付き文字。先頭に1つだけ書ける（a_{\mathrm{max},n}）
+  //   それ以外 a_{n}、a_{n+1}、a_1、a_{nm}（n と m の積）、a_{n,m} はインデックス
+  private subscript(): { label: string | null; args: Node[] } {
+    let label: string | null = null;
     const args: Node[] = [];
     if (!this.isSym('{')) {
-      const t = this.peek();
-      if (t.t === 'cmd' && TEXT_CMDS.has(t.v)) {
-        this.next();
-        labels.push(this.rawWord());
+      const r = readTextWord(this.toks, this.pos);
+      if (r) {
+        this.pos = r.next;
+        label = r.word;
       } else {
         args.push(this.script());
       }
-      return { labels, args };
+      return { label, args };
     }
     this.next();
-    for (;;) {
-      const t = this.peek();
-      if (t.t === 'cmd' && TEXT_CMDS.has(t.v)) {
-        this.next();
-        labels.push(this.rawWord());
-        if (!this.isSym(',') && !this.isSym('}')) args.push(this.expr());
+    for (let first = true; ; first = false) {
+      const r = readTextWord(this.toks, this.pos);
+      if (r && (this.isSym(',', this.toks[r.next]) || this.isSym('}', this.toks[r.next]))) {
+        if (!first) throw new ParseError('下付き文字（ローマン体）は添字の先頭に1つだけ書けます');
+        this.pos = r.next;
+        label = r.word;
       } else {
-        const run = this.letterRun();
-        if (run.length >= 2) {
-          labels.push(run);
-          this.pos += run.length;
-        } else {
-          args.push(this.expr());
-        }
+        args.push(this.expr());
       }
       if (this.isSym(',')) {
         this.next();
         continue;
       }
       this.expectSym('}');
-      return { labels, args };
-    }
-  }
-
-  // ここから「,」か「}」までが文字だけなら、その文字列
-  private letterRun(): string {
-    let s = '';
-    for (let i = 0; ; i++) {
-      const t = this.peek(i);
-      if (t.t === 'id') s += t.v;
-      else if (t.t === 'sym' && (t.v === ',' || t.v === '}')) return s;
-      else return '';
+      return { label, args };
     }
   }
 
@@ -794,7 +759,7 @@ class Parser {
         return this.functionApp(word);
       }
       if (SPECIAL_FUNCTIONS.includes(word) && this.isSym('(')) return this.specialCall(word);
-      return this.identifier(word);
+      return this.identifier(word, word.length >= 2);
     }
     if (CMD_FUNCTIONS.has(name)) return this.functionApp(name);
     if (name === 'pi' || name === 'tau') return { k: 'var', name };

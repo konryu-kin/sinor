@@ -165,7 +165,7 @@ Desmos との一番大きな差別化ポイント（`cos x ≥ 1` を正しく�
 **photon v1.0 での実装（読むときの順番）**
 
 1. [ast.ts](../src/engine/ast.ts) — `piecewise`（条件分岐）、`apply` の `sub`（添字の引数）、`tuple`（点）、`substitute`（with・for の置き換え）。
-2. [parser.ts](../src/engine/parser.ts) — `markKeywords`（w・i・t・h の並びをキーワードにする）、`piecewise`、`subscript`（立体はラベル、斜体は引数）、`list`（`[1...5]`）。
+2. [parser.ts](../src/engine/parser.ts) — `markKeywords`（w・i・t・h の並びをキーワードにする）、`piecewise`、`subscript`（先頭のローマン体は下付き文字、それ以外はインデックス）、`list`（`[1...5]`）。
 3. [compiler.ts](../src/engine/compiler.ts) — `fnEntry`（再帰のための「中身が後から入る入れ物」、深さの上限、メモ化）、`piecewise` の遅延評価、区間版の条件分岐（`union`）。
 4. [program.ts](../src/engine/program.ts) — `parseRows`（行頭 with/for の行を前の行につなげる）、`applyWith`、`collectDefinition`（一般項と初期値を1つの数列にまとめる）、`expandFor`。
 

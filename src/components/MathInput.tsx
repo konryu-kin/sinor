@@ -39,6 +39,42 @@ const BASE_SHORTCUTS: Record<string, string> = {
   len: '\\operatorname{len}',
 };
 
+// ローマン体の名前。MathLive は \operatorname{\mathrm{speed}} のように入れ子で出す
+const ROMAN = /^\\(?:operatorname|mathrm)\{(?:\\mathrm\{([a-zA-Z]+)\}|([a-zA-Z]+))\}$/;
+
+// 文章モードで打った文字の並び（\text{speeds}）
+const TEXT_WORD = /^\\text\{([a-zA-Z]+)\}$/;
+
+// 「"」を押したとき。
+//   1回目: 文章モードにする（打った文字は立体のまま、定義済みの名前への自動変換も起きない）
+//   2回目: 数式に戻り、1回目からあいだに打った文字をローマン体の名前 \operatorname{…} にする
+//   文字を選んでいるとき: 選んだ文字をローマン体に、ローマン体の名前ならイタリックの文字に戻す
+function onQuote(mf: MathfieldElement) {
+  if (!mf.selectionIsCollapsed) {
+    let [start, end] = mf.selection.ranges[0];
+    if (start > end) [start, end] = [end, start];
+    const latex = mf.getValue(start, end, 'latex');
+    const roman = ROMAN.exec(latex) ?? TEXT_WORD.exec(latex);
+    const replacement = roman ? (roman[1] ?? roman[2]) : /^[a-zA-Z]+$/.test(latex) ? `\\operatorname{${latex}}` : null;
+    if (replacement) mf.insert(replacement, { insertionMode: 'replaceSelection', selectionMode: 'after' });
+    return;
+  }
+  if (mf.mode !== 'text') {
+    mf.executeCommand(['switchMode', 'text']);
+    return;
+  }
+  mf.executeCommand(['switchMode', 'math']);
+  // 文章モードの文字は1文字ずつ位置があるので、文字の数だけ戻る
+  // （添字の始まりの位置でも同じ文字列が返るので、文字数と位置の数が合うところまでにする）
+  const end = mf.position;
+  let start = end;
+  while (start > 0 && TEXT_WORD.exec(mf.getValue(start - 1, end, 'latex'))?.[1].length === end - start + 1) start--;
+  if (start === end) return;
+  const word = TEXT_WORD.exec(mf.getValue(start, end, 'latex'))![1];
+  mf.selection = { ranges: [[start, end]] };
+  mf.insert(`\\operatorname{${word}}`, { insertionMode: 'replaceSelection', selectionMode: 'after' });
+}
+
 // 選択範囲の四角（.ML__selection）を、全部を囲む1つの四角にまとめる
 function unifySelection(mf: MathfieldElement) {
   const boxes = [...(mf.shadowRoot?.querySelectorAll<HTMLElement>('.ML__selection') ?? [])];
@@ -93,10 +129,31 @@ export function MathInput(props: Props) {
           e.preventDefault();
           e.stopPropagation();
           latest.current.onDeleteEmpty();
+        } else if (e.key === '"' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+          // 「"」で囲んだ文字をローマン体の名前にする（MathLive の同じキーの動作は英語配列だけなので自前で扱う）
+          e.preventDefault();
+          e.stopPropagation();
+          quote();
         }
       },
       { capture: true },
     );
+    // keydown を経ずに文字が入るとき（日本語入力の「”」など）も横取りする
+    mf.addEventListener(
+      'beforeinput',
+      (e) => {
+        if (e.inputType === 'insertText' && (e.data === '"' || e.data === '”')) {
+          e.preventDefault();
+          e.stopPropagation();
+          quote();
+        }
+      },
+      { capture: true },
+    );
+    // 書き換えると MathLive が input を出すので、onChange はそちらに任せる
+    const quote = () => {
+      if (!mf.readOnly) onQuote(mf);
+    };
     host.current!.appendChild(mf);
     field.current = mf;
     // MathLive は選択範囲を記号ごとの高さの違う四角で塗るので、ぎざぎざに見える。

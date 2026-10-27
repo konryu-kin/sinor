@@ -172,7 +172,7 @@ export interface Program {
   // 色マッピングのシェーダー。GPU で描けないときは null
   shader: string | null;
   shaderError: string | null;
-  // ユーザー定義の複数文字の関数名（エディタの入力補助に使う）
+  // ローマン体の複数文字の名前（エディタの入力補助に使う）
   words: string[];
   // import で読み込んだファイル
   imports: string[];
@@ -210,7 +210,7 @@ export function buildProgram(sourceFiles: SourceFile[], activeName: string, opti
   const active = byName.get(activeName);
   if (!active) return program;
 
-  // 1. 複数文字の関数名を全ファイルから集める（パースの前に必要）
+  // 1. ローマン体の複数文字の名前を全ファイルから集める（入力欄で自動でローマン体にするのに使う）
   const words = new Set<string>();
   for (const f of files) for (const r of f.rows) definedWords(r.latex).forEach((w) => words.add(w));
   program.words = [...words];
@@ -219,7 +219,7 @@ export function buildProgram(sourceFiles: SourceFile[], activeName: string, opti
   const parsedFiles = new Map<string, { parsed: Parsed[]; imports: { file: string; rowId: string }[] }>();
   const parseFile = (f: SourceFile, report: boolean) => {
     if (parsedFiles.has(f.name)) return parsedFiles.get(f.name)!;
-    const out = parseRows(f, words, report ? results : null);
+    const out = parseRows(f, report ? results : null);
     parsedFiles.set(f.name, out);
     return out;
   };
@@ -438,7 +438,6 @@ function errorMessage(e: unknown): string {
 // ファイルの全行をパースする。行頭が with / for の行は、前の行の続きとしてつなげる
 function parseRows(
   file: SourceFile,
-  words: Set<string>,
   results: Map<string, RowResult> | null,
 ): { parsed: Parsed[]; imports: { file: string; rowId: string }[] } {
   const parsed: Parsed[] = [];
@@ -454,7 +453,7 @@ function parseRows(
     }
     let kind: Statement['kind'] | 'error';
     try {
-      const s = parseStatement(row.latex, words);
+      const s = parseStatement(row.latex);
       kind = s.kind;
       if (s.kind === 'import') imports.push({ file: s.file, rowId: row.id });
     } catch {
@@ -478,7 +477,7 @@ function parseRows(
 
   for (const l of logical) {
     try {
-      const stmt = parseStatement(l.latex, words);
+      const stmt = parseStatement(l.latex);
       if (stmt.kind !== 'expr') continue;
       parsed.push({ row: l.row, file: file.name, stmt: applyWith(stmt) });
       for (const id of l.extra) results?.set(id, { status: 'definition', message: '↑ 前の式の続き' });

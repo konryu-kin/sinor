@@ -60,12 +60,31 @@ describe('式の評価', () => {
     expect(evalAt(3, 'f\\left(x\\right)=x^{2}', 'y=f\\left(x+1\\right)')).toBe(16);
     expect(evalAt(2, 'a=3', 'g\\left(s\\right)=as', 'g(x)')).toBe(6);
     expect(value('\\theta=2', '\\theta^{2}')).toBe(4);
-    expect(value('a_{max}=7', 'a_{max}+1')).toBe(8);
+    expect(value('a_{\\mathrm{max}}=7', 'a_{\\mathrm{max}}+1')).toBe(8);
   });
 
-  it('複数文字の関数名', () => {
-    expect(value('lerp(a,b,s)=a+(b-a)s', 'lerp(0,10,0.3)')).toBeCloseTo(3);
-    expect(value('\\operatorname{sq}(v)=v^{2}', '\\operatorname{sq}(3)')).toBe(9);
+  it('複数文字の名前はローマン体。イタリックの文字の並びは積', () => {
+    expect(value('\\operatorname{lerp}(a,b,s)=a+(b-a)s', '\\operatorname{lerp}(0,10,0.3)')).toBeCloseTo(3);
+    expect(value('\\mathrm{sq}(v)=v^{2}', '\\mathrm{sq}(3)')).toBe(9);
+    expect(value('\\operatorname{speed}=4', '\\operatorname{speed}+1')).toBe(5);
+    expect(value('a=2', 'b=3', 'ab')).toBe(6);
+    expect(status('\\operatorname{lerp}(a,b,s)=a+(b-a)s', 'lerp(0,10,0.3)')).toBe('error');
+  });
+
+  it('名前の形: 下付き文字（ローマン体）は先頭に1つだけ、その後ろはインデックス', () => {
+    // 1文字 + 下付き文字 + カンマ + インデックス
+    expect(value('v_{\\mathrm{max},n}=10n', 'v_{\\mathrm{max},3}')).toBe(30);
+    // 下付き文字の違う名前は別の名前
+    expect(value('v_{\\mathrm{a}}=1', 'v_{\\mathrm{b}}=2', 'v=3', 'v_{\\mathrm{a}}+v_{\\mathrm{b}}+v')).toBe(6);
+    // 複数文字ローマン体 + インデックス
+    expect(value('\\operatorname{pos}_{n}=n^{2}', '\\operatorname{pos}_{4}')).toBe(16);
+    // イタリックの文字の並びはインデックスの式（n と m の積）
+    expect(value('a_{n}=n', 'n=2', 'm=3', 'a_{nm}')).toBe(6);
+    // 下付き文字は先頭だけ・1つだけ、複数文字の名前には付けられない
+    expect(status('a_{n}=n', 'a_{2,\\mathrm{x}}')).toBe('error');
+    expect(status('\\operatorname{pos}_{\\mathrm{max}}=1')).toBe('error');
+    // ローマン体の関数を含む式はインデックス
+    expect(value('a_{n}=n', 'a_{\\operatorname{floor}\\left(2.5\\right)}')).toBe(2);
   });
 
   it('x = g(y) の判定', () => {
@@ -126,13 +145,13 @@ describe('数列・関数列', () => {
 
   it('複数の添字とラベル', () => {
     expect(value('a_{n,m}=10n+m', 'a_{2,3}')).toBe(23);
-    expect(value('f_{\\mathrm{p}n,m}(s)=s+n-m', 'f_{\\mathrm{p}5,2}(1)')).toBe(4);
+    expect(value('f_{\\mathrm{p},n,m}(s)=s+n-m', 'f_{\\mathrm{p},5,2}(1)')).toBe(4);
   });
 
   it('仕様の例: 片方だけ増やす再帰と with', () => {
-    const def = 'f_{\\mathrm{p}n,m}(x,y)=\\left\\{n=m:x^{n}+y^{n}+S,f_{\\mathrm{p}(n+1),m}(x,y)\\right\\}\\text{ with }S=nm';
+    const def = 'f_{\\mathrm{p},n,m}(x,y)=\\left\\{n=m:x^{n}+y^{n}+S,f_{\\mathrm{p},n+1,m}(x,y)\\right\\}\\text{ with }S=nm';
     // n=1, m=3 → n=3 まで進んで x^3 + y^3 + 9
-    const p = build(def, 'f_{\\mathrm{p}1,3}(x,2)');
+    const p = build(def, 'f_{\\mathrm{p},1,3}(x,2)');
     const plot = p.plots[0];
     expect(plot.kind).toBe('explicit-y');
     if (plot.kind === 'explicit-y') expect(plot.fn(1, NaN, [])).toBe(1 + 8 + 9);
@@ -638,8 +657,8 @@ describe('ドキュメントの例', () => {
   });
 
   it('n > m から始めた仕様の例は再帰エラーになる', () => {
-    const def = 'f_{\\mathrm{p}n,m}(x,y)=\\left\\{n=m:x^{n}+y^{n}+S,f_{\\mathrm{p}(n+1),m}(x,y)\\right\\}\\text{ with }S=nm';
-    const p = build(def, 'f_{\\mathrm{p}5,3}(x,2)');
+    const def = 'f_{\\mathrm{p},n,m}(x,y)=\\left\\{n=m:x^{n}+y^{n}+S,f_{\\mathrm{p},n+1,m}(x,y)\\right\\}\\text{ with }S=nm';
+    const p = build(def, 'f_{\\mathrm{p},5,3}(x,2)');
     const plot = p.plots[0];
     expect(plot.kind).toBe('explicit-y');
     if (plot.kind === 'explicit-y') expect(() => plot.fn(1, NaN, [])).toThrow('再帰が深すぎます');
@@ -659,13 +678,13 @@ describe('MathLive が実際に出す書き方', () => {
 
 describe('ファイル分割', () => {
   const files: SourceFile[] = [
-    { name: 'prelude', rows: [{ id: 'p1', latex: 'sq(v)=v^{2}', color: '#000' }] },
+    { name: 'prelude', rows: [{ id: 'p1', latex: '\\operatorname{sq}(v)=v^{2}', color: '#000' }] },
     { name: 'lib', rows: [{ id: 'l1', latex: 'r=5', color: '#000' }] },
     {
       name: 'main',
       rows: [
         { id: 'm1', latex: 'import lib', color: '#000' },
-        { id: 'm2', latex: 'sq(r)', color: '#000' },
+        { id: 'm2', latex: '\\operatorname{sq}(r)', color: '#000' },
       ],
     },
   ];
