@@ -204,6 +204,22 @@ input {
   letter-spacing: 0.02em;
 }
 
+/* photon と photon3D を行き来するリンク */
+.app-switch {
+  align-self: center;
+  padding: 2px 7px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  color: var(--muted);
+  font-size: 12px;
+  text-decoration: none;
+}
+
+.app-switch:hover {
+  color: var(--accent-text);
+  border-color: var(--accent);
+}
+
 .hint {
   color: var(--muted);
   font-size: 12px;

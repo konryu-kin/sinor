@@ -108,7 +108,8 @@ export function saveProject(p: Project) {
   }
 }
 
-const parseRows = (rows: unknown): Row[] =>
+// 読み込んだ行のデータを、正しい値だけの行にする（photon3D の保存データにも使う）
+export const parseRows = (rows: unknown): Row[] =>
   (Array.isArray(rows) ? rows : []).map((r: Partial<Row>, i: number) => ({
     id: newId(),
     latex: String(r.latex ?? ''),

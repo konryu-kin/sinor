@@ -18,6 +18,7 @@ import type { SnapshotFn } from './renderProtocol';
 import { sampleFile } from './samples';
 import { Throughput } from './timeOrder';
 import { initUndo, record, redo, undo, whereChanged } from './undo';
+import { usePrefersDark } from './usePrefersDark';
 import {
   downloadProject,
   fileBase,
@@ -534,6 +535,9 @@ export function App() {
       <section className="right">
         <header className="toolbar">
           <span className="logo">photon</span>
+          <a className="app-switch" href="3d.html" title="3次元の photon3D を開く">
+            3D
+          </a>
           <ProjectName name={name} onChange={setName} />
           <FileTabs
             files={files}
@@ -662,16 +666,4 @@ function saveLayout(l: Layout) {
   } catch {
     // 保存できなくても動作は続ける
   }
-}
-
-function usePrefersDark(): boolean {
-  const query = '(prefers-color-scheme: dark)';
-  const [dark, setDark] = useState(() => window.matchMedia(query).matches);
-  useEffect(() => {
-    const mq = window.matchMedia(query);
-    const on = () => setDark(mq.matches);
-    mq.addEventListener('change', on);
-    return () => mq.removeEventListener('change', on);
-  }, []);
-  return dark;
 }

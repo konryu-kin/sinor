@@ -112,7 +112,9 @@ export type Plot =
       tMin: number;
       tMax: number;
     })
-  | (PlotBase & { kind: 'point'; fns: Evaluator[] });
+  | (PlotBase & { kind: 'point'; fns: Evaluator[] })
+  // 3次元の曲面 z = f(x, y)（photon3D だけ）
+  | (PlotBase & { kind: 'surface'; fn: Evaluator });
 
 // R² → R¹⁻³ の色マッピング
 export interface ColorField {
@@ -148,6 +150,8 @@ export interface BuildOptions {
   maxDepth?: number;
   // 許容誤差。条件分岐の比較と陰関数・不等式の判定で、これ以内のずれなら成り立つとみなす
   tolerance?: number;
+  // 3次元（photon3D）として組み立てる。z も予約され、z = f(x, y) や x, y の式は曲面になる
+  space?: boolean;
 }
 
 export type RowResult =
@@ -176,9 +180,12 @@ export interface Program {
   words: string[];
   // import で読み込んだファイル
   imports: string[];
+  // 3次元として組み立てたか
+  space: boolean;
 }
 
 const RESERVED = new Set(['x', 'y', 't', ...Object.keys(CONSTANTS)]);
+const RESERVED_3D = new Set([...RESERVED, 'z']);
 const MAX_INSTANCES = 2000;
 
 type ExprStatement = Extract<Statement, { kind: 'expr' }>;
@@ -205,7 +212,9 @@ export function buildProgram(sourceFiles: SourceFile[], activeName: string, opti
     shaderError: null,
     words: [],
     imports: [],
+    space: !!options.space,
   };
+  const reserved = program.space ? RESERVED_3D : RESERVED;
   const byName = new Map(files.map((f) => [f.name, f]));
   const active = byName.get(activeName);
   if (!active) return program;
@@ -261,7 +270,7 @@ export function buildProgram(sourceFiles: SourceFile[], activeName: string, opti
     const fnsHere = new Set<string>();
     for (const p of parsedFiles.get(name)!.parsed) {
       try {
-        const handled = collectDefinition(p, fns, vars, fnsHere);
+        const handled = collectDefinition(p, fns, vars, fnsHere, reserved);
         if (!handled && isActive) others.push(p);
       } catch (e) {
         if (isActive) results.set(p.row.id, { status: 'error', message: errorMessage(e) });
@@ -364,7 +373,7 @@ export function buildProgram(sourceFiles: SourceFile[], activeName: string, opti
     const e = p.stmt.items[0];
     if (p.stmt.ops.length === 0 && e.k === 'call' && e.name === 'axes') {
       try {
-        const r = parseAxes(e.args, compiler);
+        const r = parseAxes(e.args, compiler, program.space);
         if (r.indices) program.axes = r.indices;
         if (r.rename) rename = r.rename;
         results.set(p.row.id, { status: 'definition', message: r.message });
@@ -511,15 +520,16 @@ function collectDefinition(
   fns: Map<string, FnDef & { file: string }>,
   vars: Map<string, VarDef & { file: string }>,
   fnsHere: Set<string>,
+  reserved: Set<string>,
 ): boolean {
   const { stmt, row, file } = p;
   if (stmt.ops.length !== 1 || stmt.ops[0] !== '=') return false;
   const [lhs, rhs] = stmt.items;
-  if (stmt.fors.length > 0 && (lhs.k === 'var' || lhs.k === 'apply') && !RESERVED.has(lhs.name)) {
+  if (stmt.fors.length > 0 && (lhs.k === 'var' || lhs.k === 'apply') && !reserved.has(lhs.name)) {
     throw new CompileError('定義の行には for を使えません');
   }
 
-  if (lhs.k === 'var' && !RESERVED.has(lhs.name)) {
+  if (lhs.k === 'var' && !reserved.has(lhs.name)) {
     const prev = vars.get(lhs.name) ?? fns.get(lhs.name);
     if (prev && prev.file === file) throw new CompileError(`"${lhs.name}" は既に定義されています`);
     fns.delete(lhs.name);
@@ -527,7 +537,7 @@ function collectDefinition(
     return true;
   }
 
-  if (lhs.k !== 'apply' || RESERVED.has(lhs.name)) return false;
+  if (lhs.k !== 'apply' || reserved.has(lhs.name)) return false;
   const sub = lhs.sub ?? [];
   const args = lhs.args ?? [];
   if (!args.every((a) => a.k === 'var')) return false;
@@ -742,7 +752,8 @@ function listValues(list: { items: Node[]; dotsAt: number | null }, c: Compiler)
 }
 
 // axes(u, v) … 横軸を u、縦軸を v にする。axes(1, 3) … 点の第1・第3成分を表示する
-function parseAxes(args: Node[], c: Compiler) {
+function parseAxes(args: Node[], c: Compiler, space: boolean) {
+  if (space) throw new CompileError('3次元では axes はまだ使えません（軸は x, y, z です）');
   if (args.length !== 2) throw new CompileError('axes の引数は2つです: axes(横軸, 縦軸)');
   const [a, b] = args;
   if (a.k === 'var' && b.k === 'var') {
@@ -781,6 +792,9 @@ function compileRow(
     if (deps.has('t')) program.animated = true;
     if (!row.hidden) program.plots.push(p);
   };
+  if (program.space && !(ops.length === 0 && items[0].k === 'call' && items[0].name === 'tone')) {
+    return compileRow3d(items, ops, range, c, base, push);
+  }
 
   if (ops.length === 0) {
     const e = items[0];
@@ -875,6 +889,59 @@ function compileRow(
   });
   push({ ...base(cost), kind: 'implicit', conds }, deps);
   return { kind: 'plot', message: ops.every((o) => o === '=') ? '陰関数' : '不等式' };
+}
+
+// 3次元（photon3D）の行の分類。描けるのは曲面 z = f(x, y)、点、空間曲線
+function compileRow3d(
+  items: Node[],
+  ops: CmpOp[],
+  range: ParamRange | null,
+  c: Compiler,
+  base: (cost: number) => PlotBase,
+  push: (p: Plot, deps: Set<string>) => void,
+): RowOutcome {
+  const surface = (body: Node): RowOutcome => {
+    const { fn, cost } = c.compileScalar(body, [], 'z = … の右辺');
+    push({ ...base(cost), kind: 'surface', fn }, c.dependencies(body));
+    return { kind: 'plot', message: '曲面 z = f(x, y)' };
+  };
+  const usage = '3次元で描けるのは、曲面 z = f(x, y)、点 (a, b, c)、空間曲線 (…) for 0 ≤ s ≤ 1 です';
+
+  if (ops.length === 0) {
+    const e = items[0];
+    const params: Param[] = range ? [{ name: range.name, offset: 0, dim: 1 }] : [];
+    const compiled = c.compile(e, params);
+    const dim = compiled.fns.length;
+    const deps = c.dependencies(e, range ? [range.name] : []);
+    if (compiled.pair) {
+      if (deps.size > 0) throw new Unsupported('3次元では複素数の式は描けません（Re、Im で実数にしてください）');
+      return { kind: 'value', value: evaluate(compiled) };
+    }
+    if (range) {
+      if (dim < 2 || dim > 3) throw new Unsupported('空間曲線は (a, b, c) の式に for 0 ≤ s ≤ 1 をつけて書きます');
+      if (deps.has('x') || deps.has('y')) throw new Unsupported('空間曲線の式に x, y は使えません');
+      push({ ...base(compiled.cost), kind: 'parametric', fns: compiled.fns, tMin: range.lo, tMax: range.hi }, deps);
+      return { kind: 'plot', message: `空間曲線（${fmt(range.lo)} ≤ ${range.name} ≤ ${fmt(range.hi)}）` };
+    }
+    if (dim >= 2) {
+      if (dim > 3) throw new Unsupported('3次元で描ける点は 3 次元までです');
+      if (deps.has('x') || deps.has('y')) throw new Unsupported(usage);
+      push({ ...base(compiled.cost), kind: 'point', fns: compiled.fns }, deps);
+      return { kind: 'plot', message: `${dim} 次元の点` };
+    }
+    // x, y（や t）の式はそのまま高さにして曲面を描く
+    if (deps.size > 0) return surface(e);
+    return { kind: 'value', value: compiled.fns[0](NaN, NaN, []) };
+  }
+
+  if (range) throw new Unsupported('連続した範囲の for（媒介変数表示）は、点 (a, b, c) の式にだけ使えます');
+  const isZ = (n: Node) => n.k === 'var' && n.name === 'z';
+  if (ops.length === 1 && ops[0] === '=') {
+    const [lhs, rhs] = items;
+    if (isZ(lhs)) return surface(rhs);
+    if (isZ(rhs)) return surface(lhs);
+  }
+  throw new Unsupported(usage);
 }
 
 function addField(program: Program, row: Row, compiled: Compiled, node: Node, deps: Set<string>) {

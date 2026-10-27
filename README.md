@@ -16,6 +16,8 @@
 - 計算の重さの表示、Web Worker での描画（重い式でも操作が止まらない）、タイムラプス、画像（PNG / CMYK TIFF）・動画（MP4 音つき / GIF）の書き出し、CMYK の色で表示するモード、オフライン
 - 行ごとのスタイル（色・線の太さと種類・塗り・点の形）、コメントの行とフォルダー、グラフの表示設定（格子・軸・背景）、t のキーボード操作、使える式をまとめたサンプル
 
+同じ式で 3 次元の図形（曲面 z = f(x, y)・点・空間曲線）を描く **photon3D**（`3d.html`）もあります（[docs/photon3d.md](docs/photon3d.md)）。
+
 ## 起動
 
 ```bash
@@ -23,7 +25,7 @@ npm install
 npm run dev
 ```
 
-ブラウザで http://localhost:5173 を開きます。インターネット接続は不要です（数式フォントも同梱）。
+ブラウザで http://localhost:5173 を開きます（photon3D は http://localhost:5173/3d.html）。インターネット接続は不要です（数式フォントも同梱）。
 
 ## ドキュメント
 
@@ -33,6 +35,7 @@ npm run dev
 | [docs/grammar.md](docs/grammar.md) | 式の書き方（すべての文法） |
 | [docs/roadmap.md](docs/roadmap.md) | これを自分で作るために勉強すること・やることのロードマップ |
 | [docs/techniques.md](docs/techniques.md) | 計算の工夫（区間演算・四分木・漸化式のループ・GPU・Worker など）の一覧 |
+| [docs/photon3d.md](docs/photon3d.md) | photon3D（3 次元）で描けるもの・操作・しくみ |
 
 ## コマンド
 
@@ -85,6 +88,13 @@ src/
   undo.ts              元に戻す / やり直しの履歴
   samples.ts           使える式をまとめたサンプルのファイル（フォルダーとコメントつき）
   video.ts             MP4（WebCodecs + mp4-muxer）・GIF（gifenc）の書き出しと、音のオフライン合成
+  usePrefersDark.ts    OS の明るい / 暗い画面の設定
+  space/               photon3D（3d.html から開く 3 次元版）
+    SpaceApp.tsx       全体の状態とレイアウト
+    SpaceCanvas.tsx    3 次元のグラフ（ドラッグで回転・ホイールで拡大）
+    scene.ts           プログラム → 描く図形
+    geometry.ts        カメラの行列・曲面の網目・曲線の分割
+    renderer3d.ts      WebGL2 での描画
 public/
   sw.js                オフライン用の Service Worker
 ```

@@ -1,0 +1,35 @@
+/* photon3D だけで使う見た目（ほかは photon の styles.css と同じ） */
+
+.space-canvas {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+}
+
+.space-canvas canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+/* ラベルのキャンバスが上にあり、ドラッグとホイールを受け取る */
+.space-labels {
+  cursor: grab;
+  touch-action: none;
+}
+
+.space-labels:active {
+  cursor: grabbing;
+}
+
+.space-failure {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  color: var(--error);
+  text-align: center;
+}
