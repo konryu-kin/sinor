@@ -133,6 +133,10 @@ export interface FnDef {
   general: FnBody | null;
   // 添字が数の行（初期値）。key は添字の値
   cases: (FnBody & { key: number[] })[];
+  // 有限の列（b_n = 1, 2, …, 10）なら項の数。添字は 1 から length まで
+  length?: number;
+  // 列の定義の左辺に書いた添字の名前（一般項の行がないときの表示用）
+  subNames?: string[];
 }
 
 export interface VarDef {
@@ -281,6 +285,9 @@ export class Compiler {
             if (f.general) walkBody(f.general);
             f.cases.forEach(walkBody);
           } else if (!f && !n.sub) {
+            walk({ k: 'var', name: n.name });
+          } else if (!f && n.sub?.length === 1 && !n.args) {
+            // 添字で成分を取り出す p_1: 元の点に依存する
             walk({ k: 'var', name: n.name });
           }
           return;
@@ -433,6 +440,23 @@ export class Compiler {
     // 添字は数でなければならない（初期値と比べるため）
     if (dims.slice(0, def.subCount).some((d) => d !== 1)) throw new ShapeError('添字には実数を書いてください（点や複素数は使えません）');
     return dims as number[];
+  }
+
+  // 名前が有限の列（b_n = 1, 2, …, 10）なら、その項の数。変数として定義されていればそちらが優先
+  listLength(name: string): number | null {
+    if (this.vars.has(name)) return null;
+    return this.fns.get(fnKey(name, 1))?.length ?? null;
+  }
+
+  // len(…) の値: 有限の列なら項の数、点なら成分の数
+  lengthOf(arg: Node, params: Param[]): number {
+    if (arg.k === 'var' && !findParam(params, arg.name)) {
+      const len = this.listLength(arg.name);
+      if (len !== null) return len;
+    }
+    const s = this.shape(arg, params);
+    if (s !== null && s >= 2) return s;
+    throw new ShapeError('len は、有限の列（b_n = 1, 2, 3 のように項を並べた列）か点に使います');
   }
 
   // i が虚数単位か。引数（∑ の添字など）や自分で定義した変数 i があれば、そちらが優先
@@ -754,6 +778,12 @@ export class Compiler {
           const unit: C = [0, 1];
           return fromPair(() => unit, 0);
         }
+        // 列の名前だけを定義の中などに書いたとき
+        if (this.listLength(node.name) !== null) {
+          throw new CompileError(
+            `${node.name} は列です。項は ${node.name}_n のように添字で取り出してください（式の行に ${node.name} だけ書くと、全部の項で描けます）`,
+          );
+        }
         if (this.fns.has(node.name)) throw new CompileError(`"${node.name}" は関数です。${node.name}(…) のように呼んでください`);
         throw new CompileError(`"${node.name}" が定義されていません`);
       }
@@ -830,6 +860,11 @@ export class Compiler {
       }
 
       case 'call': {
+        // len(b): 有限の列の項の数、点の成分の数（列や点を値にせず、長さだけを数にする）
+        if (node.name === 'len' && node.args.length === 1) {
+          const len = this.lengthOf(node.args[0], params);
+          return one(() => len);
+        }
         const b = BUILTINS[node.name];
         if (!b) throw new CompileError(`"${node.name}" はこの場所では使えません`);
         const args = node.args.map((a) => this.compile(a, params));
@@ -956,9 +991,28 @@ export class Compiler {
       }
 
       case 'member': {
+        // 添字で取り出す p_k は、まだ定義されていない名前なら「数列がない」と伝える
+        if (node.at && node.a.k === 'var' && !findParam(params, node.a.name) && !this.vars.has(node.a.name)) {
+          throw new CompileError(`数列 ${node.a.name}_{…}（添字 1 個）が定義されていません`);
+        }
         const a = this.compile(node.a, params);
         if (a.pair) throw new ShapeError('複素数の実部・虚部は Re z、Im z で取り出してください');
-        if (a.fns.length === 1) throw new ShapeError('.x などの成分は点にだけ使えます');
+        if (a.fns.length === 1) throw new ShapeError(node.at ? '数には添字をつけられません（点や列にだけ使えます）' : '.x などの成分は点にだけ使えます');
+        if (node.at) {
+          // p_k: 1 から数えた k 番目の成分。範囲外や整数でない k は未定義
+          const fs = a.fns;
+          if (node.at.k === 'num') {
+            const k = node.at.v;
+            const f = Number.isInteger(k) && k >= 1 && k <= fs.length ? fs[k - 1] : () => NaN;
+            return { fns: [f], cost: a.cost };
+          }
+          const at = this.compileScalar(node.at, params, '添字');
+          const ix = at.fn;
+          return one((x, y, p) => {
+            const k = ix(x, y, p);
+            return k >= 1 && k <= fs.length && k === Math.floor(k) ? fs[k - 1](x, y, p) : NaN;
+          }, a.cost + at.cost + 2);
+        }
         if (node.index >= a.fns.length) throw new ShapeError(`${dimText(a.fns.length)}に .${'xyzw'[node.index]} はありません`);
         return { fns: [a.fns[node.index]], cost: a.cost };
       }
@@ -1146,6 +1200,7 @@ export class Compiler {
   }
 
   // f(x) が関数呼び出しか掛け算かを決める
+  // f(x) が関数呼び出しか、ほかの式に書き換えるもの（掛け算、添字で成分を取り出す）かを決める
   resolveApply(node: Extract<Node, { k: 'apply' }>):
     | { kind: 'call'; key: string; def: FnDef; args: Node[] }
     | { kind: 'multiply'; node: Node } {
@@ -1157,6 +1212,10 @@ export class Compiler {
         // 関数でなければ掛け算: a(x+1) → a * (x+1)、k(1, 2) → k * (1, 2)
         const b: Node = node.args.length === 1 ? node.args[0] : { k: 'tuple', items: node.args };
         return { kind: 'multiply', node: { k: 'bin', op: '*', a: { k: 'var', name: node.name }, b } };
+      }
+      // 点 p = (a, b, c) の p_1 = a、p_2 = b、…（添字で成分を取り出す）
+      if (node.sub && !node.args && subCount === 1) {
+        return { kind: 'multiply', node: { k: 'member', a: { k: 'var', name: node.name }, index: 0, at: node.sub[0] } };
       }
       if (node.sub) throw new CompileError(`数列 ${node.name}_{…}（添字 ${subCount} 個）が定義されていません`);
       throw new CompileError(`"${node.name}" は関数として定義されていません`);
@@ -1510,6 +1569,10 @@ export class Compiler {
       }
 
       case 'call': {
+        if (node.name === 'len' && node.args.length === 1) {
+          const len = iv.point(this.lengthOf(node.args[0], params));
+          return [() => len];
+        }
         const args = node.args.map((a) => this.compileInterval(a, params));
         if (args.length === 1 && args[0].pair) {
           const pa = args[0].pair;
@@ -1624,7 +1687,24 @@ export class Compiler {
         return node.items.map((n) => this.compileInterval(n, params)[0]);
 
       case 'member':
-        return [this.compileInterval(node.a, params)[node.index]];
+        {
+          const a = this.compileInterval(node.a, params);
+          if (!node.at) return [a[node.index]];
+          // p_k: k が1点の整数ならその成分。範囲なら、ありうる成分をすべて合わせる
+          const at = this.compileInterval(node.at, params)[0];
+          return [
+            (x, y, p) => {
+              const k = at(x, y, p);
+              if (k.def === 0) return iv.EMPTY;
+              if (k.lo === k.hi && k.def === 2) {
+                return Number.isInteger(k.lo) && k.lo >= 1 && k.lo <= a.length ? a[k.lo - 1](x, y, p) : iv.EMPTY;
+              }
+              const cands: Iv[] = [];
+              for (let i = Math.max(1, Math.ceil(k.lo)); i <= Math.min(a.length, Math.floor(k.hi)); i++) cands.push(a[i - 1](x, y, p));
+              return cands.length > 0 ? union(cands, false) : iv.EMPTY;
+            },
+          ];
+        }
 
       case 'bigop': {
         // 開始と終わりが1点に決まるときだけ、区間のまま足し上げる
@@ -1806,7 +1886,7 @@ function mapChildren(n: Node, f: (c: Node) => Node): Node {
     case 'neg':
       return { ...n, a: f(n.a) };
     case 'member':
-      return { ...n, a: f(n.a) };
+      return n.at ? { ...n, a: f(n.a), at: f(n.at) } : { ...n, a: f(n.a) };
     case 'call':
       return { ...n, args: n.args.map(f) };
     case 'apply':
@@ -1833,8 +1913,9 @@ function childrenOf(n: Node): Node[] {
     case 'bin':
       return [n.a, n.b];
     case 'neg':
-    case 'member':
       return [n.a];
+    case 'member':
+      return n.at ? [n.a, n.at] : [n.a];
     case 'call':
       return n.args;
     case 'piecewise':
@@ -1849,7 +1930,7 @@ function childrenOf(n: Node): Node[] {
 export function displayName(def: FnDef): string {
   if (def.subCount === 0) return def.name;
   // 一般項の行があれば、その添字の変数名で表示する（a_{n}）
-  const subs = def.general ? def.general.params.slice(0, def.subCount) : Array(def.subCount).fill('…');
+  const subs = def.general ? def.general.params.slice(0, def.subCount) : def.subNames ?? Array(def.subCount).fill('…');
   return `${def.name}_{${subs.join(',')}}`;
 }
 

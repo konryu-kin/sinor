@@ -25,8 +25,9 @@ export type Node =
   | { k: 'piecewise'; branches: { cond: Cond; value: Node }[]; otherwise: Node | null }
   // 点・組 (a, b, c)
   | { k: 'tuple'; items: Node[] }
-  // 点の成分 P.x（index = 0）、P.y（1）、P.z（2）、P.w（3）
-  | { k: 'member'; a: Node; index: number }
+  // 点の成分 P.x（index = 0）、P.y（1）、P.z（2）、P.w（3）。
+  // at があれば添字で取り出す成分（p_k の k、1 から数える。index は使わない）
+  | { k: 'member'; a: Node; index: number; at?: Node }
   // ∑_{v=lo}^{hi} body、∏_{v=lo}^{hi} body（v は整数で lo から hi まで）
   | { k: 'bigop'; op: 'sum' | 'prod'; v: string; lo: Node; hi: Node; body: Node }
   // ∫_{lo}^{hi} body dv（数値積分）
@@ -54,6 +55,8 @@ export type Statement =
       ops: CmpOp[];
       withs: { name: string; value: Node }[];
       fors: ForClause[];
+      // 右辺がカンマで区切った列のとき（b_n = 1, 2, 3, ..., 10）。items[1] はその最初の項
+      rhsList?: ListSpec;
     }
   | { kind: 'import'; file: string }
   // 行頭が with / for の行は、前の行の続きとして扱う
@@ -84,7 +87,7 @@ export function children(n: Node): Node[] {
     case 'tuple':
       return n.items;
     case 'member':
-      return [n.a];
+      return n.at ? [n.a, n.at] : [n.a];
     case 'bigop':
     case 'integral':
       return [n.lo, n.hi, n.body];
@@ -132,7 +135,7 @@ export function substitute(n: Node, map: Map<string, Node>, shadow: string[] = [
     case 'tuple':
       return { ...n, items: n.items.map(s) };
     case 'member':
-      return { ...n, a: s(n.a) };
+      return n.at ? { ...n, a: s(n.a), at: s(n.at) } : { ...n, a: s(n.a) };
     case 'bigop':
     case 'integral':
       // 添字・積分変数は、本体の中では置き換えない

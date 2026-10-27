@@ -35,6 +35,8 @@ const BASE_SHORTCUTS: Record<string, string> = {
   Im: '\\operatorname{Im}',
   conj: '\\operatorname{conj}',
   arg: '\\arg',
+  // 列・点の長さ
+  len: '\\operatorname{len}',
 };
 
 // 選択範囲の四角（.ML__selection）を、全部を囲む1つの四角にまとめる

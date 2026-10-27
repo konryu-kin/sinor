@@ -373,6 +373,7 @@ ${body}
         break;
       }
       case 'call': {
+        if (node.name === 'len' && node.args.length === 1) return [lit(this.c.lengthOf(node.args[0], params))];
         const parts = node.args.map((a) => this.expr(a, params));
         if (parts.length === 1 && parts[0].complex) {
           const v = parts[0][0];
@@ -440,8 +441,19 @@ ${body}
       }
       case 'tuple':
         return node.items.map((n) => this.scalar(n, params));
-      case 'member':
-        return [this.expr(node.a, params)[node.index]];
+      case 'member': {
+        const a = this.expr(node.a, params);
+        if (!node.at) return [a[node.index]];
+        // p_k: 1 から数えた k 番目の成分（範囲外は未定義）
+        if (node.at.k === 'num') {
+          const k = node.at.v;
+          return [Number.isInteger(k) && k >= 1 && k <= a.length ? a[k - 1] : 'P_NAN'];
+        }
+        const at = this.scalar(node.at, params);
+        let out = 'P_NAN';
+        for (let i = a.length - 1; i >= 0; i--) out = `(${at} == ${lit(i + 1)} ? ${a[i]} : ${out})`;
+        return [out];
+      }
       case 'bigop':
       case 'integral':
         return this.loopHelper(node, params);

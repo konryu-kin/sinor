@@ -24,7 +24,8 @@ const GREEK = new Set([
 const CMP_OPS = new Set(['=', '<', '>', '<=', '>=', '!=']);
 const TEXT_CMDS = new Set(['operatorname', 'mathrm', 'text', 'textrm', 'mathit']);
 // \operatorname{Re} などで書く複素数の関数（名前 → 関数）
-const COMPLEX_WORDS: Record<string, string> = { Re: 're', Im: 'im', re: 're', im: 'im', arg: 'arg', conj: 'conj' };
+// （列・点の長さ len もここで読む）
+const COMPLEX_WORDS: Record<string, string> = { Re: 're', Im: 'im', re: 're', im: 'im', arg: 'arg', conj: 'conj', len: 'len' };
 const KEYWORDS = ['with', 'for'] as const;
 
 export class ParseError extends Error {}
@@ -179,6 +180,26 @@ class Parser {
       ops.push((this.next() as { v: CmpOp }).v);
       items.push(this.expr());
     }
+    // 右辺がカンマで区切った列: b_n = 1, 2, 3, ..., 10、P_n = (1, 2), (3, 4)
+    let rhsList: ListSpec | undefined;
+    if (ops.length === 1 && ops[0] === '=' && (this.isSym(',') || this.isSym('...'))) {
+      const list: Node[] = [items[1]];
+      let dotsAt: number | null = null;
+      while (this.isSym(',') || this.isSym('...')) {
+        if (this.isSym('...')) {
+          if (dotsAt !== null) throw new ParseError('「...」は1つの列に1回だけ書けます');
+          this.next();
+          dotsAt = list.length;
+          if (this.isSym(',')) this.next();
+          list.push(this.expr());
+          continue;
+        }
+        this.next();
+        if (this.isSym('...')) continue;
+        list.push(this.expr());
+      }
+      rhsList = { items: list, dotsAt };
+    }
 
     const withs: { name: string; value: Node }[] = [];
     const fors: ForClause[] = [];
@@ -193,7 +214,7 @@ class Parser {
 
     const rest = this.peek();
     if (rest.t !== 'eof') throw new ParseError(`余分な ${describe(rest)} があります`);
-    return { kind: 'expr', items, ops, withs, fors };
+    return rhsList ? { kind: 'expr', items, ops, withs, fors, rhsList } : { kind: 'expr', items, ops, withs, fors };
   }
 
   private importStatement(): Statement {

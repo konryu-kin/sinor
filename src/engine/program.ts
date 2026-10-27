@@ -5,7 +5,7 @@
 //   4. 残りの行を「何を描くか」に分類する（陽関数、陰関数、点、色、音 …）
 //   5. 描画する式をコンパイルする
 
-import { bin, fnKey, num, substitute, type CmpOp, type Node, type Statement } from './ast';
+import { bin, children, fnKey, num, substitute, type CmpOp, type ListSpec, type Node, type Statement } from './ast';
 import { CONSTANTS } from './builtins';
 import {
   CompileError,
@@ -286,8 +286,37 @@ export function buildProgram(sourceFiles: SourceFile[], activeName: string, opti
         continue;
       }
     }
+    // 有限の点の列（P_n = (1, 2), (3, 4)）は、全部の点を描く（点の定義 P = (1, 2) と同じ）
+    let isPoints = false;
+    if (def.length && def.subCount === 1 && def.argCount === 0) {
+      try {
+        const shape = compiler.fnShape(def.key, [1]);
+        if (shape !== null && shape >= 2) {
+          isPoints = true;
+          const row = active.rows.find((r) => r.id === rowIds[0]);
+          if (row && !row.hidden) {
+            for (let k = 1; k <= def.length; k++) {
+              const term = compiler.compile({ k: 'apply', name: def.name, sub: [num(k)], args: null }, []);
+              if (compiler.dependencies({ k: 'apply', name: def.name, sub: [num(k)], args: null }).has('t')) program.animated = true;
+              program.plots.push({
+                rowId: row.id,
+                color: row.color,
+                style: resolveStyle(row.style),
+                cost: term.cost,
+                runtime: { error: null },
+                kind: 'point',
+                fns: term.fns,
+              });
+            }
+          }
+        }
+      } catch (e) {
+        for (const id of rowIds) results.set(id, { status: 'error', message: errorMessage(e) });
+        continue;
+      }
+    }
     for (const id of rowIds) {
-      if (!results.has(id)) results.set(id, { status: 'definition', message: describeFn(def) });
+      if (!results.has(id)) results.set(id, { status: 'definition', message: describeFn(def, isPoints) });
     }
   }
   const rowsById = new Map(active.rows.map((r) => [r.id, r]));
@@ -350,7 +379,7 @@ export function buildProgram(sourceFiles: SourceFile[], activeName: string, opti
   // 5. 描画する行を分類してコンパイルする
   for (const p of plotRows) {
     try {
-      const instances = expandFor(p.stmt, compiler);
+      const instances = expandLists(expandFor(p.stmt, compiler), compiler);
       const range = paramRange(p.stmt, compiler);
       const values: Value[] = [];
       let message = '';
@@ -471,7 +500,10 @@ function applyWith(stmt: ExprStatement): ExprStatement {
     stmt.ops.length === 1 && stmt.ops[0] === '=' && lhs.k === 'apply'
       ? [...(lhs.sub ?? []), ...(lhs.args ?? [])].flatMap((a) => (a.k === 'var' ? [a.name] : []))
       : [];
-  return { ...stmt, items: stmt.items.map((n, i) => (i === 0 && shadow.length ? n : substitute(n, map, shadow))) };
+  const items = stmt.items.map((n, i) => (i === 0 && shadow.length ? n : substitute(n, map, shadow)));
+  // 右辺が列なら、列のすべての項に with を入れる
+  const rhsList = stmt.rhsList && { ...stmt.rhsList, items: stmt.rhsList.items.map((n) => substitute(n, map, shadow)) };
+  return rhsList ? { ...stmt, items, rhsList } : { ...stmt, items };
 }
 
 // 定義の行なら fns / vars に登録して true を返す
@@ -516,6 +548,16 @@ function collectDefinition(
     throw new CompileError(`${displayName(def)} の括弧の引数の数が、他の行の定義と違います`);
   }
 
+  // 列の定義 b_n = 1, 2, 3（添字 1 から順に項を並べる）
+  if (stmt.rhsList) {
+    if (sub.length !== 1 || sub[0].k !== 'var') {
+      throw new CompileError('カンマで区切った列は、b_n = 1, 2, 3 のように添字が1つの定義の右辺に書いてください');
+    }
+    if (def.general || def.cases.length > 0) throw new CompileError(`${displayName(def)} は既に定義されています`);
+    defineList(def, sub[0].name, argParams, stmt.rhsList, row.id);
+    return true;
+  }
+
   if (sub.every((s) => s.k === 'var')) {
     if (def.general) throw new CompileError(`${displayName(def)} は既に定義されています`);
     const params = [...sub.map((s) => (s as { name: string }).name), ...argParams];
@@ -535,12 +577,105 @@ function collectDefinition(
   throw new CompileError('定義の左辺の添字は、すべて変数か、すべて数にしてください');
 }
 
-function describeFn(def: FnDef): string {
+// 列の項の数の上限（... で書いた等差数列）
+const MAX_LIST = 1_000_000;
+
+// 数で書かれた項の値（-3 も）。数でなければ null
+const constNum = (n: Node): number | null => (n.k === 'num' ? n.v : n.k === 'neg' && n.a.k === 'num' ? -n.a.v : null);
+
+// 列の定義を、添字 1, 2, … の初期値の行（... があれば等差数列の一般項）にする
+function defineList(def: FnDef, n: string, argParams: string[], list: ListSpec, rowId: string) {
+  const { items, dotsAt } = list;
+  def.subNames = [n];
+  if (dotsAt === null) {
+    // 初期値の行では添字は引数ではないので、引数の位置を空けておく
+    const params = ['#0', ...argParams];
+    items.forEach((body, i) => def.cases.push({ key: [i + 1], params, body, rowId }));
+    def.length = items.length;
+    return;
+  }
+  // 1, 2, 3, ..., 10: 「...」の前の項の差で、最後の値まで続ける
+  const usage = '「...」を使う列は、1, 2, 3, ..., 10 のように数を並べて、最後の値で終わらせてください';
+  const vals = items.map(constNum);
+  if (vals.some((v) => v === null) || items.length - dotsAt !== 1) throw new CompileError(usage);
+  const before = vals.slice(0, dotsAt) as number[];
+  const end = vals[dotsAt]!;
+  const first = before[0];
+  const d = before.length >= 2 ? before[1] - before[0] : end >= first ? 1 : -1;
+  const close = (a: number, b: number) => Math.abs(a - b) <= 1e-9 * Math.max(1, Math.abs(a), Math.abs(b));
+  if (d === 0 || !before.every((v, i) => close(v, first + i * d))) throw new CompileError('「...」の前の項は、同じ差で増える（減る）ように並べてください');
+  const count = Math.round((end - first) / d) + 1;
+  if (count < before.length || !close(first + (count - 1) * d, end)) {
+    throw new CompileError(`終わりの値 ${end} が、${first} から ${d} ずつ進む列の項になっていません`);
+  }
+  if (count > MAX_LIST) throw new CompileError(`列の項が多すぎます（${MAX_LIST} 項まで）`);
+  // 一般項: 添字が 1 から count までの整数なら first + (n − 1)d、それ以外は未定義
+  const v: Node = { k: 'var', name: n };
+  const inRange: Node = {
+    k: 'piecewise',
+    branches: [{ cond: { items: [num(1), v, num(count)], ops: ['<=', '<='] }, value: bin('+', num(first), bin('*', bin('-', v, num(1)), num(d))) }],
+    otherwise: null,
+  };
+  const body: Node = {
+    k: 'piecewise',
+    branches: [{ cond: { items: [{ k: 'call', name: 'floor', args: [v] }, v], ops: ['='] }, value: inRange }],
+    otherwise: null,
+  };
+  def.general = { params: [n, ...argParams], body, rowId };
+  def.length = count;
+}
+
+// 式の行に列の名前だけ（b）が書かれていたら、for と同じように項ごとに展開する（b → b_1, b_2, …）。
+// y = b なら横線を項の数だけ、b^2 なら各項の2乗の値の一覧。点の列 P なら全部の点を描く。
+// 複数の列があれば同じ番号の項どうしを組にして、短い方の長さに合わせる
+function expandLists(instances: Node[][], c: Compiler): Node[][] {
+  const out: Node[][] = [];
+  for (const inst of instances) {
+    const lists = new Map<string, number>();
+    for (const n of inst) collectBareLists(n, c, [], lists);
+    if (lists.size === 0) {
+      out.push(inst);
+      continue;
+    }
+    const len = Math.min(...lists.values());
+    if (out.length + len > MAX_INSTANCES) throw new CompileError(`列が長すぎます（${MAX_INSTANCES} 個まで描けます）`);
+    for (let k = 1; k <= len; k++) {
+      const map = new Map<string, Node>([...lists.keys()].map((name) => [name, { k: 'apply', name, sub: [num(k)], args: null }]));
+      out.push(inst.map((n) => substitute(n, map)));
+    }
+  }
+  return out;
+}
+
+// 式の中の「添字のない列の名前」と、その列の長さを集める。∑ の添字などで隠れた名前と、len(b) の中は除く
+function collectBareLists(n: Node, c: Compiler, bound: string[], out: Map<string, number>) {
+  if (n.k === 'var') {
+    const len = bound.includes(n.name) ? null : c.listLength(n.name);
+    if (len !== null) out.set(n.name, len);
+    return;
+  }
+  if (n.k === 'call' && n.name === 'len') return;
+  if (n.k === 'bigop' || n.k === 'integral') {
+    collectBareLists(n.lo, c, bound, out);
+    collectBareLists(n.hi, c, bound, out);
+    collectBareLists(n.body, c, [...bound, n.v], out);
+    return;
+  }
+  if (n.k === 'deriv' && n.at) {
+    collectBareLists(n.at, c, bound, out);
+    collectBareLists(n.body, c, [...bound, n.v], out);
+    return;
+  }
+  for (const ch of children(n)) collectBareLists(ch, c, bound, out);
+}
+
+function describeFn(def: FnDef, isPoints = false): string {
   const name = displayName(def);
   if (def.subCount > 0) {
-    const kind = def.argCount > 0 ? '関数列' : '数列';
-    const cases = def.cases.length > 0 ? `（初期値 ${def.cases.length} 個）` : '';
-    return `${kind} ${name}${cases}`;
+    const kind = def.argCount > 0 ? '関数列' : isPoints ? '点列' : '数列';
+    // 有限の列は項の数、漸化式は初期値の数
+    const extra = def.length ? `（${def.length} 項）` : def.cases.length > 0 ? `（初期値 ${def.cases.length} 個）` : '';
+    return `${kind} ${name}${extra}`;
   }
   return `関数 ${def.name}(${def.general?.params.join(', ') ?? ''})`;
 }
