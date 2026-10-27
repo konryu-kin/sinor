@@ -71,6 +71,11 @@ export const BUILTINS: Record<string, Builtin> = {
   gcd: { arity: 2, cost: 20, fn: gcd },
   lcm: { arity: 2, cost: 20, fn: (a, b) => (a === 0 || b === 0 ? 0 : Math.abs(a * b) / gcd(a, b)) },
   binom: { arity: 2, cost: 20, fn: binom },
+  // 複素数の実部・虚部・共役・偏角（実数を渡したときの値。複素数はコンパイラが別に計算する）
+  re: { arity: 1, cost: 0, fn: (x) => x },
+  im: { arity: 1, cost: 0, fn: (x) => (x === x ? 0 : NaN) },
+  conj: { arity: 1, cost: 0, fn: (x) => x },
+  arg: { arity: 1, cost: 1, fn: (x) => Math.atan2(0, x) },
 };
 
 // 最大公約数（整数でなければ未定義）

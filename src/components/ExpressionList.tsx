@@ -1,8 +1,11 @@
-import { useState } from 'react';
-import type { Row, RowResult, Value } from '../engine/program';
+import { useEffect, useRef, useState } from 'react';
+import { folderOf, type Row, type RowResult, type Value } from '../engine/program';
 import type { RowStyle } from '../engine/style';
+import { formatComplex } from '../engine/complex';
 import { MathInput } from './MathInput';
 import { StylePopover } from './StylePopover';
+
+export type RowKind = 'expr' | 'note' | 'folder';
 
 interface Props {
   rows: Row[];
@@ -18,67 +21,219 @@ interface Props {
   onToggleHidden: (id: string) => void;
   onStyleChange: (id: string, color: string, style: RowStyle | undefined) => void;
   onFocus: (id: string) => void;
-  onAdd: () => void;
+  onAdd: (kind: RowKind) => void;
+  // フォルダーを開く / 閉じる
+  onToggleCollapsed: (id: string) => void;
+  // 行をすぐ上のフォルダーに入れる / フォルダーから出す
+  onToggleInFolder: (id: string) => void;
 }
 
 export function ExpressionList(props: Props) {
   // スタイルのメニューを開いている行
   const [styling, setStyling] = useState<string | null>(null);
+  const folders = folderOf(props.rows);
+  // フォルダーごとの中身の数
+  const counts = new Map<string, number>();
+  for (const f of folders) if (f) counts.set(f.id, (counts.get(f.id) ?? 0) + 1);
+
   return (
     <div className="expr-list">
-      {props.rows.map((row, i) => (
-        <div key={row.id} className={'expr-row' + (props.focusId === row.id ? ' focused' : '')}>
-          <div className="expr-gutter">
-            <span className="expr-index">{i + 1}</span>
+      {props.rows.map((row, i) => {
+        const folder = folders[i];
+        // 閉じたフォルダーの中身は出さない（行番号は飛ぶ）
+        if (folder?.collapsed) return null;
+        // すぐ上の行がフォルダーかその中身なら、この行をフォルダーに入れられる
+        const prev = props.rows[i - 1];
+        const canEnter = !folder && row.kind !== 'folder' && !!prev && (prev.kind === 'folder' || !!folders[i - 1]);
+        const focused = props.focusId === row.id;
+        const cls = ['expr-row', focused && 'focused', folder && 'in-folder', row.kind && `${row.kind}-row`].filter(Boolean).join(' ');
+        const label = `${i + 1} 行目`;
+        return (
+          <div key={row.id} className={cls}>
+            <div className="expr-gutter">
+              <span className="expr-index">{i + 1}</span>
+              {!props.readOnly && !row.kind && (
+                <button className="expr-style" title="スタイル（色・線・点）" onClick={() => setStyling(styling === row.id ? null : row.id)}>
+                  ◐
+                </button>
+              )}
+              {!props.readOnly && (folder || canEnter) && (
+                <button
+                  className="expr-style"
+                  title={folder ? 'フォルダーから出す' : 'すぐ上のフォルダーに入れる'}
+                  aria-label={folder ? `${label}をフォルダーから出す` : `${label}をフォルダーに入れる`}
+                  onClick={() => props.onToggleInFolder(row.id)}
+                >
+                  {folder ? '⇤' : '⇥'}
+                </button>
+              )}
+              {styling === row.id && (
+                <StylePopover
+                  color={row.color}
+                  style={row.style}
+                  onChange={(color, style) => props.onStyleChange(row.id, color, style)}
+                  onClose={() => setStyling(null)}
+                />
+              )}
+            </div>
+
+            {row.kind === 'folder' ? (
+              <>
+                <button
+                  className="folder-toggle"
+                  title={row.collapsed ? '開く' : '閉じる'}
+                  aria-label={row.collapsed ? `${label}のフォルダーを開く` : `${label}のフォルダーを閉じる`}
+                  aria-expanded={!row.collapsed}
+                  onClick={() => props.onToggleCollapsed(row.id)}
+                >
+                  <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true" style={{ transform: row.collapsed ? 'rotate(-90deg)' : undefined }}>
+                    <path d="M2.5 4 L6 7.5 L9.5 4" fill="none" stroke="currentColor" strokeWidth="1.6" />
+                  </svg>
+                </button>
+                <button
+                  className={'folder-eye' + (row.hidden ? ' hidden' : '')}
+                  title={row.hidden ? '中の式を表示する' : '中の式をまとめて非表示にする'}
+                  aria-label={row.hidden ? `${label}のフォルダーの中を表示する` : `${label}のフォルダーの中を非表示にする`}
+                  disabled={props.readOnly}
+                  onClick={() => props.onToggleHidden(row.id)}
+                >
+                  <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
+                    <path d="M1.5 4 V12.5 H14.5 V5.5 H7.5 L6 4 Z" fill={row.hidden ? 'none' : 'currentColor'} stroke="currentColor" strokeWidth="1.3" strokeLinejoin="round" />
+                  </svg>
+                </button>
+                <div className="expr-body">
+                  <PlainInput
+                    className="folder-title"
+                    value={row.latex}
+                    placeholder="フォルダー"
+                    label={`${label}のフォルダーの名前`}
+                    focused={focused}
+                    readOnly={props.readOnly}
+                    onChange={(v) => props.onChange(row.id, v)}
+                    onEnter={() => props.onInsertAfter(row.id)}
+                    onDeleteEmpty={() => props.onDelete(row.id)}
+                    onFocus={() => props.onFocus(row.id)}
+                  />
+                  <div className="expr-note">{counts.get(row.id) ?? 0} 行{row.hidden ? '・非表示' : ''}</div>
+                </div>
+              </>
+            ) : row.kind === 'note' ? (
+              <div className="expr-body">
+                <PlainInput
+                  className="note-text"
+                  multiline
+                  value={row.latex}
+                  placeholder="コメント"
+                  label={`${label}のコメント`}
+                  focused={focused}
+                  readOnly={props.readOnly}
+                  onChange={(v) => props.onChange(row.id, v)}
+                  onEnter={() => props.onInsertAfter(row.id)}
+                  onDeleteEmpty={() => props.onDelete(row.id)}
+                  onFocus={() => props.onFocus(row.id)}
+                />
+              </div>
+            ) : (
+              <>
+                <button
+                  className={'expr-color' + (row.hidden ? ' hidden' : '')}
+                  style={{ '--c': row.color } as React.CSSProperties}
+                  title={row.hidden ? '表示する' : '非表示にする'}
+                  aria-label={row.hidden ? `${label}を表示する` : `${label}を非表示にする`}
+                  disabled={props.readOnly}
+                  onClick={() => props.onToggleHidden(row.id)}
+                />
+                <div className="expr-body">
+                  <MathInput
+                    value={row.latex}
+                    focused={focused}
+                    readOnly={props.readOnly}
+                    words={props.words}
+                    onChange={(latex) => props.onChange(row.id, latex)}
+                    onEnter={() => props.onInsertAfter(row.id)}
+                    onDeleteEmpty={() => props.onDelete(row.id)}
+                    onFocus={() => props.onFocus(row.id)}
+                  />
+                  <ResultLine result={props.results.get(row.id)} warning={props.warnings.get(row.id)} />
+                </div>
+              </>
+            )}
             {!props.readOnly && (
-              <button className="expr-style" title="スタイル（色・線・点）" onClick={() => setStyling(styling === row.id ? null : row.id)}>
-                ◐
+              <button
+                className="expr-delete"
+                title={row.kind === 'folder' ? 'フォルダーを削除（中の式は残ります）' : '削除'}
+                aria-label={`${label}を削除`}
+                onClick={() => props.onDelete(row.id)}
+              >
+                ×
               </button>
             )}
-            {styling === row.id && (
-              <StylePopover
-                color={row.color}
-                style={row.style}
-                onChange={(color, style) => props.onStyleChange(row.id, color, style)}
-                onClose={() => setStyling(null)}
-              />
-            )}
           </div>
-          <button
-            className={'expr-color' + (row.hidden ? ' hidden' : '')}
-            style={{ '--c': row.color } as React.CSSProperties}
-            title={row.hidden ? '表示する' : '非表示にする'}
-            aria-label={row.hidden ? `${i + 1} 行目を表示する` : `${i + 1} 行目を非表示にする`}
-            disabled={props.readOnly}
-            onClick={() => props.onToggleHidden(row.id)}
-          />
-          <div className="expr-body">
-            <MathInput
-              value={row.latex}
-              focused={props.focusId === row.id}
-              readOnly={props.readOnly}
-              words={props.words}
-              onChange={(latex) => props.onChange(row.id, latex)}
-              onEnter={() => props.onInsertAfter(row.id)}
-              onDeleteEmpty={() => props.onDelete(row.id)}
-              onFocus={() => props.onFocus(row.id)}
-            />
-            <ResultLine result={props.results.get(row.id)} warning={props.warnings.get(row.id)} />
-          </div>
-          {!props.readOnly && (
-            <button className="expr-delete" title="削除" onClick={() => props.onDelete(row.id)}>
-              ×
-            </button>
-          )}
-        </div>
-      ))}
+        );
+      })}
       {!props.readOnly && (
-        <button className="expr-add" onClick={props.onAdd}>
-          ＋ 式を追加
-        </button>
+        <div className="expr-adds">
+          <button className="expr-add" onClick={() => props.onAdd('expr')}>
+            ＋ 式
+          </button>
+          <button className="expr-add" onClick={() => props.onAdd('note')} title="計算しないメモの行">
+            ＋ コメント
+          </button>
+          <button className="expr-add" onClick={() => props.onAdd('folder')} title="式をまとめて開閉・表示の切り替えができる">
+            ＋ フォルダー
+          </button>
+        </div>
       )}
     </div>
   );
+}
+
+// コメントとフォルダーの名前の入力欄。式の欄と同じく、Enter で次の行、空の欄で Backspace で行を消す。
+// コメントは Shift+Enter で改行でき、中身に合わせて高さが変わる
+function PlainInput(p: {
+  className: string;
+  value: string;
+  placeholder: string;
+  label: string;
+  focused: boolean;
+  readOnly?: boolean;
+  multiline?: boolean;
+  onChange: (v: string) => void;
+  onEnter: () => void;
+  onDeleteEmpty: () => void;
+  onFocus: () => void;
+}) {
+  const ref = useRef<HTMLTextAreaElement & HTMLInputElement>(null);
+  useEffect(() => {
+    if (p.focused && ref.current && document.activeElement !== ref.current) ref.current.focus();
+  }, [p.focused]);
+  // コメントは中身の行数に合わせて高さを変える
+  useEffect(() => {
+    const el = ref.current;
+    if (!p.multiline || !el) return;
+    el.style.height = 'auto';
+    el.style.height = `${el.scrollHeight}px`;
+  }, [p.value, p.multiline]);
+  const common = {
+    ref,
+    className: p.className,
+    value: p.value,
+    placeholder: p.placeholder,
+    'aria-label': p.label,
+    readOnly: p.readOnly,
+    onFocus: p.onFocus,
+    onChange: (e: React.ChangeEvent<HTMLTextAreaElement | HTMLInputElement>) => p.onChange(e.target.value),
+    onKeyDown: (e: React.KeyboardEvent) => {
+      if (e.key === 'Enter' && !(p.multiline && e.shiftKey) && !e.nativeEvent.isComposing) {
+        e.preventDefault();
+        p.onEnter();
+      } else if (e.key === 'Backspace' && p.value === '') {
+        e.preventDefault();
+        p.onDeleteEmpty();
+      }
+    },
+  };
+  return p.multiline ? <textarea rows={1} {...common} /> : <input type="text" {...common} />;
 }
 
 function ResultLine({ result, warning }: { result?: RowResult; warning?: string }) {
@@ -104,9 +259,11 @@ function ResultLine({ result, warning }: { result?: RowResult; warning?: string 
   }
 }
 
-// 点は (1, 2) の形で表示する
+// 点は (1, 2)、複素数は 3 + 4i の形で表示する
 function formatValue(v: Value): string {
-  return Array.isArray(v) ? `(${v.map(formatNumber).join(', ')})` : formatNumber(v);
+  if (Array.isArray(v)) return `(${v.map(formatNumber).join(', ')})`;
+  if (typeof v === 'object') return formatComplex(v.re, v.im, formatNumber);
+  return formatNumber(v);
 }
 
 function formatNumber(v: number): string {

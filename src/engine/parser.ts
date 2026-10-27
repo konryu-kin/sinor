@@ -23,6 +23,8 @@ const GREEK = new Set([
 
 const CMP_OPS = new Set(['=', '<', '>', '<=', '>=', '!=']);
 const TEXT_CMDS = new Set(['operatorname', 'mathrm', 'text', 'textrm', 'mathit']);
+// \operatorname{Re} などで書く複素数の関数（名前 → 関数）
+const COMPLEX_WORDS: Record<string, string> = { Re: 're', Im: 'im', re: 're', im: 'im', arg: 'arg', conj: 'conj' };
 const KEYWORDS = ['with', 'for'] as const;
 
 export class ParseError extends Error {}
@@ -760,8 +762,13 @@ class Parser {
       }
       return { k: 'call', name: 'sqrt', args: [this.group()] };
     }
+    // 複素数: \Re z、\Im z、\arg z、\overline{z}（共役）
+    if (name === 'Re' || name === 'Im') return this.functionApp(name.toLowerCase());
+    if (name === 'arg') return this.functionApp('arg');
+    if (name === 'overline' || name === 'bar') return { k: 'call', name: 'conj', args: [this.group()] };
     if (TEXT_CMDS.has(name)) {
       const word = this.rawWord();
+      if (word in COMPLEX_WORDS) return this.functionApp(COMPLEX_WORDS[word]);
       if (word in INVERSE || CMD_FUNCTIONS.has(word) || PLAIN_FUNCTIONS.includes(word)) {
         return this.functionApp(word);
       }

@@ -7,7 +7,7 @@
 
 import { fnKey, type Cond, type Node } from './ast';
 import { CONSTANTS } from './builtins';
-import { findParam, findRecurrence, layout, paramsSize, PREV, type Compiler, type Param, type Recurrence } from './compiler';
+import { COMPLEX, findParam, findRecurrence, layout, paramsSize, PREV, slots, type Compiler, type Param, type Recurrence } from './compiler';
 
 export class GlslUnsupported extends Error {}
 
@@ -63,7 +63,54 @@ vec4 p_over(vec4 dst, vec4 src) {
   if (a <= 0.0) return vec4(0.0);
   return vec4((src.rgb * src.a + dst.rgb * dst.a * (1.0 - src.a)) / a, a);
 }
+vec2 c_mul(vec2 a, vec2 b) { return vec2(a.x * b.x - a.y * b.y, a.x * b.y + a.y * b.x); }
+vec2 c_div(vec2 a, vec2 b) { float d = dot(b, b); return vec2(a.x * b.x + a.y * b.y, a.y * b.x - a.x * b.y) / d; }
+vec2 c_exp(vec2 a) { return exp(a.x) * vec2(cos(a.y), sin(a.y)); }
+vec2 c_log(vec2 a) { return vec2(log(length(a)), atan(a.y, a.x)); }
+vec2 c_sqrt(vec2 a) { float r = length(a); float im = sqrt(max(0.0, (r - a.x) * 0.5)); return vec2(sqrt(max(0.0, (r + a.x) * 0.5)), a.y < 0.0 ? -im : im); }
+vec2 c_pow(vec2 a, vec2 b) {
+  if (b.y == 0.0 && b.x == floor(b.x) && abs(b.x) <= 64.0) {
+    vec2 r = vec2(1.0, 0.0); vec2 s = a; int n = int(abs(b.x));
+    for (int i = 0; i < 7; i++) { if ((n & 1) == 1) r = c_mul(r, s); s = c_mul(s, s); n >>= 1; if (n == 0) break; }
+    return b.x < 0.0 ? c_div(vec2(1.0, 0.0), r) : r;
+  }
+  if (a == vec2(0.0)) return b.x > 0.0 ? vec2(0.0) : vec2(P_NAN);
+  return c_exp(c_mul(b, c_log(a)));
+}
+vec2 c_sin(vec2 a) { return vec2(sin(a.x) * cosh(a.y), cos(a.x) * sinh(a.y)); }
+vec2 c_cos(vec2 a) { return vec2(cos(a.x) * cosh(a.y), -sin(a.x) * sinh(a.y)); }
+vec2 c_sinh(vec2 a) { return vec2(sinh(a.x) * cos(a.y), cosh(a.x) * sin(a.y)); }
+vec2 c_cosh(vec2 a) { return vec2(cosh(a.x) * cos(a.y), sinh(a.x) * sin(a.y)); }
+// 領域彩色: 偏角 → 色相、絶対値 → 明るさ（0 で黒、∞ で白）。CPU の domainColor と同じ
+vec3 p_domain(vec2 z) {
+  float h = fract(atan(z.y, z.x) / 6.283185307179586 + 1.0);
+  float l = 0.6366197723675814 * atan(length(z));
+  vec3 k = mod(vec3(0.0, 8.0, 4.0) + h * 12.0, 12.0);
+  float a = min(l, 1.0 - l);
+  return l - a * clamp(min(k - 3.0, 9.0 - k), -1.0, 1.0);
+}
 `;
+
+// 複素数を受け取る関数（vec2 → vec2）
+const COMPLEX_GLSL: Record<string, (a: string) => string> = {
+  exp: (a) => `c_exp(${a})`,
+  ln: (a) => `c_log(${a})`,
+  log: (a) => `(c_log(${a})*0.4342944819032518)`,
+  sqrt: (a) => `c_sqrt(${a})`,
+  sin: (a) => `c_sin(${a})`,
+  cos: (a) => `c_cos(${a})`,
+  tan: (a) => `c_div(c_sin(${a}), c_cos(${a}))`,
+  sinh: (a) => `c_sinh(${a})`,
+  cosh: (a) => `c_cosh(${a})`,
+  tanh: (a) => `c_div(c_sinh(${a}), c_cosh(${a}))`,
+  conj: (a) => `(${a} * vec2(1.0, -1.0))`,
+};
+
+// 式を成分ごとの GLSL の式にしたもの。複素数は vec2 の式1つで、complex の印がつく
+type GExpr = string[] & { complex?: boolean };
+const cx = (v: string): GExpr => Object.assign([v], { complex: true });
+// 数か複素数を vec2 の式にする（数は虚部 0 にする）
+const asVec2 = (e: GExpr): string => (e.complex ? e[0] : `vec2(${e[0]}, 0.0)`);
 
 const UNARY: Record<string, (a: string) => string> = {
   sin: (a) => `sin(${a})`,
@@ -88,6 +135,11 @@ const UNARY: Record<string, (a: string) => string> = {
   round: (a) => `floor(${a}+0.5)`,
   sign: (a) => `sign(${a})`,
   factorial: (a) => `p_fact(${a})`,
+  // 実数を複素数とみたときの実部・虚部・共役・偏角
+  re: (a) => `(${a})`,
+  im: (a) => `(0.0 * ${a})`,
+  conj: (a) => `(${a})`,
+  arg: (a) => `atan(0.0, ${a})`,
 };
 
 const lit = (v: number): string => {
@@ -114,13 +166,22 @@ class Generator {
     const body = fields
       .map((f, i) => {
         const vs = this.expr(f.node, []);
-        if (vs.length > 3) throw new GlslUnsupported('色マッピングの成分は 3 つまでです');
-        const decl = vs.map((v, k) => `float v${i}_${k} = ${v};`).join(' ');
-        const nan = vs.map((_, k) => `isnan(v${i}_${k})`).join(' || ');
+        let decl: string;
+        let nan: string;
         let color: string;
-        if (vs.length === 1) color = `vec4(${f.rgb.map(lit).join(', ')}, clamp(v${i}_0, 0.0, 1.0))`;
-        else if (vs.length === 2) color = `vec4(p_hsv(fract(v${i}_0), 1.0, clamp(v${i}_1, 0.0, 1.0)), 1.0)`;
-        else color = `vec4(clamp(vec3(v${i}_0, v${i}_1, v${i}_2), 0.0, 1.0), 1.0)`;
+        if (vs.complex) {
+          // 複素数は領域彩色
+          decl = `vec2 v${i} = ${vs[0]};`;
+          nan = `isnan(v${i}.x) || isnan(v${i}.y)`;
+          color = `vec4(p_domain(v${i}), 1.0)`;
+        } else {
+          if (vs.length > 3) throw new GlslUnsupported('色マッピングの成分は 3 つまでです');
+          decl = vs.map((v, k) => `float v${i}_${k} = ${v};`).join(' ');
+          nan = vs.map((_, k) => `isnan(v${i}_${k})`).join(' || ');
+          if (vs.length === 1) color = `vec4(${f.rgb.map(lit).join(', ')}, clamp(v${i}_0, 0.0, 1.0))`;
+          else if (vs.length === 2) color = `vec4(p_hsv(fract(v${i}_0), 1.0, clamp(v${i}_1, 0.0, 1.0)), 1.0)`;
+          else color = `vec4(clamp(vec3(v${i}_0, v${i}_1, v${i}_2), 0.0, 1.0), 1.0)`;
+        }
         const faded = f.opacity === 1 ? color : `(${color} * vec4(1.0, 1.0, 1.0, ${lit(f.opacity)}))`;
         return `  { ${decl} if (!(${nan})) acc = p_over(acc, ${faded}); }`;
       })
@@ -144,71 +205,101 @@ ${body}
     return this.names.get(k)!;
   }
 
-  // 変数の定義を成分ごとの関数にする。関数名の配列を返す
-  private emitVar(name: string): string[] {
+  // 変数の定義を成分ごとの関数（複素数なら vec2 を返す関数1つ）にして、その呼び出しを返す
+  private emitVar(name: string): GExpr {
     const id = 'v:' + name;
     const body = this.c.vars.get(name)!.body;
-    const dim = this.c.shape(body) ?? 1;
-    const fnames = Array.from({ length: dim }, (_, i) => this.name('v', `${name}#${i}`));
-    if (this.done.has(id) || this.emitting.has(id)) return fnames;
+    const shape = this.c.shape(body) ?? 1;
+    const complex = shape === COMPLEX;
+    const fnames = Array.from({ length: complex ? 1 : shape }, (_, i) => this.name('v', `${name}#${i}`));
+    const calls = (): GExpr => (complex ? cx(`${fnames[0]}(x, y)`) : fnames.map((f) => `${f}(x, y)`));
+    if (this.done.has(id) || this.emitting.has(id)) return calls();
     this.emitting.add(id);
     const vs = this.expr(body, []);
-    vs.forEach((v, i) => {
-      this.protos.push(`float ${fnames[i]}(float x, float y);`);
-      this.defs.push(`float ${fnames[i]}(float x, float y) { return ${v}; }`);
-    });
+    if (complex) {
+      this.protos.push(`vec2 ${fnames[0]}(float x, float y);`);
+      this.defs.push(`vec2 ${fnames[0]}(float x, float y) { return ${asVec2(vs)}; }`);
+    } else {
+      vs.forEach((v, i) => {
+        this.protos.push(`float ${fnames[i]}(float x, float y);`);
+        this.defs.push(`float ${fnames[i]}(float x, float y) { return ${v}; }`);
+      });
+    }
     this.done.add(id);
-    return fnames;
+    return calls();
   }
 
-  // 関数を（引数の次元ごとに）成分ごとの GLSL 関数にする
-  private emitFn(key: string, argDims: number[]): string[] {
+  // 関数を（引数の形ごとに）GLSL 関数にする。点は成分ごとの関数、複素数は vec2 を返す関数1つ
+  private emitFn(key: string, argDims: number[]): { fnames: string[]; complex: boolean } {
     const sig = `${key}|${argDims.join(',')}`;
     const def = this.c.fns.get(key)!;
-    const dim = this.c.fnShape(key, argDims) ?? 1;
-    const fnames = Array.from({ length: dim }, (_, i) => this.name('f', `${sig}#${i}`));
-    if (this.done.has(sig)) return fnames;
+    const shape = this.c.fnShape(key, argDims) ?? 1;
+    const complex = shape === COMPLEX;
+    const fnames = Array.from({ length: complex ? 1 : shape }, (_, i) => this.name('f', `${sig}#${i}`));
+    if (this.done.has(sig)) return { fnames, complex };
     if (this.emitting.has(sig)) throw new GlslUnsupported('再帰する関数は GPU では計算できません');
     // z_n(c) = f(z_{n-1}(c)) の形の漸化式は、再帰ではなくループの関数にすれば GPU でも計算できる
     const rec = findRecurrence(def);
-    if (rec && dim <= 4) {
-      this.emitRecurrence(rec, argDims, dim, fnames);
+    if (rec && (complex || shape <= 4)) {
+      this.emitRecurrence(rec, argDims, shape, fnames);
       this.done.add(sig);
-      return fnames;
+      return { fnames, complex };
     }
     this.emitting.add(sig);
-    const n = argDims.reduce((s, d) => s + d, 0);
+    const n = argDims.reduce((s, d) => s + slots(d), 0);
     const params = Array.from({ length: n }, (_, i) => `float a${i}`).join(', ');
     const general = def.general ? this.expr(def.general.body, layout(def.general.params, argDims)) : null;
     const cases = def.cases.map((c) => ({ key: c.key, vs: this.expr(c.body, layout(c.params, argDims)) }));
-    for (let comp = 0; comp < dim; comp++) {
-      const sigText = `float ${fnames[comp]}(float x, float y${n ? ', ' + params : ''})`;
-      const lines = cases.map((c) => `if (${c.key.map((k, i) => `a${i} == ${lit(k)}`).join(' && ')}) return ${c.vs[comp]};`);
-      lines.push(`return ${general ? general[comp] : 'P_NAN'};`);
+    const test = (key: number[]) => key.map((k, i) => `a${i} == ${lit(k)}`).join(' && ');
+    if (complex) {
+      const sigText = `vec2 ${fnames[0]}(float x, float y${n ? ', ' + params : ''})`;
+      const lines = cases.map((c) => `if (${test(c.key)}) return ${asVec2(c.vs)};`);
+      lines.push(`return ${general ? asVec2(general) : 'vec2(P_NAN)'};`);
       this.protos.push(sigText + ';');
       this.defs.push(`${sigText} { ${lines.join(' ')} }`);
+    } else {
+      for (let comp = 0; comp < shape; comp++) {
+        const sigText = `float ${fnames[comp]}(float x, float y${n ? ', ' + params : ''})`;
+        const lines = cases.map((c) => `if (${test(c.key)}) return ${c.vs[comp]};`);
+        lines.push(`return ${general ? general[comp] : 'P_NAN'};`);
+        this.protos.push(sigText + ';');
+        this.defs.push(`${sigText} { ${lines.join(' ')} }`);
+      }
     }
     this.emitting.delete(sig);
     this.done.add(sig);
-    return fnames;
+    return { fnames, complex };
   }
 
-  // 漸化式を、初期値から n まで順に計算するループの関数（全成分を vec4 で返す）と、
-  // そこから1成分を取り出す関数にする。添字が整数でない・初期値の添字より小さいときは未定義（NaN）
-  private emitRecurrence(rec: Recurrence, argDims: number[], dim: number, fnames: string[]) {
+  // 漸化式を、初期値から n まで順に計算するループの関数にする。
+  // 点なら全成分を vec4 で返す関数と、そこから1成分を取り出す関数。複素数なら vec2 を返す関数1つ。
+  // 添字が整数でない・初期値の添字より小さいときは未定義（NaN）
+  private emitRecurrence(rec: Recurrence, argDims: number[], shape: number, fnames: string[]) {
     const params = layout(rec.params, argDims);
     const size = paramsSize(params);
-    const step = this.expr(rec.step, [...params, { name: PREV, offset: size, dim }]);
+    const complex = shape === COMPLEX;
+    const dim = slots(shape);
+    const step = this.expr(rec.step, [...params, { name: PREV, offset: size, dim, complex }]);
     const base = this.expr(rec.base.body, layout(rec.base.params, argDims));
-    const loop = this.name('r', fnames[0]);
-    const sig = this.helperSig(loop, size).replace(/^float /, 'vec4 ');
     // 1つ前の項は a{size}… に置く。添字 a0 はループの中で今の項の番号に書き換える
     const prev = Array.from({ length: dim }, (_, i) => `a${size + i}`);
+    const head = `float n_ = a0; if (n_ != floor(n_) || n_ < ${lit(rec.start)}) return ${complex ? 'vec2' : 'vec4'}(P_NAN); a0 = ${lit(rec.start)}; `;
+    const loop = (body: string) => `for (int i = 0; i < 100000; i++) { a0 += 1.0; if (a0 > n_) break; ${body} } `;
+    if (complex) {
+      const sig = this.helperSig(fnames[0], size).replace(/^float /, 'vec2 ');
+      const code =
+        `${sig} { ${head}vec2 z_ = ${asVec2(base)}; float ${prev[0]} = z_.x; float ${prev[1]} = z_.y; ` +
+        loop(`vec2 t_ = ${asVec2(step)}; ${prev[0]} = t_.x; ${prev[1]} = t_.y;`) +
+        `return vec2(${prev[0]}, ${prev[1]}); }`;
+      this.protos.push(sig + ';');
+      this.defs.push(code);
+      return;
+    }
+    const name = this.name('r', fnames[0]);
+    const sig = this.helperSig(name, size).replace(/^float /, 'vec4 ');
     const code =
-      `${sig} { float n_ = a0; if (n_ != floor(n_) || n_ < ${lit(rec.start)}) return vec4(P_NAN); ` +
-      `a0 = ${lit(rec.start)}; ${prev.map((p, i) => `float ${p} = ${base[i]};`).join(' ')} ` +
-      `for (int i = 0; i < 100000; i++) { a0 += 1.0; if (a0 > n_) break; ` +
-      `${step.map((s, i) => `float t${i}_ = ${s};`).join(' ')} ${prev.map((p, i) => `${p} = t${i}_;`).join(' ')} } ` +
+      `${sig} { ${head}${prev.map((p, i) => `float ${p} = ${base[i]};`).join(' ')} ` +
+      loop(`${step.map((s, i) => `float t${i}_ = ${s};`).join(' ')} ${prev.map((p, i) => `${p} = t${i}_;`).join(' ')}`) +
       `return vec4(${[...prev, ...Array(4 - dim).fill('0.0')].join(', ')}); }`;
     this.protos.push(sig + ';');
     this.defs.push(code);
@@ -216,34 +307,55 @@ ${body}
     fnames.forEach((f, comp) => {
       const s = this.helperSig(f, size);
       this.protos.push(s + ';');
-      this.defs.push(`${s} { return ${loop}(${args})[${comp}]; }`);
+      this.defs.push(`${s} { return ${name}(${args})[${comp}]; }`);
     });
   }
 
   private scalar(node: Node, params: Param[]): string {
     const vs = this.expr(node, params);
+    if (vs.complex) throw new GlslUnsupported('実数が必要な場所に複素数があります');
     if (vs.length !== 1) throw new GlslUnsupported('数が必要な場所に点があります');
     return vs[0];
   }
 
-  // 式を成分ごとの GLSL の式にする
-  private expr(node: Node, params: Param[]): string[] {
+  // 式を成分ごとの GLSL の式にする（複素数は vec2 の式1つ）
+  private expr(node: Node, params: Param[]): GExpr {
     switch (node.k) {
       case 'num':
         return [lit(node.v)];
       case 'var': {
         const p = findParam(params, node.name);
+        if (p?.complex) return cx(`vec2(a${p.offset}, a${p.offset + 1})`);
         if (p) return Array.from({ length: p.dim }, (_, i) => `a${p.offset + i}`);
         if (node.name === 'x' || node.name === 'y') return [node.name];
         if (node.name === 't') return ['u_t'];
         if (node.name in CONSTANTS) return [lit(CONSTANTS[node.name])];
-        return this.emitVar(node.name).map((f) => `${f}(x, y)`);
+        if (!this.c.vars.has(node.name) && this.c.isImaginaryUnit(node.name, params)) return cx('vec2(0.0, 1.0)');
+        return this.emitVar(node.name);
       }
-      case 'neg':
-        return this.expr(node.a, params).map((a) => `(-${a})`);
+      case 'neg': {
+        const a = this.expr(node.a, params);
+        return a.complex ? cx(`(-${a[0]})`) : a.map((v) => `(-${v})`);
+      }
       case 'bin': {
         const a = this.expr(node.a, params);
         const b = this.expr(node.b, params);
+        if (a.complex || b.complex) {
+          switch (node.op) {
+            case '+':
+            case '-':
+              return cx(`(${asVec2(a)} ${node.op} ${asVec2(b)})`);
+            case '*':
+              // 数 × 複素数は vec2 の定数倍
+              if (!a.complex || !b.complex) return cx(`(${a[0]} * ${b[0]})`);
+              return cx(`c_mul(${a[0]}, ${b[0]})`);
+            case '/':
+              if (!b.complex) return cx(`(${a[0]} / ${b[0]})`);
+              return cx(`c_div(${asVec2(a)}, ${b[0]})`);
+            case '^':
+              return cx(`c_pow(${asVec2(a)}, ${asVec2(b)})`);
+          }
+        }
         switch (node.op) {
           case '+':
           case '-':
@@ -262,6 +374,21 @@ ${body}
       }
       case 'call': {
         const parts = node.args.map((a) => this.expr(a, params));
+        if (parts.length === 1 && parts[0].complex) {
+          const v = parts[0][0];
+          if (node.name in COMPLEX_GLSL) return cx(COMPLEX_GLSL[node.name](v));
+          switch (node.name) {
+            case 'abs':
+              return [`length(${v})`];
+            case 're':
+              return [`(${v}).x`];
+            case 'im':
+              return [`(${v}).y`];
+            case 'arg':
+              return [`atan((${v}).y, (${v}).x)`];
+          }
+          throw new GlslUnsupported(`${node.name} は複素数に使えません`);
+        }
         if (node.name === 'abs' && parts.length === 1 && parts[0].length > 1) {
           return [`sqrt(${parts[0].map((v) => `${v} * ${v}`).join(' + ')})`];
         }
@@ -284,14 +411,27 @@ ${body}
         const r = this.c.resolveApply(node);
         if (r.kind === 'multiply') return this.expr(r.node, params);
         const argDims = r.args.map((a) => this.c.shape(a, params) ?? 1);
-        const fnames = this.emitFn(fnKey(node.name, node.sub?.length ?? 0), argDims);
-        const args = r.args.flatMap((a) => this.expr(a, params));
-        return fnames.map((f) => `${f}(x, y${args.length ? ', ' + args.join(', ') : ''})`);
+        const { fnames, complex } = this.emitFn(fnKey(node.name, node.sub?.length ?? 0), argDims);
+        // 複素数の引数は (実部, 虚部) の2つの float にして渡す（数を渡したときも虚部 0 にする）
+        const args = r.args.flatMap((a, i) => {
+          const e = this.expr(a, params);
+          if (argDims[i] !== COMPLEX) return e;
+          const v = asVec2(e);
+          return [`(${v}).x`, `(${v}).y`];
+        });
+        const call = (f: string) => `${f}(x, y${args.length ? ', ' + args.join(', ') : ''})`;
+        return complex ? cx(call(fnames[0])) : fnames.map(call);
       }
       case 'piecewise': {
         const conds = node.branches.map((b) => this.cond(b.cond, params));
         const vals = node.branches.map((b) => this.expr(b.value, params));
         const other = node.otherwise ? this.expr(node.otherwise, params) : null;
+        // どれかの枝が複素数なら、全部の枝を vec2 にそろえる
+        if ([...vals, ...(other ? [other] : [])].some((v) => v.complex)) {
+          let out = other ? asVec2(other) : 'vec2(P_NAN)';
+          for (let i = conds.length - 1; i >= 0; i--) out = `(${conds[i]} ? ${asVec2(vals[i])} : ${out})`;
+          return cx(out);
+        }
         return vals[0].map((_, comp) => {
           let out = other ? other[comp] : 'P_NAN';
           for (let i = conds.length - 1; i >= 0; i--) out = `(${conds[i]} ? ${vals[i][comp]} : ${out})`;
@@ -322,26 +462,31 @@ ${body}
   }
 
   // ∑・∏・∫ は式の中に書けないループなので、ループを含む関数にして呼び出す
-  private loopHelper(node: Extract<Node, { k: 'bigop' | 'integral' }>, params: Param[]): string[] {
+  private loopHelper(node: Extract<Node, { k: 'bigop' | 'integral' }>, params: Param[]): GExpr {
     const off = paramsSize(params);
     const inner = [...params, { name: node.v, offset: off, dim: 1 }];
     const lo = this.scalar(node.lo, params);
     const hi = this.scalar(node.hi, params);
     const body = this.expr(node.body, inner);
     const call = (f: string) => `${f}(${['x', 'y', ...this.argNames(params)].join(', ')})`;
-    return body.map((b) => {
+    // 複素数は vec2 のまま足す（∏ は複素数の積）
+    const T = body.complex ? 'vec2' : 'float';
+    const zero = body.complex ? 'vec2(0.0)' : '0.0';
+    const one = body.complex ? 'vec2(1.0, 0.0)' : '1.0';
+    const out = body.map((b) => {
       const name = `h${this.names.size}`;
       this.names.set(`helper:${name}`, name);
-      const sig = this.helperSig(name, off);
+      const sig = this.helperSig(name, off).replace(/^float /, `${T} `);
       let code: string;
       if (node.k === 'bigop') {
         const sum = node.op === 'sum';
-        code = `${sig} { float s = ${sum ? '0.0' : '1.0'}; int n = 0; ` +
+        const acc = sum ? `s += ${b};` : body.complex ? `s = c_mul(s, ${b});` : `s *= ${b};`;
+        code = `${sig} { ${T} s = ${sum ? zero : one}; int n = 0; ` +
           `for (float a${off} = ceil(${lo} - 1e-6); a${off} <= floor(${hi} + 1e-6); a${off} += 1.0) { ` +
-          `s ${sum ? '+=' : '*='} ${b}; if (++n > 100000) break; } return s; }`;
+          `${acc} if (++n > 100000) break; } return s; }`;
       } else {
         // シンプソンの公式（GPU では 64 分割）
-        code = `${sig} { float lo_ = ${lo}; float hi_ = ${hi}; float h_ = (hi_ - lo_) / 64.0; float s = 0.0; ` +
+        code = `${sig} { float lo_ = ${lo}; float hi_ = ${hi}; float h_ = (hi_ - lo_) / 64.0; ${T} s = ${zero}; ` +
           `for (int i = 0; i <= 64; i++) { float a${off} = lo_ + float(i) * h_; float w = (i == 0 || i == 64) ? 1.0 : (i % 2 == 1 ? 4.0 : 2.0); s += w * ${b}; } ` +
           `return s * h_ / 3.0; }`;
       }
@@ -349,16 +494,18 @@ ${body}
       this.defs.push(code);
       return call(name);
     });
+    return body.complex ? cx(out[0]) : out;
   }
 
   // 数値微分。本体を関数にして、ずらした値で2回呼ぶ
-  private derivHelper(node: Extract<Node, { k: 'deriv' }>, params: Param[]): string[] {
+  private derivHelper(node: Extract<Node, { k: 'deriv' }>, params: Param[]): GExpr {
     const off = paramsSize(params);
     const args = this.argNames(params);
     const step = (v: string) => `(1e-3 * max(1.0, abs(${v})))`;
     if (node.at) {
       const at = this.scalar(node.at, params);
       const body = this.expr(node.body, [...params, { name: node.v, offset: off, dim: 1 }]);
+      if (body.complex) throw new GlslUnsupported('複素数の微分は GPU では計算できません');
       return body.map((b) => {
         const name = this.bodyHelper(b, off + 1);
         const call = (v: string) => `${name}(${['x', 'y', ...args, v].join(', ')})`;
@@ -367,6 +514,7 @@ ${body}
       });
     }
     const body = this.expr(node.body, params);
+    if (body.complex) throw new GlslUnsupported('複素数の微分は GPU では計算できません');
     const p = findParam(params, node.v);
     if (!p && node.v !== 'x' && node.v !== 'y') throw new GlslUnsupported(`d/d${node.v} は GPU では計算できません`);
     return body.map((b) => {

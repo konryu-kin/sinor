@@ -18,6 +18,7 @@ import {
   type Evaluator,
   type FnDef,
   type IvEvaluator,
+  type PairEvaluator,
   type Param,
   type VarDef,
 } from './compiler';
@@ -29,10 +30,43 @@ export type { Evaluator, IvEvaluator } from './compiler';
 
 export interface Row {
   id: string;
+  // 式。コメントの行は本文、フォルダーの行は名前
   latex: string;
   color: string;
   hidden?: boolean;
   style?: RowStyle;
+  // 行の種類。なければ式。note はコメント（計算しない）、folder は式をまとめるフォルダー
+  kind?: 'note' | 'folder';
+  // すぐ上のフォルダーに入っているか（フォルダーの行から下に続く、この印のついた行がその中身）
+  inFolder?: boolean;
+  // フォルダーを閉じているか（中身の行を一覧に出さない）
+  collapsed?: boolean;
+}
+
+// 行がどのフォルダーに入っているか。フォルダーの行のすぐ下から、inFolder の行が続く間がその中身。
+// 返り値は行ごとの「入っているフォルダーの行」（入っていなければ null）
+export function folderOf(rows: Row[]): (Row | null)[] {
+  let current: Row | null = null;
+  return rows.map((r) => {
+    if (r.kind === 'folder') {
+      current = r;
+      return null;
+    }
+    if (!r.inFolder) current = null;
+    return current;
+  });
+}
+
+// 計算に使う行だけにする。コメントとフォルダーの行は除き、隠したフォルダーの中の式は隠す（定義は使える）
+export function computableRows(rows: Row[]): Row[] {
+  const folders = folderOf(rows);
+  const out: Row[] = [];
+  rows.forEach((r, i) => {
+    if (r.kind) return;
+    const f = folders[i];
+    out.push(f?.hidden && !r.hidden ? { ...r, hidden: true } : r);
+  });
+  return out;
 }
 
 export interface SourceFile {
@@ -85,6 +119,8 @@ export interface ColorField {
   rowId: string;
   dims: 1 | 2 | 3;
   fns: Evaluator[];
+  // 複素数の色マッピング（領域彩色）なら、(実部, 虚部) をまとめて返す関数
+  complex?: PairEvaluator;
   color: string;
   // 色マッピング全体に掛ける不透明度（行のスタイルの「不透明度」）
   opacity: number;
@@ -100,7 +136,12 @@ export interface Tone {
 }
 
 // 行の値。数か、点（成分の配列）
-export type Value = number | number[];
+// 行の値。数、点（成分の並び）、複素数（実部と虚部）
+export type Value = number | number[] | ComplexValue;
+export interface ComplexValue {
+  re: number;
+  im: number;
+}
 
 export interface BuildOptions {
   // 再帰の深さの上限
@@ -148,7 +189,9 @@ interface Parsed {
   stmt: ExprStatement;
 }
 
-export function buildProgram(files: SourceFile[], activeName: string, options: BuildOptions = {}): Program {
+export function buildProgram(sourceFiles: SourceFile[], activeName: string, options: BuildOptions = {}): Program {
+  // コメントとフォルダーの行は計算しない。隠したフォルダーの中の式は描かない
+  const files = sourceFiles.map((f) => (f.rows.some((r) => r.kind || r.inFolder) ? { ...f, rows: computableRows(f.rows) } : f));
   const results = new Map<string, RowResult>();
   const program: Program = {
     results,
@@ -258,9 +301,9 @@ export function buildProgram(files: SourceFile[], activeName: string, options: B
         results.set(def.rowId, { status: 'definition', message: `${[...deps].join(', ')} に依存する式` });
         continue;
       }
-      // 点の定義 P = (1, 2) は、その点も描く
+      // 点の定義 P = (1, 2) は、その点も描く（複素数は点ではないので描かない）
       const row = rowsById.get(def.rowId)!;
-      if (dim >= 2) {
+      if (dim >= 2 && !compiled.pair) {
         if (deps.has('t')) program.animated = true;
         if (!row.hidden) {
           program.plots.push({
@@ -275,7 +318,11 @@ export function buildProgram(files: SourceFile[], activeName: string, options: B
         }
       }
       if (deps.size === 0) results.set(def.rowId, { status: 'value', values: [evaluate(compiled)] });
-      else results.set(def.rowId, { status: 'definition', message: dim >= 2 ? `t で動く ${dim} 次元の点` : 't に依存する式' });
+      else
+        results.set(def.rowId, {
+          status: 'definition',
+          message: compiled.pair ? 't で動く複素数' : dim >= 2 ? `t で動く ${dim} 次元の点` : 't に依存する式',
+        });
     } catch (e) {
       results.set(def.rowId, { status: 'error', message: errorMessage(e) });
     }
@@ -343,6 +390,10 @@ class Unsupported extends Error {}
 
 // x, y, t に依存しない式の値
 function evaluate(c: Compiled): Value {
+  if (c.pair) {
+    const [re, im] = c.pair(NaN, NaN, []);
+    return { re, im };
+  }
   const vs = c.fns.map((f) => f(NaN, NaN, []));
   return vs.length === 1 ? vs[0] : vs;
 }
@@ -623,6 +674,16 @@ function compileRow(
       return { kind: 'plot', message: `媒介変数表示（${fmt(range.lo)} ≤ ${range.name} ≤ ${fmt(range.hi)}）` };
     }
 
+    // 複素数: x, y を含めば領域彩色（偏角 → 色相、絶対値 → 明るさ）、含まなければ値を表示
+    if (compiled.pair) {
+      if (deps.has('x') || deps.has('y')) {
+        addField(program, row, compiled, e, deps);
+        return { kind: 'plot', message: '色マッピング（複素数: 偏角 → 色相、絶対値 → 明るさ）' };
+      }
+      if (deps.size > 0) throw new Unsupported('t で動く複素数は描けません（Re、Im で実数にするか、x, y を含めて色にしてください）');
+      return { kind: 'value', value: evaluate(compiled) };
+    }
+
     if (deps.has('x') || deps.has('y')) {
       // 数なら x と y の両方を含むときだけ色。点なら x か y を含めば色
       if (dim === 1 && !deps.has('y')) {
@@ -688,6 +749,7 @@ function addField(program: Program, row: Row, compiled: Compiled, node: Node, de
   const field: ColorField & { node: Node } = {
     rowId: row.id,
     dims: compiled.fns.length as 1 | 2 | 3,
+    complex: compiled.pair,
     fns: compiled.fns,
     color: row.color,
     opacity: resolveStyle(row.style).opacity,

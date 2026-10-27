@@ -468,6 +468,32 @@ describe('陰関数の描画（画面なしで数える）', () => {
   });
 });
 
+describe('大きな画像の陰関数・不等式', () => {
+  it('画像が大きくても、上から途中までで止まらず最後まで描く', () => {
+    const cells: number[][] = [];
+    (globalThis as { Path2D?: unknown }).Path2D = class {
+      rect(x: number, y: number, w: number, h: number) {
+        cells.push([x, y, w, h]);
+      }
+      moveTo() {}
+      lineTo() {}
+    };
+    const ctx = new Proxy({}, { get: (_t, k) => (k === 'measureText' ? () => ({ width: 0 }) : () => {}), set: () => true });
+    // 境界の多い市松模様を、4000×3000 の大きな画像で（以前は評価回数の上限で下の方が描かれなかった）
+    const [W, H] = [4000, 3000];
+    const stats = render(ctx as never, W, H, { cx: 0, cy: 0, scale: 400 }, build('\\sin\\left(30x\\right)\\sin\\left(30y\\right)>0'), {
+      step: 1,
+      dark: false,
+      mode: 'cpu',
+      dpr: 1,
+      t: 0,
+    });
+    expect(stats.warnings.size).toBe(0);
+    // いちばん下の帯にも塗りがある
+    expect(cells.some(([, y, , h]) => y + h > H - 20)).toBe(true);
+  });
+});
+
 describe('漸化式をループで計算する', () => {
   const Z =
     'z_{n}\\left(c\\right)=\\left\\lbrace n=0:\\left(0,0\\right),\\left(z_{n-1}\\left(c\\right).x^2-z_{n-1}\\left(c\\right).y^2,2z_{n-1}\\left(c\\right).x\\cdot z_{n-1}\\left(c\\right).y\\right)+c\\right\\rbrace';

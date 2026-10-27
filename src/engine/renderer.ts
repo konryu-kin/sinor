@@ -1,6 +1,7 @@
 // Canvas 2D で格子・軸・グラフを描く。色マッピングは CPU か GPU（シェーダー）で描いて下に敷く。
 
 import { proofImage } from './color';
+import { domainColor } from './complex';
 import { counters, RecursionError } from './compiler';
 import { ShaderRenderer } from './gpu';
 import { range, type Iv } from './interval';
@@ -132,11 +133,14 @@ export function render(
       let n = 0;
       let factor = 1;
       switch (plot.kind) {
-        case 'implicit':
-          n = drawImplicit(ctx, width, height, view, plot, opts.step, program.tolerance);
+        case 'implicit': {
+          const r = drawImplicit(ctx, width, height, view, plot, opts.step, program.tolerance);
+          n = r.evals;
           // 区間演算は1演算あたり通常の数倍重いので、目安として4倍で数える
           factor = 4;
+          if (r.truncated) stats.warnings.set(plot.rowId, '計算が多すぎるため、途中までしか描けませんでした（解像度を粗くすると最後まで描けます）');
           break;
+        }
         case 'explicit-y':
           n = drawExplicitY(ctx, width, height, view, plot, opts.step);
           break;
@@ -247,14 +251,23 @@ function drawFieldsCpu(
         const y = view.cy - ((j + 0.5) * cell - h / 2) / view.scale;
         for (let i = 0; i < nx; i++) {
           const x = view.cx + ((i + 0.5) * cell - w / 2) / view.scale;
-          let ok = true;
-          for (let k = 0; k < f.dims; k++) {
-            const v = f.fns[k](x, y, noArgs);
-            if (v !== v) ok = false;
-            vals[k] = v;
+          let r: number, g: number, b: number, a0: number;
+          if (f.complex) {
+            // 複素数は領域彩色（実部と虚部は1回の計算でまとめて求める）
+            const [re, im] = f.complex(x, y, noArgs);
+            if (re !== re || im !== im) continue;
+            [r, g, b] = domainColor(re, im);
+            a0 = 1;
+          } else {
+            let ok = true;
+            for (let k = 0; k < f.dims; k++) {
+              const v = f.fns[k](x, y, noArgs);
+              if (v !== v) ok = false;
+              vals[k] = v;
+            }
+            if (!ok) continue;
+            [r, g, b, a0] = fieldColor(f.dims, vals, rgb);
           }
-          if (!ok) continue;
-          const [r, g, b, a0] = fieldColor(f.dims, vals, rgb);
           const a = a0 * f.opacity;
           const o = (j * nx + i) * 4;
           // 下の色の上に重ねる（over 合成）
@@ -629,8 +642,11 @@ export function marchingSquares(
   return true;
 }
 
-// 1回の描画で評価する回数の上限（激しく振動する式で固まらないように）
+// 1回の描画で評価する回数の上限（激しく振動する式で固まらないように）。
+// 画像が大きいほど必要な回数も増えるので、一番細かいマス1つあたりの回数で決める（小さい画面でも最低この回数）。
+// 固定の上限だと、大きく書き出したときに上から途中までしか描けなかった
 const IMPLICIT_BUDGET = 3_000_000;
+const IMPLICIT_BUDGET_PER_CELL = 16;
 
 function drawImplicit(
   ctx: Ctx2D,
@@ -640,8 +656,9 @@ function drawImplicit(
   plot: ImplicitPlot,
   step: number,
   eps: number,
-): number {
+): { evals: number; truncated: boolean } {
   const conds = plot.conds;
+  const budget = Math.max(IMPLICIT_BUDGET, IMPLICIT_BUDGET_PER_CELL * Math.ceil(w / step) * Math.ceil(h / step));
   // 許容誤差 0 の等式は「線」、不等式と許容誤差つきの等式（|g| ≤ eps の帯）は「領域」として描く
   const isCurve = (c: ImplicitPlot['conds'][number]) => c.rel === '=' && eps === 0;
   const allRegion = !conds.some(isCurve);
@@ -815,7 +832,7 @@ function drawImplicit(
   };
 
   const visit = (px: number, py: number, size: number) => {
-    if (evals >= IMPLICIT_BUDGET) return;
+    if (evals >= budget) return;
     const r = cellVerdict(px, py, size);
     if (!r) return;
     if (r.verdict === 'yes') {
@@ -863,7 +880,7 @@ function drawImplicit(
   }
   ctx.stroke(path);
   endLine(ctx);
-  return evals;
+  return { evals, truncated: evals >= budget };
 }
 
 // 線分を集める入れ物（marchingSquares に渡す）

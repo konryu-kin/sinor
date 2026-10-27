@@ -22,6 +22,8 @@ interface Props {
   onResetView: () => void;
   onExport: () => void;
   onImport: () => void;
+  // 使える式をまとめたサンプルのファイルを開く
+  onSamples: () => void;
   onExportImage: () => void;
   onExportVideo: () => void;
   onTimelapse: () => void;
@@ -209,6 +211,9 @@ export function MetaPanel(p: Props) {
           保存
         </button>
         <button onClick={p.onImport}>読み込み</button>
+        <button onClick={p.onSamples} title="photon で使える式を話題ごとにまとめたファイルを足して開きます">
+          サンプル
+        </button>
         <button onClick={p.onExportImage} title="範囲と大きさを選んで画像に（RGB は PNG、CMYK は TIFF）">
           画像
         </button>

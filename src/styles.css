@@ -329,15 +329,113 @@ math-field::part(menu-toggle) {
   opacity: 1;
 }
 
-.expr-add {
+/* 式・コメント・フォルダーを足すボタンの並び */
+.expr-adds {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
   margin: 12px 20px 12px 48px;
+}
+
+.expr-add {
+  flex: 1 1 auto;
   background: none;
   border: 1px dashed var(--border);
   border-radius: 8px;
   height: 40px;
-  width: calc(100% - 68px);
+  padding: 0 14px;
   color: var(--text);
   cursor: pointer;
+}
+
+.expr-adds .expr-add:first-child {
+  flex-grow: 3;
+}
+
+/* フォルダーの中の行は、左に線を引いて字下げする */
+.expr-row.in-folder {
+  margin-left: 22px;
+  box-shadow: inset 2px 0 0 var(--border);
+}
+
+.expr-row.in-folder.focused {
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+
+/* フォルダーの行 */
+.folder-row .expr-gutter {
+  padding-top: 12px;
+}
+
+.folder-toggle,
+.folder-eye {
+  flex-shrink: 0;
+  width: 28px;
+  height: 28px;
+  margin-top: 6px;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: none;
+  color: var(--text);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.folder-toggle svg {
+  transition: transform 0.15s;
+}
+
+.folder-eye {
+  color: var(--accent);
+}
+
+.folder-eye.hidden {
+  color: var(--muted);
+}
+
+.folder-toggle:hover,
+.folder-eye:hover {
+  background: var(--focus-bg);
+}
+
+.folder-title,
+.note-text {
+  display: block;
+  width: 100%;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: var(--strong);
+  font: inherit;
+  padding: 6px 0;
+}
+
+.folder-title {
+  font-weight: 600;
+  font-size: 15px;
+}
+
+.folder-title::placeholder,
+.note-text::placeholder {
+  color: var(--muted);
+  font-weight: normal;
+}
+
+/* コメントの行（計算しない文章） */
+.note-text {
+  resize: none;
+  overflow: hidden;
+  font-size: 14px;
+  line-height: 1.6;
+  color: var(--text);
+  font-style: italic;
+}
+
+.note-row .expr-body {
+  padding-left: 26px;
 }
 
 .expr-add:hover {

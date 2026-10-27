@@ -290,6 +290,16 @@ export const INTERVAL_BUILTINS: Record<string, (...args: Iv[]) => Iv> = {
   mod,
   min: (...xs) => xs.reduce((p, c) => make(Math.min(p.lo, c.lo), Math.min(p.hi, c.hi), minDef(p, c), p.cont && c.cont)),
   max: (...xs) => xs.reduce((p, c) => make(Math.max(p.lo, c.lo), Math.max(p.hi, c.hi), minDef(p, c), p.cont && c.cont)),
+  // 実数を複素数とみたときの実部・虚部・共役・偏角
+  re: (a) => a,
+  im: (a) => (a.def === 0 ? EMPTY : { lo: 0, hi: 0, def: a.def, cont: a.cont }),
+  conj: (a) => a,
+  arg: (a) => {
+    if (a.def === 0) return EMPTY;
+    if (a.lo >= 0) return { lo: 0, hi: 0, def: a.def, cont: a.cont };
+    if (a.hi < 0) return { lo: Math.PI, hi: Math.PI, def: a.def, cont: a.cont };
+    return { lo: 0, hi: Math.PI, def: a.def, cont: false };
+  },
 };
 
 function powCosh(a: Iv): Iv {

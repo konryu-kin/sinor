@@ -113,6 +113,10 @@ const parseRows = (rows: unknown): Row[] =>
     color: String(r.color ?? PALETTE[i % PALETTE.length]),
     hidden: Boolean(r.hidden),
     style: sanitizeStyle(r.style),
+    // コメント・フォルダーの行と、フォルダーに入っているかどうか（古いファイルにはない）
+    ...(r.kind === 'note' || r.kind === 'folder' ? { kind: r.kind } : {}),
+    ...(r.inFolder ? { inFolder: true } : {}),
+    ...(r.collapsed ? { collapsed: true } : {}),
   }));
 
 // 名前のないファイルを読み込んだときは、ファイル名（untitled.photon (1).json など）から名前を付ける

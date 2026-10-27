@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ExportDialog, type ExportTab } from './components/ExportDialog';
-import { ExpressionList } from './components/ExpressionList';
+import { ExpressionList, type RowKind } from './components/ExpressionList';
 import { FileTabs } from './components/FileTabs';
 import { GraphCanvas } from './components/GraphCanvas';
 import { MetaPanel } from './components/MetaPanel';
@@ -11,10 +11,11 @@ import { Splitter } from './components/Splitter';
 import { Timelapse } from './components/Timelapse';
 import { ToneEngine } from './engine/audio';
 import { clock, DEFAULT_MAX_DEPTH } from './engine/compiler';
-import { buildProgram, PRELUDE, type Row, type SourceFile } from './engine/program';
+import { buildProgram, folderOf, PRELUDE, type Row, type SourceFile } from './engine/program';
 import { DEFAULT_VIEW, type RenderMode, type RenderStats, type View } from './engine/renderer';
 import type { GraphStyle, RowStyle } from './engine/style';
 import type { SnapshotFn } from './renderProtocol';
+import { sampleFile } from './samples';
 import { Throughput } from './timeOrder';
 import { initUndo, record, redo, undo, whereChanged } from './undo';
 import {
@@ -150,7 +151,7 @@ export function App() {
   useEffect(() => {
     if (timelapse !== null) return;
     const id = setTimeout(() => {
-      const rowsSnap = rows.map(({ latex, color, hidden, style }) => ({ latex, color, hidden, style }));
+      const rowsSnap = rows.map(({ id: _id, ...rest }) => rest);
       setHistory((h) => {
         const last = h[h.length - 1];
         if (last && last.file === active && JSON.stringify(last.rows) === JSON.stringify(rowsSnap)) return h;
@@ -271,28 +272,64 @@ export function App() {
 
   const makeRow = (index: number): Row => ({ id: newId(), latex: '', color: PALETTE[index % PALETTE.length] });
 
+  // フォルダーの最後の中身の位置（中身がなければフォルダーの行の位置）
+  const folderEnd = (rs: Row[], folderIndex: number) => {
+    const owner = folderOf(rs);
+    let end = folderIndex;
+    while (end + 1 < rs.length && owner[end + 1] === rs[folderIndex]) end++;
+    return end;
+  };
+
+  // Enter で次の行を作る。フォルダーの中（開いたフォルダーの行も含む）ならフォルダーの中に作る
   const insertAfter = (id: string) => {
     const row = makeRow(rows.length);
     updateRows((rs) => {
       const i = rs.findIndex((r) => r.id === id);
-      return [...rs.slice(0, i + 1), row, ...rs.slice(i + 1)];
+      const cur = rs[i];
+      const inside = folderOf(rs)[i] !== null || (cur.kind === 'folder' && !cur.collapsed);
+      // 閉じたフォルダーの行で Enter を押したら、フォルダーの後ろに作る
+      const at = cur.kind === 'folder' && cur.collapsed ? folderEnd(rs, i) : i;
+      return [...rs.slice(0, at + 1), inside ? { ...row, inFolder: true } : row, ...rs.slice(at + 1)];
     });
     setFocusId(row.id);
   };
 
-  const addRow = () => {
-    const row = makeRow(rows.length);
+  // いちばん下に式・コメント・フォルダーを足す
+  const addRow = (kind: RowKind = 'expr') => {
+    const base = makeRow(rows.length);
+    const row: Row = kind === 'expr' ? base : { ...base, kind };
     updateRows((rs) => [...rs, row]);
     setFocusId(row.id);
   };
 
   const deleteRow = (id: string) => {
     const i = rows.findIndex((r) => r.id === id);
-    const rest = rows.filter((r) => r.id !== id);
+    let rest = rows.filter((r) => r.id !== id);
+    // フォルダーを消しても中の式は残す（フォルダーの外に出す）
+    if (rows[i]?.kind === 'folder') {
+      const owner = folderOf(rows);
+      rest = rest.map((r) => (owner[rows.indexOf(r)] === rows[i] ? { ...r, inFolder: false } : r));
+    }
     updateRows(() => rest);
     // 削除したら1つ上の行にフォーカスを移す
     setFocusId(rest[Math.max(0, i - 1)]?.id ?? null);
   };
+
+  const toggleCollapsed = (id: string) =>
+    updateRows((rs) => rs.map((r) => (r.id === id ? { ...r, collapsed: !r.collapsed } : r)));
+
+  // 行をすぐ上のフォルダーに入れる。入っていれば、フォルダーの後ろに出す
+  const toggleInFolder = (id: string) =>
+    updateRows((rs) => {
+      const i = rs.findIndex((r) => r.id === id);
+      const owner = folderOf(rs)[i];
+      if (!owner) return rs.map((r) => (r.id === id ? { ...r, inFolder: true } : r));
+      const end = folderEnd(rs, rs.indexOf(owner));
+      const moved = { ...rs[i], inFolder: false };
+      const without = [...rs.slice(0, i), ...rs.slice(i + 1)];
+      // 取り除いたぶん、フォルダーの終わりは1つ前にずれる
+      return [...without.slice(0, end), moved, ...without.slice(end)];
+    });
 
   // ---- ファイル ----
 
@@ -318,6 +355,19 @@ export function App() {
       return i < 0 ? [...fs, file] : [...fs.slice(0, i), file, ...fs.slice(i)];
     });
     setActive(name);
+  };
+
+  // photon で使える式をまとめたサンプルのファイルを足して開く（今のファイルはそのまま）
+  const addSamples = () => {
+    let name = 'samples';
+    for (let k = 2; files.some((f) => f.name === name); k++) name = `samples${k}`;
+    const file = sampleFile(name);
+    setFiles((fs) => {
+      const i = fs.findIndex((f) => f.name === PRELUDE);
+      return i < 0 ? [...fs, file] : [...fs.slice(0, i), file, ...fs.slice(i)];
+    });
+    setActive(name);
+    setFocusId(null);
   };
 
   const renameFile = (old: string) => {
@@ -449,6 +499,7 @@ export function App() {
           onResetView={() => setView(DEFAULT_VIEW)}
           onExport={() => downloadProject({ format: 'photon', version: 2, name, files, active, view, history, graph })}
           onImport={() => fileInput.current?.click()}
+          onSamples={addSamples}
           onExportImage={() => setExporting('image')}
           onExportVideo={() => setExporting('video')}
           onTimelapse={() => setTimelapse(timelapse === null ? Math.max(0, history.length - 1) : null)}
@@ -530,6 +581,8 @@ export function App() {
           }
           onFocus={setFocusId}
           onAdd={addRow}
+          onToggleCollapsed={toggleCollapsed}
+          onToggleInFolder={toggleInFolder}
         />
       </section>
       {exporting && snapshotRef.current && canvasSize.w > 0 && canvasSize.h > 0 && (
