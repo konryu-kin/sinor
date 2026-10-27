@@ -433,6 +433,94 @@ describe('陰関数の描画（画面なしで数える）', () => {
     expect(r.rect).toBeGreaterThan(0);
     expect(r.rect).toBeLessThan(400 * 300 * 0.3);
   });
+
+  it('急に何桁も変わる式（マンデルブロ集合）でも、外側に点をばらまかない', () => {
+    const z =
+      'z_{n}\\left(c\\right)=\\left\\lbrace n=0:\\left(0,0\\right),\\left(z_{n-1}\\left(c\\right).x^2-z_{n-1}\\left(c\\right).y^2,2z_{n-1}\\left(c\\right).x\\cdot z_{n-1}\\left(c\\right).y\\right)+c\\right\\rbrace';
+    const cells: number[][] = [];
+    (globalThis as { Path2D?: unknown }).Path2D = class {
+      rect(x: number, y: number, w: number, h: number) {
+        cells.push([x, y, w, h]);
+      }
+      moveTo() {}
+      lineTo() {}
+    };
+    const ctx = new Proxy({}, { get: (_t, k) => (k === 'measureText' ? () => ({ width: 0 }) : () => {}), set: () => true });
+    // x ∈ [-2.5, 1]、y ∈ [-1.25, 1.25] を 70×50 画素で
+    const view = { cx: -0.75, cy: 0, scale: 20 };
+    render(ctx as never, 70, 50, view, build(z, '\\left|z_{10}\\left(\\left(x,y\\right)\\right)\\right|\\le2'), {
+      step: 1,
+      dark: false,
+      mode: 'cpu',
+      dpr: 1,
+      t: 0,
+    });
+    const painted = (x: number, y: number) => {
+      const px = 35 + (x - view.cx) * view.scale;
+      const py = 25 - y * view.scale;
+      return cells.some(([a, b, w, h]) => px >= a && px < a + w && py >= b && py < b + h);
+    };
+    expect(painted(0, 0)).toBe(true);
+    expect(painted(-1, 0)).toBe(true);
+    expect(painted(-2.2, 0)).toBe(false);
+    expect(painted(0, 1.1)).toBe(false);
+    expect(painted(0.5, 0)).toBe(false);
+  });
+});
+
+describe('漸化式をループで計算する', () => {
+  const Z =
+    'z_{n}\\left(c\\right)=\\left\\lbrace n=0:\\left(0,0\\right),\\left(z_{n-1}\\left(c\\right).x^2-z_{n-1}\\left(c\\right).y^2,2z_{n-1}\\left(c\\right).x\\cdot z_{n-1}\\left(c\\right).y\\right)+c\\right\\rbrace';
+
+  it('1つ前の項だけで決まる形を見分ける（2つ前を使う形はループにしない）', () => {
+    // ループにできる形だけが GPU で計算できる（再帰は GPU では計算できない）
+    const gpu = (...latex: string[]) => build(...latex).shaderError === null;
+    expect(gpu('a_{0}=1', 'a_{n}=2a_{n-1}', '\\sin\\left(a_{3}x\\right)+y')).toBe(true);
+    expect(gpu('f_{0}=0', 'f_{1}=1', 'f_{n}=f_{n-1}+f_{n-2}', '\\sin\\left(f_{5}x\\right)+y')).toBe(false);
+    expect(gpu('a_{n}=\\left\\lbrace n=0:1,a_{n-2}\\right\\rbrace', '\\sin\\left(a_{4}x\\right)+y')).toBe(false);
+  });
+
+  it('再帰と同じ値になる。初期値の式は、添字を初期値の添字にして計算する', () => {
+    expect(value('a_{0}=1', 'a_{n}=2a_{n-1}', 'a_{10}')).toBe(1024);
+    expect(value('a_{n}=\\left\\lbrace n=1:n+4,a_{n-1}+n\\right\\rbrace', 'a_{3}')).toBe(5 + 2 + 3);
+    // z_3(c) を直接計算した値と比べる
+    const c = [0.3, -0.4];
+    let zx = 0;
+    let zy = 0;
+    for (let i = 0; i < 3; i++) [zx, zy] = [zx * zx - zy * zy + c[0], 2 * zx * zy + c[1]];
+    expect(value(Z, 'z_{3}\\left(\\left(0.3,-0.4\\right)\\right).x')).toBeCloseTo(zx, 12);
+    expect(value(Z, 'z_{3}\\left(\\left(0.3,-0.4\\right)\\right).y')).toBeCloseTo(zy, 12);
+  });
+
+  it('再帰の深さの上限より大きい添字も計算できる', () => {
+    expect(value('a_{0}=0', 'a_{n}=a_{n-1}+1', 'a_{5000}')).toBe(5000);
+  });
+
+  it('GPU（シェーダー）でもループで計算する', () => {
+    const p = build(Z, '\\left\\lbrace\\left|z_{20}\\left(\\left(x,y\\right)\\right)\\right|\\le2:1,0\\right\\rbrace');
+    expect(p.shaderError).toBeNull();
+    expect(p.shader).toContain('for (int i = 0;');
+  });
+});
+
+describe('再帰のメモ', () => {
+  it('覚えた数が上限を超えても覚え続ける（引数が毎回変わる再帰が途中から指数的に重くならない）', () => {
+    // z_{n-1}(c) を 4 回呼ぶ式。メモがなければ 1 回の計算で 4^20 回の呼び出しになる
+    const p = build(
+      'z_{n}\\left(c\\right)=\\left\\lbrace n=0:\\left(0,0\\right),\\left(z_{n-1}\\left(c\\right).x^2-z_{n-1}\\left(c\\right).y^2,2z_{n-1}\\left(c\\right).x\\cdot z_{n-1}\\left(c\\right).y\\right)+c\\right\\rbrace',
+      '\\left|z_{20}\\left(\\left(x,y\\right)\\right)\\right|',
+    );
+    // 色マッピングの1画素ぶんの計算。12000 点 × 20 段 × 2 成分で、メモの上限（20 万）を超える
+    const f = p.fields[0].fns[0];
+    let escaped = 0;
+    for (let i = 0; i < 12000; i++) {
+      const v = f(-2 + (i % 120) / 40, -1.5 + Math.floor(i / 120) / 33, []) as number;
+      if (!(v <= 2)) escaped++;
+    }
+    // 上限を超えたあとも同じ速さで計算が終わり（重くなればテストが時間切れになる）、外側の点は発散する
+    expect(escaped).toBeGreaterThan(6000);
+    expect(f(0, 0, [])).toBe(0);
+  });
 });
 
 describe('再帰の深さの上限', () => {

@@ -7,7 +7,7 @@
 
 import { fnKey, type Cond, type Node } from './ast';
 import { CONSTANTS } from './builtins';
-import { findParam, layout, paramsSize, type Compiler, type Param } from './compiler';
+import { findParam, findRecurrence, layout, paramsSize, PREV, type Compiler, type Param, type Recurrence } from './compiler';
 
 export class GlslUnsupported extends Error {}
 
@@ -169,6 +169,13 @@ ${body}
     const fnames = Array.from({ length: dim }, (_, i) => this.name('f', `${sig}#${i}`));
     if (this.done.has(sig)) return fnames;
     if (this.emitting.has(sig)) throw new GlslUnsupported('再帰する関数は GPU では計算できません');
+    // z_n(c) = f(z_{n-1}(c)) の形の漸化式は、再帰ではなくループの関数にすれば GPU でも計算できる
+    const rec = findRecurrence(def);
+    if (rec && dim <= 4) {
+      this.emitRecurrence(rec, argDims, dim, fnames);
+      this.done.add(sig);
+      return fnames;
+    }
     this.emitting.add(sig);
     const n = argDims.reduce((s, d) => s + d, 0);
     const params = Array.from({ length: n }, (_, i) => `float a${i}`).join(', ');
@@ -184,6 +191,33 @@ ${body}
     this.emitting.delete(sig);
     this.done.add(sig);
     return fnames;
+  }
+
+  // 漸化式を、初期値から n まで順に計算するループの関数（全成分を vec4 で返す）と、
+  // そこから1成分を取り出す関数にする。添字が整数でない・初期値の添字より小さいときは未定義（NaN）
+  private emitRecurrence(rec: Recurrence, argDims: number[], dim: number, fnames: string[]) {
+    const params = layout(rec.params, argDims);
+    const size = paramsSize(params);
+    const step = this.expr(rec.step, [...params, { name: PREV, offset: size, dim }]);
+    const base = this.expr(rec.base.body, layout(rec.base.params, argDims));
+    const loop = this.name('r', fnames[0]);
+    const sig = this.helperSig(loop, size).replace(/^float /, 'vec4 ');
+    // 1つ前の項は a{size}… に置く。添字 a0 はループの中で今の項の番号に書き換える
+    const prev = Array.from({ length: dim }, (_, i) => `a${size + i}`);
+    const code =
+      `${sig} { float n_ = a0; if (n_ != floor(n_) || n_ < ${lit(rec.start)}) return vec4(P_NAN); ` +
+      `a0 = ${lit(rec.start)}; ${prev.map((p, i) => `float ${p} = ${base[i]};`).join(' ')} ` +
+      `for (int i = 0; i < 100000; i++) { a0 += 1.0; if (a0 > n_) break; ` +
+      `${step.map((s, i) => `float t${i}_ = ${s};`).join(' ')} ${prev.map((p, i) => `${p} = t${i}_;`).join(' ')} } ` +
+      `return vec4(${[...prev, ...Array(4 - dim).fill('0.0')].join(', ')}); }`;
+    this.protos.push(sig + ';');
+    this.defs.push(code);
+    const args = ['x', 'y', ...Array.from({ length: size }, (_, i) => `a${i}`)].join(', ');
+    fnames.forEach((f, comp) => {
+      const s = this.helperSig(f, size);
+      this.protos.push(s + ';');
+      this.defs.push(`${s} { return ${loop}(${args})[${comp}]; }`);
+    });
   }
 
   private scalar(node: Node, params: Param[]): string {

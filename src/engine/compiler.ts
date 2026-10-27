@@ -33,6 +33,89 @@ export const DEFAULT_MAX_DEPTH = 1000;
 const MAX_IV_DEPTH = 60;
 const MEMO_LIMIT = 200_000;
 
+// 再帰する関数の値のメモ。引数の数の並びをそのままキーにする（入れ子の Map で、数ごとに1段）。
+// 文字列のキーを毎回作るより速い。点を返す関数は、全成分をまとめて1つに覚える。
+// いっぱいになったら全部捨てて、また覚え直す（覚えるのをやめると、画素ごとに引数が変わる再帰が
+// 途中から指数的に重くなる。古いものを1つずつ消すのは、Map の先頭を探すのが消すたびに遅くなるので使わない）
+//
+// 近道: z_n(c) のように添字 n だけが変わり、ほかの引数（c）は同じまま再帰することが多い。
+// そこで「直前と同じ c」なら、n を番号にした配列から引く（Map を引くより何倍も速い）。
+// subWidth はキーの先頭の何個が添字 n か（数値版は 1、区間版は lo・hi・def の 3）。0 なら近道を使わない
+export class ArgMemo<V> {
+  private root = new Map<number, unknown>();
+  // 引数のない関数の値
+  private none: V | undefined;
+  size = 0;
+  // 近道: 今の c（添字より後ろのキー）と、そのときの n ごとの値
+  private ctx: Float64Array | null = null;
+  private byN: (V | undefined)[] = [];
+
+  constructor(private readonly subWidth = 0) {}
+
+  // キーの添字が配列の番号に使える整数なら、その番号。使えなければ -1
+  private index(key: ArrayLike<number>): number {
+    if (this.subWidth === 0 || key.length < this.subWidth) return -1;
+    const n = key[0];
+    if (!(n >= 0 && n < 65536 && n === Math.floor(n))) return -1;
+    // 区間版は、添字が1点（lo = hi、すべて定義される）のときだけ
+    if (this.subWidth === 3 && (key[1] !== n || key[2] !== 2)) return -1;
+    return n;
+  }
+
+  private sameCtx(key: ArrayLike<number>): boolean {
+    const c = this.ctx;
+    if (c === null || c.length !== key.length - this.subWidth) return false;
+    for (let i = 0; i < c.length; i++) if (c[i] !== key[i + this.subWidth] && !(c[i] !== c[i] && key[i + this.subWidth] !== key[i + this.subWidth])) return false;
+    return true;
+  }
+
+  get(key: ArrayLike<number>): V | undefined {
+    if (key.length === 0) return this.none;
+    const n = this.index(key);
+    if (n >= 0 && this.sameCtx(key)) {
+      const v = this.byN[n];
+      if (v !== undefined) return v;
+    }
+    let m = this.root;
+    for (let i = 0; i < key.length - 1; i++) {
+      m = m.get(key[i]) as Map<number, unknown>;
+      if (m === undefined) return undefined;
+    }
+    return m.get(key[key.length - 1]) as V | undefined;
+  }
+
+  set(key: ArrayLike<number>, v: V) {
+    if (key.length === 0) {
+      this.none = v;
+      return;
+    }
+    const n = this.index(key);
+    if (n >= 0) {
+      // c が変わったら、近道の配列を新しい c のものに取り替える
+      if (!this.sameCtx(key)) {
+        this.ctx = Float64Array.from({ length: key.length - this.subWidth }, (_, i) => key[i + this.subWidth]);
+        this.byN = [];
+      }
+      this.byN[n] = v;
+    }
+    if (this.size >= MEMO_LIMIT) {
+      this.root.clear();
+      this.size = 0;
+    }
+    let m = this.root;
+    for (let i = 0; i < key.length - 1; i++) {
+      let next = m.get(key[i]) as Map<number, unknown> | undefined;
+      if (next === undefined) {
+        next = new Map();
+        m.set(key[i], next);
+      }
+      m = next;
+    }
+    m.set(key[key.length - 1], v);
+    this.size++;
+  }
+}
+
 export interface FnBody {
   // 引数の名前。初期値の行の添字の位置は "#0" のような使われない名前
   params: string[];
@@ -350,39 +433,97 @@ export class Compiler {
 
     if (e.recursive) {
       const pure = this.isPure(def);
-      e.impls = e.impls.map((inner) => {
-        const guarded: Evaluator = (x, y, a) => {
-          if (++this.depth > this.maxDepth) {
-            this.depth--;
-            throw new RecursionError(`${displayName(def)} の再帰が深すぎます（上限 ${this.maxDepth} 段）`);
+      const guarded = e.impls.map((inner): Evaluator => (x, y, a) => {
+        if (++this.depth > this.maxDepth) {
+          this.depth--;
+          throw new RecursionError(`${displayName(def)} の再帰が深すぎます（上限 ${this.maxDepth} 段）`);
+        }
+        try {
+          return inner(x, y, a);
+        } catch (err) {
+          // 上限より先にブラウザのスタックが尽きた場合も、同じエラーにそろえる
+          if (err instanceof RangeError) {
+            throw new RecursionError(`${displayName(def)} の再帰が深すぎます（ブラウザの上限に達しました）`);
           }
-          try {
-            return inner(x, y, a);
-          } catch (err) {
-            // 上限より先にブラウザのスタックが尽きた場合も、同じエラーにそろえる
-            if (err instanceof RangeError) {
-              throw new RecursionError(`${displayName(def)} の再帰が深すぎます（ブラウザの上限に達しました）`);
-            }
-            throw err;
-          } finally {
-            this.depth--;
+          throw err;
+        } finally {
+          this.depth--;
+        }
+      });
+      if (!pure) {
+        e.impls = guarded;
+      } else {
+        // 数列のように引数だけで決まる関数は、計算した値を覚えておく。
+        // 点を返す関数は、どれか1つの成分を聞かれたときに全成分を計算して、まとめて覚える
+        // （z_n(c).x と z_n(c).y が、同じ再帰をそれぞれやり直さないように）
+        const memo = new ArgMemo<number[]>(def.subCount === 1 ? 1 : 0);
+        const all = (x: number, y: number, a: number[]): number[] => {
+          let v = memo.get(a);
+          if (v === undefined) {
+            v = guarded.map((g) => g(x, y, a));
+            memo.set(a, v);
           }
-        };
-        if (!pure) return guarded;
-        // 数列のように引数だけで決まる関数は、計算した値を覚えておく
-        const memo = new Map<string, number>();
-        return (x, y, a) => {
-          const k = a.join(',');
-          const hit = memo.get(k);
-          if (hit !== undefined) return hit;
-          const v = guarded(x, y, a);
-          if (memo.size < MEMO_LIMIT) memo.set(k, v);
           return v;
         };
-      });
+        e.impls = guarded.map((_, comp): Evaluator => (x, y, a) => all(x, y, a)[comp]);
+      }
+      const loop = this.recurrenceLoop(def, argDims, dim, pure);
+      if (loop) {
+        // 漸化式の形なら、ループで計算する（使えない添字のときだけ、上の再帰で計算する）
+        const recursive = e.impls;
+        e.impls = recursive.map((r, comp): Evaluator => (x, y, a) => {
+          const v = loop(x, y, a);
+          return v ? v[comp] : r(x, y, a);
+        });
+      }
     }
     e.compiling = false;
     return e;
+  }
+
+  // 漸化式 z_n(c) = f(z_{n-1}(c)) を、初期値から n まで順に計算する関数を作る。
+  // 添字が整数で初期値の添字以上のときに全成分の値を返し、それ以外は null（再帰で計算させる）。
+  // 引数だけで決まる関数なら、直前の引数と同じときは前の結果を返す（z_n(c).x と .y を続けて聞かれるため）
+  private recurrenceLoop(def: FnDef, argDims: number[], dim: number, pure: boolean) {
+    const rec = findRecurrence(def);
+    if (!rec) return null;
+    let step: Compiled;
+    let base: Compiled;
+    const params = layout(rec.params, argDims);
+    const size = paramsSize(params);
+    try {
+      step = this.compile(rec.step, [...params, { name: PREV, offset: size, dim }]);
+      base = this.compile(rec.base.body, layout(rec.base.params, argDims));
+    } catch {
+      return null;
+    }
+    if (step.fns.length !== dim || base.fns.length !== dim) return null;
+    const sf = step.fns;
+    const bf = base.fns;
+    let lastArgs: number[] | null = null;
+    let last: number[] = [];
+    return (x: number, y: number, a: number[]): number[] | null => {
+      const n = a[0];
+      if (!(n === Math.floor(n) && n >= rec.start && n - rec.start <= MAX_TERMS)) return null;
+      if (pure && lastArgs !== null && sameArgs(lastArgs, a)) return last;
+      // 引数の後ろに、1つ前の項の置き場所をつけた配列。初期値は添字を初期値の添字にして計算する
+      const buf = a.slice();
+      buf[0] = rec.start;
+      const cur = bf.map((f) => f(x, y, buf));
+      const next = new Array<number>(dim);
+      for (let k = rec.start + 1; k <= n; k++) {
+        buf[0] = k;
+        for (let i = 0; i < dim; i++) buf[size + i] = cur[i];
+        for (let i = 0; i < dim; i++) next[i] = sf[i](x, y, buf);
+        for (let i = 0; i < dim; i++) cur[i] = next[i];
+      }
+      counters.calls += n - rec.start + 1;
+      if (pure) {
+        lastArgs = a.slice();
+        last = cur;
+      }
+      return cur;
+    };
   }
 
   // 数（1次元）でなければならない場所
@@ -786,33 +927,91 @@ export class Compiler {
 
     if (e.recursive) {
       const pure = this.isPure(def);
-      e.impls = e.impls.map((inner) => {
-        // 区間版では深すぎる再帰は「何もわからない」として打ち切る
-        const guarded: IvEvaluator = (x, y, a) => {
-          if (this.ivDepth >= Math.min(MAX_IV_DEPTH, this.maxDepth)) return iv.UNKNOWN;
-          this.ivDepth++;
-          try {
-            return inner(x, y, a);
-          } finally {
-            this.ivDepth--;
+      // 区間版では深すぎる再帰は「何もわからない」として打ち切る
+      const guarded = e.impls.map((inner): IvEvaluator => (x, y, a) => {
+        if (this.ivDepth >= Math.min(MAX_IV_DEPTH, this.maxDepth)) return iv.UNKNOWN;
+        this.ivDepth++;
+        try {
+          return inner(x, y, a);
+        } finally {
+          this.ivDepth--;
+        }
+      });
+      if (!pure) {
+        e.impls = guarded;
+      } else {
+        // 区間の引数（マスの範囲を通した c など）も、範囲と定義されているかで覚えておく。
+        // z_n(c) = …z_{n-1}(c)…z_{n-1}(c)… のように同じ呼び出しが何度も出る式が、指数的に重くならないように。
+        // 数値版と同じく、点を返す関数は全成分をまとめて覚える
+        const memo = new ArgMemo<Iv[]>(def.subCount === 1 ? 3 : 0);
+        let key = new Float64Array(0);
+        const all = (x: Iv, y: Iv, a: Iv[]): Iv[] => {
+          if (key.length !== a.length * 3) key = new Float64Array(a.length * 3);
+          for (let i = 0; i < a.length; i++) {
+            key[3 * i] = a[i].lo;
+            key[3 * i + 1] = a[i].hi;
+            key[3 * i + 2] = a[i].def;
           }
-        };
-        if (!pure) return guarded;
-        const memo = new Map<string, Iv>();
-        return (x, y, a) => {
-          // 引数がすべて1点のときだけ覚えておく
-          if (!a.every((v) => v.lo === v.hi && v.def === 2)) return guarded(x, y, a);
-          const k = a.map((v) => v.lo).join(',');
-          const hit = memo.get(k);
-          if (hit) return hit;
-          const v = guarded(x, y, a);
-          if (memo.size < MEMO_LIMIT) memo.set(k, v);
+          let v = memo.get(key);
+          if (v === undefined) {
+            // 再帰の中で key が書き換わるので、覚えるときのために写しておく
+            const own = key.slice();
+            v = guarded.map((g) => g(x, y, a));
+            memo.set(own, v);
+          }
           return v;
         };
-      });
+        e.impls = guarded.map((_, comp): IvEvaluator => (x, y, a) => all(x, y, a)[comp]);
+      }
+      const loop = this.ivRecurrenceLoop(def, argDims, dim, pure);
+      if (loop) {
+        const recursive = e.impls;
+        e.impls = recursive.map((r, comp): IvEvaluator => (x, y, a) => {
+          const v = loop(x, y, a);
+          return v ? v[comp] : r(x, y, a);
+        });
+      }
     }
     e.compiling = false;
     return e;
+  }
+
+  // recurrenceLoop の区間版。添字が1点の整数のときだけループで計算する
+  private ivRecurrenceLoop(def: FnDef, argDims: number[], dim: number, pure: boolean) {
+    const rec = findRecurrence(def);
+    if (!rec) return null;
+    let step: IvEvaluator[];
+    let base: IvEvaluator[];
+    const params = layout(rec.params, argDims);
+    const size = paramsSize(params);
+    try {
+      step = this.compileInterval(rec.step, [...params, { name: PREV, offset: size, dim }]);
+      base = this.compileInterval(rec.base.body, layout(rec.base.params, argDims));
+    } catch {
+      return null;
+    }
+    if (step.length !== dim || base.length !== dim) return null;
+    let lastArgs: Iv[] | null = null;
+    let last: Iv[] = [];
+    return (x: Iv, y: Iv, a: Iv[]): Iv[] | null => {
+      const s = a[0];
+      const n = s.lo;
+      if (!(s.def === 2 && s.hi === n && n === Math.floor(n) && n >= rec.start && n - rec.start <= MAX_TERMS)) return null;
+      if (pure && lastArgs !== null && lastArgs.length === a.length && a.every((v, i) => sameIv(v, lastArgs![i]))) return last;
+      const buf = a.slice();
+      buf[0] = iv.point(rec.start);
+      let cur = base.map((f) => f(x, y, buf));
+      for (let k = rec.start + 1; k <= n; k++) {
+        buf[0] = iv.point(k);
+        for (let i = 0; i < dim; i++) buf[size + i] = cur[i];
+        cur = step.map((f) => f(x, y, buf));
+      }
+      if (pure) {
+        lastArgs = a.slice();
+        last = cur;
+      }
+      return cur;
+    };
   }
 
   compileIntervalScalar(node: Node, params: Param[]): IvEvaluator {
@@ -1031,6 +1230,115 @@ export class Compiler {
       }
       return result;
     };
+  }
+}
+
+// ---- 漸化式をループにする ----
+
+// 1つ前の項だけから次の項が決まる漸化式。z_n(c) = f(z_{n-1}(c), n, c) で、初期値が1つのもの。
+// 再帰（とメモ）の代わりにループで計算できる。マンデルブロ集合の z_{n} = z_{n-1}² + c など
+export interface Recurrence {
+  // 初期値の添字（z_0 なら 0）
+  start: number;
+  // 初期値の式と、その引数の名前（並びは一般項と同じ）
+  base: { params: string[]; body: Node };
+  // 一般項の引数の名前（先頭が添字 n）
+  params: string[];
+  // 一般項。1つ前の項 z_{n-1}(c) は変数 PREV に置き換えてある
+  step: Node;
+}
+
+// 1つ前の項を表す変数の名前（ユーザーは # を書けないので重ならない）
+export const PREV = '#prev';
+
+class NotRecurrence extends Error {}
+
+export function findRecurrence(def: FnDef): Recurrence | null {
+  if (def.subCount !== 1 || !def.general) return null;
+  const params = def.general.params;
+  const [n, ...rest] = params;
+  const self = (a: Node): a is Extract<Node, { k: 'apply' }> => a.k === 'apply' && fnKey(a.name, a.sub?.length ?? 0) === def.key;
+  // z_{n-1}(c) と、引数がそのまま同じ名前で渡っている呼び出しか
+  const isPrev = (a: Node) => {
+    if (!self(a) || a.sub!.length !== 1) return false;
+    const s = a.sub![0];
+    if (!(s.k === 'bin' && s.op === '-' && s.a.k === 'var' && s.a.name === n && s.b.k === 'num' && s.b.v === 1)) return false;
+    const args = a.args ?? [];
+    return args.length === rest.length && args.every((g, i) => g.k === 'var' && g.name === rest[i]);
+  };
+  // z_{n-1}(c) を PREV に置き換える。それ以外の形で自分を呼んでいたら（z_{n-2} など）ループにはできない
+  const replace = (node: Node): Node => {
+    if (isPrev(node)) return { k: 'var', name: PREV };
+    if (self(node)) throw new NotRecurrence();
+    return mapChildren(node, replace);
+  };
+  const noSelf = (node: Node): Node => {
+    if (self(node)) throw new NotRecurrence();
+    return mapChildren(node, noSelf);
+  };
+
+  try {
+    // 初期値が別の行: z_0(c) = …、z_n(c) = …
+    if (def.cases.length === 1 && def.cases[0].key.length === 1) {
+      const c = def.cases[0];
+      return { start: c.key[0], base: { params: c.params, body: noSelf(c.body) }, params, step: replace(def.general.body) };
+    }
+    // 初期値が条件分岐の中: z_n(c) = {n = 0: …, …}
+    const body = def.general.body;
+    if (def.cases.length === 0 && body.k === 'piecewise' && body.branches.length === 1 && body.otherwise) {
+      const { cond, value } = body.branches[0];
+      if (cond.ops.length !== 1 || cond.ops[0] !== '=') return null;
+      const [l, r] = cond.items;
+      const start =
+        l.k === 'var' && l.name === n && r.k === 'num' ? r.v : r.k === 'var' && r.name === n && l.k === 'num' ? l.v : null;
+      if (start === null || start !== Math.floor(start)) return null;
+      return { start, base: { params, body: noSelf(value) }, params, step: replace(body.otherwise) };
+    }
+  } catch (e) {
+    if (e instanceof NotRecurrence) return null;
+    throw e;
+  }
+  return null;
+}
+
+// 引数の並びが同じか（NaN どうしも同じとみなす）
+function sameArgs(a: ArrayLike<number>, b: ArrayLike<number>): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i] && !(a[i] !== a[i] && b[i] !== b[i])) return false;
+  return true;
+}
+
+const sameIv = (a: Iv, b: Iv) => a.lo === b.lo && a.hi === b.hi && a.def === b.def;
+
+// 子ノードを f で置き換えた新しいノード
+function mapChildren(n: Node, f: (c: Node) => Node): Node {
+  switch (n.k) {
+    case 'num':
+    case 'var':
+      return n;
+    case 'bin':
+      return { ...n, a: f(n.a), b: f(n.b) };
+    case 'neg':
+      return { ...n, a: f(n.a) };
+    case 'member':
+      return { ...n, a: f(n.a) };
+    case 'call':
+      return { ...n, args: n.args.map(f) };
+    case 'apply':
+      return { ...n, sub: n.sub?.map(f) ?? null, args: n.args?.map(f) ?? null };
+    case 'piecewise':
+      return {
+        ...n,
+        branches: n.branches.map((b) => ({ cond: { ...b.cond, items: b.cond.items.map(f) }, value: f(b.value) })),
+        otherwise: n.otherwise ? f(n.otherwise) : null,
+      };
+    case 'tuple':
+      return { ...n, items: n.items.map(f) };
+    case 'bigop':
+    case 'integral':
+      return { ...n, lo: f(n.lo), hi: f(n.hi), body: f(n.body) };
+    case 'deriv':
+      return { ...n, body: f(n.body), at: n.at ? f(n.at) : null };
   }
 }
 

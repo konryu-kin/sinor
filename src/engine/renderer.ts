@@ -722,11 +722,64 @@ function drawImplicit(
       // いちばん近い点からでも、マスの半分より遠そうなら、この条件を満たす場所はマスの中にない
       if (!(best <= rate * size * 0.5)) return false;
     }
-    // 満たす場所にいちばん近そうな点に、線の太さに合わせた点を打つ
+    // 満たす場所にいちばん近そうな点
     const k = score.indexOf(Math.min(...score));
     if (!Number.isFinite(score[k])) return false;
-    dots.rect(pos[k][0] - dotSize / 2, pos[k][1] - dotSize / 2, dotSize, dotSize);
+    // 上の見積もりは「g がなめらか」という前提。z_n(c) のように急に何桁も変わる式では、
+    // どこでも「近そう」になって外側一面に点が出てしまう。そこで、その点からニュートン法で
+    // 実際に満たす場所へ近づけるか確かめてから打つ
+    const at = approach(pos[k][0], pos[k][1], px, py, size, deficit);
+    if (!at) return false;
+    dots.rect(at[0] - dotSize / 2, at[1] - dotSize / 2, dotSize, dotSize);
     return true;
+  };
+
+  // すべての条件の不足分のうち、いちばん大きいもの（0 なら全部満たしている）
+  const totalDeficit = (qx: number, qy: number, deficit: (v: number, rel: ImplicitRel) => number) => {
+    let d = 0;
+    for (const c of conds) {
+      const v = c.fn(toX(qx), toY(qy), noNum);
+      evals++;
+      if (!Number.isFinite(v)) return Infinity;
+      d = Math.max(d, deficit(v, c.rel));
+    }
+    return d;
+  };
+
+  // (qx, qy) から不足分が 0 になる方へニュートン法で数歩進む。
+  // 満たす場所に着くか、不足分が 1/64 以下に減れば（接する解なら 1 歩で 1/4 ほどになる）、その位置を返す。
+  // マスから大きく外れたり、減らなかったりしたら、マスの中に解はないとみて null
+  const approach = (
+    qx: number,
+    qy: number,
+    px: number,
+    py: number,
+    size: number,
+    deficit: (v: number, rel: ImplicitRel) => number,
+  ): [number, number] | null => {
+    const h = size / 8;
+    const d0 = totalDeficit(qx, qy, deficit);
+    if (d0 === 0) return [qx, qy];
+    if (!Number.isFinite(d0)) return null;
+    let d = d0;
+    for (let step = 0; step < 6; step++) {
+      const gx = (totalDeficit(qx + h, qy, deficit) - totalDeficit(qx - h, qy, deficit)) / (2 * h);
+      const gy = (totalDeficit(qx, qy + h, deficit) - totalDeficit(qx, qy - h, deficit)) / (2 * h);
+      const g2 = gx * gx + gy * gy;
+      if (!(g2 > 0) || !Number.isFinite(g2)) return null;
+      qx -= (d * gx) / g2;
+      qy -= (d * gy) / g2;
+      // マスから半分以上はみ出したら、この解はこのマスのものではない
+      if (qx < px - size / 2 || qx > px + size * 1.5 || qy < py - size / 2 || qy > py + size * 1.5) return null;
+      const next = totalDeficit(qx, qy, deficit);
+      if (!(next < d)) return null;
+      d = next;
+      if (d === 0 || d <= d0 / 64) {
+        // 点はマスの中に収める
+        return [Math.min(Math.max(qx, px), px + size), Math.min(Math.max(qy, py), py + size)];
+      }
+    }
+    return null;
   };
 
   // 解像度の大きさのマス。数値で線の位置を計算し、線が引けなければ接する解かどうか調べる
