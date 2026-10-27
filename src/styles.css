@@ -377,8 +377,28 @@ math-field::part(menu-toggle) {
   gap: 2px;
   min-width: 0;
   overflow-x: auto;
-  flex: 1;
+  /* 中身の幅だけとって、＋ ボタンが最後のタブのすぐ右に来るようにする（入りきらなければ縮む） */
+  flex: 0 1 auto;
   align-self: stretch;
+  /* タブが多くて入りきらないときも、スクロールバーは出さない（ホイールで横に動かせる） */
+  scrollbar-width: none;
+}
+
+.tabs::-webkit-scrollbar {
+  display: none;
+}
+
+/* 入りきらないときは、はみ出している側の端を薄くして続きがあることを示す */
+.tabs.more-left {
+  mask-image: linear-gradient(to right, transparent 0, #000 24px);
+}
+
+.tabs.more-right {
+  mask-image: linear-gradient(to left, transparent 0, #000 24px);
+}
+
+.tabs.more-left.more-right {
+  mask-image: linear-gradient(to right, transparent 0, #000 24px, #000 calc(100% - 24px), transparent 100%);
 }
 
 .tab {
@@ -425,7 +445,10 @@ math-field::part(menu-toggle) {
 }
 
 .tab-add {
+  flex-shrink: 0;
   height: 36px;
+  /* ツールバーの隙間を詰めて、最後のタブに寄せる */
+  margin-left: -8px;
   font-size: 15px;
 }
 

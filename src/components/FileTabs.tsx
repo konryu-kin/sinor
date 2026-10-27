@@ -1,3 +1,4 @@
+import { useEffect, useRef, useState } from 'react';
 import { PRELUDE, type SourceFile } from '../engine/program';
 
 interface Props {
@@ -10,8 +11,50 @@ interface Props {
 }
 
 export function FileTabs(p: Props) {
+  const box = useRef<HTMLDivElement>(null);
+  // 左右に、はみ出して見えていないタブがあるか
+  const [more, setMore] = useState({ left: false, right: false });
+
+  const update = () => {
+    const el = box.current;
+    if (!el) return;
+    const left = el.scrollLeft > 1;
+    const right = el.scrollLeft + el.clientWidth < el.scrollWidth - 1;
+    setMore((m) => (m.left === left && m.right === right ? m : { left, right }));
+  };
+
+  // スクロールバーは隠しているので、縦のホイールで横に動かす。
+  // React の onWheel は passive で preventDefault できないので、自分で登録する
+  useEffect(() => {
+    const el = box.current!;
+    const onWheel = (e: WheelEvent) => {
+      if (el.scrollWidth <= el.clientWidth || Math.abs(e.deltaX) > Math.abs(e.deltaY)) return;
+      e.preventDefault();
+      el.scrollLeft += e.deltaY;
+    };
+    el.addEventListener('wheel', onWheel, { passive: false });
+    const ro = new ResizeObserver(update);
+    ro.observe(el);
+    return () => {
+      el.removeEventListener('wheel', onWheel);
+      ro.disconnect();
+    };
+  }, []);
+
+  // 選んだタブが隠れていたら見える所までずらす
+  useEffect(() => {
+    box.current?.querySelector('.tab.active')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    update();
+  }, [p.active, p.files.length]);
+
   return (
-    <div className="tabs" role="tablist">
+    <>
+    <div
+      ref={box}
+      className={'tabs' + (more.left ? ' more-left' : '') + (more.right ? ' more-right' : '')}
+      role="tablist"
+      onScroll={update}
+    >
       {p.files.map((f) => (
         <div
           key={f.name}
@@ -37,9 +80,11 @@ export function FileTabs(p: Props) {
           )}
         </div>
       ))}
-      <button className="tab-add" title="ファイルを追加" onClick={p.onAdd}>
-        ＋
-      </button>
     </div>
+    {/* 追加のボタンはスクロールの外に置いて、いつでも押せるようにする */}
+    <button className="tab-add" title="ファイルを追加" aria-label="ファイルを追加" onClick={p.onAdd}>
+      ＋
+    </button>
+    </>
   );
 }
