@@ -31,7 +31,7 @@ describe('3次元のプログラム', () => {
     expect(last(build3d('x^{2}+y^{2}=1'), 1).status).toBe('unsupported');
     // 2次元では z は普通の名前
     const p2 = buildProgram([{ name: 'main', rows: rows('z=3', 'z+1') }], 'main');
-    expect(p2.results.get('1')).toEqual({ status: 'value', values: [4] });
+    expect(p2.results.get('1')).toMatchObject({ status: 'value', values: [4] });
   });
 
   it('定義や値は 2次元と同じ', () => {

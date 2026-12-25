@@ -587,6 +587,9 @@ export function App() {
           onStyleChange={(id, color: string, style: RowStyle | undefined) =>
             updateRows((rs) => rs.map((r) => (r.id === id ? { ...r, color, style } : r)))
           }
+          onInterpretChange={(id, interpret) =>
+            updateRows((rs) => rs.map((r) => (r.id === id ? { ...r, interpret } : r)))
+          }
           onFocus={setFocusId}
           onAdd={addRow}
           onToggleCollapsed={toggleCollapsed}

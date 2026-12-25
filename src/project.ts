@@ -1,7 +1,7 @@
 // プロジェクト（ファイルの一覧・表示範囲・作業履歴）の保存・読み込み。
 // ブラウザの localStorage に自動保存し、.photon.json として書き出し・読み込みもできる。
 
-import { PRELUDE, type Row, type SourceFile } from './engine/program';
+import { PRELUDE, ROW_INTERPRETS, type Row, type RowInterpret, type SourceFile } from './engine/program';
 import { DEFAULT_VIEW, type View } from './engine/renderer';
 import { DEFAULT_GRAPH_STYLE, sanitizeGraphStyle, sanitizeStyle, type GraphStyle } from './engine/style';
 
@@ -36,10 +36,10 @@ export const PALETTE = ['#399ee6', '#e8833a', '#2e9e7c', '#a37acc', '#e65050', '
 let nextId = 0;
 export const newId = () => `r${Date.now().toString(36)}${(nextId++).toString(36)}`;
 
-const toRows = (items: (string | [string, boolean])[]): Row[] =>
+const toRows = (items: (string | [string, boolean, RowInterpret?])[]): Row[] =>
   items.map((item, i) => {
-    const [latex, hidden] = typeof item === 'string' ? [item, false] : item;
-    return { id: newId(), latex, color: PALETTE[i % PALETTE.length], hidden };
+    const [latex, hidden, interpret] = typeof item === 'string' ? [item, false, undefined] : item;
+    return { id: newId(), latex, color: PALETTE[i % PALETTE.length], hidden, ...(interpret ? { interpret } : {}) };
   });
 
 // 標準ライブラリ。photon の式で書かれていて、ユーザーが自由に書き換えられる
@@ -66,7 +66,7 @@ const SAMPLE_ROWS = (): Row[] =>
     '\\left(n,a_{n}\\right)\\text{ for }n=\\left[0...6\\right]',
     '\\left(3\\cos t,2\\sin3t\\right)\\operatorname{for}0\\le t\\le2\\pi',
     ['0.3\\sin\\left(x\\right)\\sin\\left(y\\right)+0.3', true],
-    ['\\operatorname{tone}\\left(\\operatorname{midi}\\left(57+12\\left\\{\\sin\\left(\\pi t\\right)>0:1,0\\right\\}\\right),0.2\\right)', true],
+    ['\\left(\\operatorname{midi}\\left(57+12\\left\\{\\sin\\left(\\pi t\\right)>0:1,0\\right\\}\\right),0.2\\right)', true, 'tone'],
   ]);
 
 export function newProject(): Project {
@@ -108,19 +108,26 @@ export function saveProject(p: Project) {
   }
 }
 
+const sanitizeInterpret = (v: unknown): RowInterpret | undefined =>
+  typeof v === 'string' && v !== 'auto' && (ROW_INTERPRETS as readonly string[]).includes(v) ? (v as RowInterpret) : undefined;
+
 // 読み込んだ行のデータを、正しい値だけの行にする（photon3D の保存データにも使う）
 export const parseRows = (rows: unknown): Row[] =>
-  (Array.isArray(rows) ? rows : []).map((r: Partial<Row>, i: number) => ({
-    id: newId(),
-    latex: String(r.latex ?? ''),
-    color: String(r.color ?? PALETTE[i % PALETTE.length]),
-    hidden: Boolean(r.hidden),
-    style: sanitizeStyle(r.style),
-    // コメント・フォルダーの行と、フォルダーに入っているかどうか（古いファイルにはない）
-    ...(r.kind === 'note' || r.kind === 'folder' ? { kind: r.kind } : {}),
-    ...(r.inFolder ? { inFolder: true } : {}),
-    ...(r.collapsed ? { collapsed: true } : {}),
-  }));
+  (Array.isArray(rows) ? rows : []).map((r: Partial<Row>, i: number) => {
+    const interpret = sanitizeInterpret(r.interpret);
+    return {
+      id: newId(),
+      latex: String(r.latex ?? ''),
+      color: String(r.color ?? PALETTE[i % PALETTE.length]),
+      hidden: Boolean(r.hidden),
+      style: sanitizeStyle(r.style),
+      ...(interpret ? { interpret } : {}),
+      // コメント・フォルダーの行と、フォルダーに入っているかどうか（古いファイルにはない）
+      ...(r.kind === 'note' || r.kind === 'folder' ? { kind: r.kind } : {}),
+      ...(r.inFolder ? { inFolder: true } : {}),
+      ...(r.collapsed ? { collapsed: true } : {}),
+    };
+  });
 
 // 名前のないファイルを読み込んだときは、ファイル名（untitled.photon (1).json など）から名前を付ける
 export function parseProject(text: string, fileName?: string): Project {

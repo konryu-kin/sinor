@@ -77,7 +77,7 @@ describe('点の成分と点列', () => {
     expect(p.results.get('0')).toEqual({ status: 'definition', message: '点列 P_{n}（3 項）' });
     expect(p.plots.map((q) => q.kind)).toEqual(['point', 'point', 'point']);
     // 項は点。添字の数は定義と同じ（成分を取り出す添字は足せない）
-    expect(result(P, 'P_{2}')).toEqual({ status: 'plot', message: '2 次元の点' });
+    expect(result(P, 'P_{2}')).toMatchObject({ status: 'plot', message: '2 次元の点' });
     expect(result(P, 'P_{2,1}').status).toBe('error');
     expect(value(P, '\\operatorname{len}\\left(P\\right)')).toBe(3);
   });

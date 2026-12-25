@@ -28,6 +28,45 @@ import { definedWords, parseStatement, ParseError } from './parser';
 
 export type { Evaluator, IvEvaluator } from './compiler';
 
+// 行の解釈（描画・出力の方法）。未指定または 'auto' なら式の特徴から既定を選ぶ
+export type RowInterpret =
+  | 'auto'
+  | 'explicit-y'
+  | 'point'
+  | 'color-alpha'
+  | 'color-gray'
+  | 'color-hv'
+  | 'color-rgb'
+  | 'color-hsv'
+  | 'color-hsl'
+  | 'color-domain'
+  | 'tone'
+  | 'value';
+
+export type ResolvedInterpret = Exclude<RowInterpret, 'auto'>;
+
+export type ColorSpace = 'alpha' | 'gray' | 'hv' | 'rgb' | 'hsv' | 'hsl' | 'domain';
+
+export interface InterpretOption {
+  id: ResolvedInterpret;
+  label: string;
+}
+
+export const ROW_INTERPRETS: readonly RowInterpret[] = [
+  'auto',
+  'explicit-y',
+  'point',
+  'color-alpha',
+  'color-gray',
+  'color-hv',
+  'color-rgb',
+  'color-hsv',
+  'color-hsl',
+  'color-domain',
+  'tone',
+  'value',
+];
+
 export interface Row {
   id: string;
   // 式。コメントの行は本文、フォルダーの行は名前
@@ -35,6 +74,8 @@ export interface Row {
   color: string;
   hidden?: boolean;
   style?: RowStyle;
+  // この行の出力をどう解釈するか（未指定・'auto' は自動）
+  interpret?: RowInterpret;
   // 行の種類。なければ式。note はコメント（計算しない）、folder は式をまとめるフォルダー
   kind?: 'note' | 'folder';
   // すぐ上のフォルダーに入っているか（フォルダーの行から下に続く、この印のついた行がその中身）
@@ -116,10 +157,11 @@ export type Plot =
   // 3次元の曲面 z = f(x, y)（photon3D だけ）
   | (PlotBase & { kind: 'surface'; fn: Evaluator });
 
-// R² → R¹⁻³ の色マッピング
+// 色マッピング（x, y を含む式、または定数・t の式を色として解釈したもの）
 export interface ColorField {
   rowId: string;
   dims: 1 | 2 | 3;
+  space: ColorSpace;
   fns: Evaluator[];
   // 複素数の色マッピング（領域彩色）なら、(実部, 虚部) をまとめて返す関数
   complex?: PairEvaluator;
@@ -158,8 +200,8 @@ export type RowResult =
   | { status: 'empty' }
   | { status: 'error'; message: string }
   | { status: 'definition'; message: string }
-  | { status: 'value'; values: Value[] }
-  | { status: 'plot'; message: string }
+  | { status: 'value'; values: Value[]; interpret?: ResolvedInterpret; options?: InterpretOption[] }
+  | { status: 'plot'; message: string; interpret?: ResolvedInterpret; options?: InterpretOption[] }
   | { status: 'unsupported'; message: string };
 
 export interface Program {
@@ -167,8 +209,6 @@ export interface Program {
   plots: Plot[];
   fields: ColorField[];
   tones: Tone[];
-  // 点を画面に写すときに使う成分の番号（0 始まり）
-  axes: [number, number];
   // 時間 t に依存する描画があるか（再生中に描き直す必要があるか）
   animated: boolean;
   // 許容誤差（描画時の陰関数・不等式の判定に使う）
@@ -205,7 +245,6 @@ export function buildProgram(sourceFiles: SourceFile[], activeName: string, opti
     plots: [],
     fields: [],
     tones: [],
-    axes: [0, 1],
     animated: false,
     tolerance: options.tolerance ?? 0,
     shader: null,
@@ -366,41 +405,31 @@ export function buildProgram(sourceFiles: SourceFile[], activeName: string, opti
     }
   }
 
-  // 4. 軸の指定を先に探す（他の行の解釈が変わるため）
-  let rename: Map<string, Node> | null = null;
-  const plotRows: Parsed[] = [];
+  // 4. 描画する行を分類してコンパイルする
   for (const p of others) {
-    const e = p.stmt.items[0];
-    if (p.stmt.ops.length === 0 && e.k === 'call' && e.name === 'axes') {
-      try {
-        const r = parseAxes(e.args, compiler, program.space);
-        if (r.indices) program.axes = r.indices;
-        if (r.rename) rename = r.rename;
-        results.set(p.row.id, { status: 'definition', message: r.message });
-      } catch (e) {
-        results.set(p.row.id, { status: 'error', message: errorMessage(e) });
-      }
-      continue;
-    }
-    plotRows.push(p);
-  }
-
-  // 5. 描画する行を分類してコンパイルする
-  for (const p of plotRows) {
     try {
       const instances = expandLists(expandFor(p.stmt, compiler), compiler);
       const range = paramRange(p.stmt, compiler);
       const values: Value[] = [];
       let message = '';
+      let interpret: ResolvedInterpret | undefined;
+      let options: InterpretOption[] | undefined;
       for (const [i, inst] of instances.entries()) {
-        const items = rename ? inst.map((n) => substitute(n, rename!)) : inst;
-        const r = compileRow(items, p.stmt.ops, range, p.row, `${p.row.id}#${i}`, compiler, program);
+        const r = compileRow(inst, p.stmt.ops, range, p.row, `${p.row.id}#${i}`, compiler, program);
+        if (r.interpret) interpret = r.interpret;
+        if (r.options) options = r.options;
         if (r.kind === 'value') values.push(r.value);
         else message = r.message;
       }
       if (instances.length === 0) results.set(p.row.id, { status: 'definition', message: 'for のリストが空です' });
-      else if (values.length > 0) results.set(p.row.id, { status: 'value', values });
-      else results.set(p.row.id, { status: 'plot', message: instances.length > 1 ? `${message} × ${instances.length}` : message });
+      else if (values.length > 0) results.set(p.row.id, { status: 'value', values, interpret, options });
+      else
+        results.set(p.row.id, {
+          status: 'plot',
+          message: instances.length > 1 ? `${message} × ${instances.length}` : message,
+          interpret,
+          options,
+        });
     } catch (e) {
       results.set(p.row.id, {
         status: e instanceof Unsupported ? 'unsupported' : 'error',
@@ -409,12 +438,17 @@ export function buildProgram(sourceFiles: SourceFile[], activeName: string, opti
     }
   }
 
-  // 6. 色マッピングを GPU 用のシェーダーにする
+  // 5. 色マッピングを GPU 用のシェーダーにする
   if (program.fields.length > 0) {
     try {
       program.shader = generateShader(
         compiler,
-        program.fields.map((f) => ({ node: (f as ColorField & { node: Node }).node, rgb: hexToRgb(f.color), opacity: f.opacity })),
+        program.fields.map((f) => ({
+          node: (f as ColorField & { node: Node }).node,
+          space: f.space,
+          rgb: hexToRgb(f.color),
+          opacity: f.opacity,
+        })),
       );
     } catch (e) {
       program.shaderError = e instanceof GlslUnsupported ? e.message : String(e);
@@ -751,30 +785,68 @@ function listValues(list: { items: Node[]; dotsAt: number | null }, c: Compiler)
   return [...out, ...vals.slice(list.dotsAt + 1)];
 }
 
-// axes(u, v) … 横軸を u、縦軸を v にする。axes(1, 3) … 点の第1・第3成分を表示する
-function parseAxes(args: Node[], c: Compiler, space: boolean) {
-  if (space) throw new CompileError('3次元では axes はまだ使えません（軸は x, y, z です）');
-  if (args.length !== 2) throw new CompileError('axes の引数は2つです: axes(横軸, 縦軸)');
-  const [a, b] = args;
-  if (a.k === 'var' && b.k === 'var') {
-    const rename = new Map<string, Node>();
-    // x ↔ u, y ↔ v を入れ替える
-    const swap = (from: string, to: string) => {
-      if (from === to) return;
-      rename.set(from, { k: 'var', name: to });
-      rename.set(to, { k: 'var', name: from });
-    };
-    swap(a.name, 'x');
-    swap(b.name, 'y');
-    return { rename, indices: null, message: `横軸 ${a.name}、縦軸 ${b.name}` };
-  }
-  const i = constant(a, c);
-  const j = constant(b, c);
-  if (![i, j].every((v) => Number.isInteger(v) && v >= 1)) throw new CompileError('点の成分の番号は 1 以上の整数です');
-  return { rename: null, indices: [i - 1, j - 1] as [number, number], message: `点の第 ${i}・第 ${j} 成分を表示` };
-}
+type RowOutcome =
+  | { kind: 'value'; value: Value; interpret?: ResolvedInterpret; options?: InterpretOption[] }
+  | { kind: 'plot'; message: string; interpret?: ResolvedInterpret; options?: InterpretOption[] };
 
-type RowOutcome = { kind: 'value'; value: Value } | { kind: 'plot'; message: string };
+const COLOR_SPACES: Partial<Record<ResolvedInterpret, ColorSpace>> = {
+  'color-alpha': 'alpha',
+  'color-gray': 'gray',
+  'color-hv': 'hv',
+  'color-rgb': 'rgb',
+  'color-hsv': 'hsv',
+  'color-hsl': 'hsl',
+  'color-domain': 'domain',
+};
+
+// 式の次元・複素数かどうか・依存変数から、選べる解釈の候補と既定（auto）を決める
+function resolveInterpret(
+  dim: number,
+  isComplex: boolean,
+  deps: Set<string>,
+  requested: RowInterpret | undefined,
+): { chosen: ResolvedInterpret; options: InterpretOption[] } {
+  const hasX = deps.has('x');
+  const hasY = deps.has('y');
+  const hasXY = hasX || hasY;
+  const hasT = deps.has('t');
+  const options: InterpretOption[] = [];
+  let def: ResolvedInterpret;
+
+  if (isComplex) {
+    options.push({ id: 'color-domain', label: '色: 領域彩色' });
+    if (!hasXY && !hasT) options.push({ id: 'value', label: '値のみ' });
+    def = hasXY || hasT ? 'color-domain' : 'value';
+  } else if (dim === 1) {
+    if (!hasY) options.push({ id: 'explicit-y', label: 'y = f(x)' });
+    options.push({ id: 'color-alpha', label: '色: 単色（濃淡）' });
+    options.push({ id: 'color-gray', label: '色: グレースケール' });
+    if (!hasXY) options.push({ id: 'tone', label: '音: 周波数' });
+    if (!hasXY && !hasT) options.push({ id: 'value', label: '値のみ' });
+    def = hasY ? 'color-alpha' : hasX || hasT ? 'explicit-y' : 'value';
+  } else if (dim === 2) {
+    if (!hasXY) options.push({ id: 'point', label: '2 次元の点' });
+    options.push({ id: 'color-hv', label: '色: (色相, 明るさ)' });
+    if (!hasXY) options.push({ id: 'tone', label: '音: (周波数, 音量)' });
+    if (!hasXY && !hasT) options.push({ id: 'value', label: '値のみ' });
+    def = hasXY ? 'color-hv' : 'point';
+  } else if (dim === 3) {
+    if (!hasXY) options.push({ id: 'point', label: '3 次元の点' });
+    options.push({ id: 'color-rgb', label: '色: (R, G, B)' });
+    options.push({ id: 'color-hsv', label: '色: (H, S, V)' });
+    options.push({ id: 'color-hsl', label: '色: (H, S, L)' });
+    if (!hasXY && !hasT) options.push({ id: 'value', label: '値のみ' });
+    def = hasXY ? 'color-rgb' : 'point';
+  } else {
+    if (hasXY) throw new CompileError('色マッピングの成分は 3 つまでです');
+    options.push({ id: 'point', label: `${dim} 次元の点` });
+    if (!hasT) options.push({ id: 'value', label: '値のみ' });
+    def = 'point';
+  }
+
+  const chosen = requested && requested !== 'auto' && options.some((o) => o.id === requested) ? requested : def;
+  return { chosen, options };
+}
 
 // 1つの式（for を展開した後）を分類してコンパイルし、program に追加する
 function compileRow(
@@ -792,22 +864,12 @@ function compileRow(
     if (deps.has('t')) program.animated = true;
     if (!row.hidden) program.plots.push(p);
   };
-  if (program.space && !(ops.length === 0 && items[0].k === 'call' && items[0].name === 'tone')) {
-    return compileRow3d(items, ops, range, c, base, push);
+  if (program.space) {
+    return compileRow3d(items, ops, range, row, key, c, base, push, program);
   }
 
   if (ops.length === 0) {
     const e = items[0];
-
-    if (e.k === 'call' && e.name === 'tone') {
-      if (range) throw new Unsupported('tone には連続した範囲の for を使えません');
-      if (e.args.length < 1 || e.args.length > 2) throw new CompileError('tone の引数は tone(周波数, 音量) です');
-      const freq = c.compileScalar(e.args[0], [], '周波数').fn;
-      const amp = e.args[1] ? c.compileScalar(e.args[1], [], '音量').fn : () => 0.5;
-      if (!row.hidden) program.tones.push({ key, rowId: row.id, freq, amp });
-      program.animated = true;
-      return { kind: 'plot', message: '音（▶ 再生で鳴ります）' };
-    }
 
     // for 0 <= t <= 1 があるときだけ媒介変数表示
     const params: Param[] = range ? [{ name: range.name, offset: 0, dim: 1 }] : [];
@@ -822,38 +884,30 @@ function compileRow(
       return { kind: 'plot', message: `媒介変数表示（${fmt(range.lo)} ≤ ${range.name} ≤ ${fmt(range.hi)}）` };
     }
 
-    // 複素数: x, y を含めば領域彩色（偏角 → 色相、絶対値 → 明るさ）、含まなければ値を表示
-    if (compiled.pair) {
-      if (deps.has('x') || deps.has('y')) {
-        addField(program, row, compiled, e, deps);
-        return { kind: 'plot', message: '色マッピング（複素数: 偏角 → 色相、絶対値 → 明るさ）' };
-      }
-      if (deps.size > 0) throw new Unsupported('t で動く複素数は描けません（Re、Im で実数にするか、x, y を含めて色にしてください）');
-      return { kind: 'value', value: evaluate(compiled) };
-    }
+    const { chosen, options } = resolveInterpret(dim, !!compiled.pair, deps, row.interpret);
+    const label = options.find((o) => o.id === chosen)!.label;
 
-    if (deps.has('x') || deps.has('y')) {
-      // 数なら x と y の両方を含むときだけ色。点なら x か y を含めば色
-      if (dim === 1 && !deps.has('y')) {
-        push({ ...base(compiled.cost), kind: 'explicit-y', fn: compiled.fns[0] }, deps);
-        return { kind: 'plot', message: 'y = f(x)' };
-      }
-      if (dim > 3) throw new CompileError('色マッピングの成分は 3 つまでです');
-      addField(program, row, compiled, e, deps);
-      const label = dim === 1 ? '濃淡' : dim === 2 ? '色相, 明るさ' : 'R, G, B';
-      return { kind: 'plot', message: `色マッピング（${label}）` };
+    if (chosen === 'value') {
+      return { kind: 'value', value: evaluate(compiled), interpret: chosen, options };
     }
-
-    if (dim >= 2) {
-      push({ ...base(compiled.cost), kind: 'point', fns: compiled.fns }, deps);
-      return { kind: 'plot', message: `${dim} 次元の点` };
+    if (chosen === 'tone') {
+      const freq = compiled.fns[0];
+      const amp = dim >= 2 ? compiled.fns[1] : () => 0.5;
+      if (!row.hidden) program.tones.push({ key, rowId: row.id, freq, amp });
+      program.animated = true;
+      return { kind: 'plot', message: `${label}（▶ 再生で鳴ります）`, interpret: chosen, options };
     }
-    if (deps.size > 0) {
-      // t だけに依存する数 → 時間とともに変わる値。グラフとしては y = f(x) と同じ（定数の横線）
+    const space = COLOR_SPACES[chosen];
+    if (space) {
+      addField(program, row, compiled, e, deps, space);
+      return { kind: 'plot', message: label, interpret: chosen, options };
+    }
+    if (chosen === 'explicit-y') {
       push({ ...base(compiled.cost), kind: 'explicit-y', fn: compiled.fns[0] }, deps);
-      return { kind: 'plot', message: 'y = f(x)' };
+      return { kind: 'plot', message: label, interpret: chosen, options };
     }
-    return { kind: 'value', value: compiled.fns[0](NaN, NaN, []) };
+    push({ ...base(compiled.cost), kind: 'point', fns: compiled.fns }, deps);
+    return { kind: 'plot', message: label, interpret: chosen, options };
   }
 
   if (range) throw new Unsupported('連続した範囲の for（媒介変数表示）は、点 (a, b) の式にだけ使えます');
@@ -891,14 +945,17 @@ function compileRow(
   return { kind: 'plot', message: ops.every((o) => o === '=') ? '陰関数' : '不等式' };
 }
 
-// 3次元（photon3D）の行の分類。描けるのは曲面 z = f(x, y)、点、空間曲線
+// 3次元（photon3D）の行の分類。描けるのは曲面 z = f(x, y)、点、空間曲線、音
 function compileRow3d(
   items: Node[],
   ops: CmpOp[],
   range: ParamRange | null,
+  row: Row,
+  key: string,
   c: Compiler,
   base: (cost: number) => PlotBase,
   push: (p: Plot, deps: Set<string>) => void,
+  program: Program,
 ): RowOutcome {
   const surface = (body: Node): RowOutcome => {
     const { fn, cost } = c.compileScalar(body, [], 'z = … の右辺');
@@ -923,9 +980,17 @@ function compileRow3d(
       push({ ...base(compiled.cost), kind: 'parametric', fns: compiled.fns, tMin: range.lo, tMax: range.hi }, deps);
       return { kind: 'plot', message: `空間曲線（${fmt(range.lo)} ≤ ${range.name} ≤ ${fmt(range.hi)}）` };
     }
+    const hasXY = deps.has('x') || deps.has('y');
+    if (row.interpret === 'tone' && !hasXY && dim <= 2) {
+      const freq = compiled.fns[0];
+      const amp = dim >= 2 ? compiled.fns[1] : () => 0.5;
+      if (!row.hidden) program.tones.push({ key, rowId: row.id, freq, amp });
+      program.animated = true;
+      return { kind: 'plot', message: dim === 1 ? '音: 周波数' : '音: (周波数, 音量)' };
+    }
     if (dim >= 2) {
       if (dim > 3) throw new Unsupported('3次元で描ける点は 3 次元までです');
-      if (deps.has('x') || deps.has('y')) throw new Unsupported(usage);
+      if (hasXY) throw new Unsupported(usage);
       push({ ...base(compiled.cost), kind: 'point', fns: compiled.fns }, deps);
       return { kind: 'plot', message: `${dim} 次元の点` };
     }
@@ -944,12 +1009,13 @@ function compileRow3d(
   throw new Unsupported(usage);
 }
 
-function addField(program: Program, row: Row, compiled: Compiled, node: Node, deps: Set<string>) {
+function addField(program: Program, row: Row, compiled: Compiled, node: Node, deps: Set<string>, space: ColorSpace) {
   if (deps.has('t')) program.animated = true;
   if (row.hidden) return;
   const field: ColorField & { node: Node } = {
     rowId: row.id,
     dims: compiled.fns.length as 1 | 2 | 3,
+    space,
     complex: compiled.pair,
     fns: compiled.fns,
     color: row.color,

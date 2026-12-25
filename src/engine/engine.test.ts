@@ -162,8 +162,8 @@ describe('with と for', () => {
   it('with は改行（次の行）にも書ける', () => {
     // 結果は続きの行ではなく、元の行（0行目）に出る
     expect(value('S+T\\text{ with }S=2,T=3')).toBe(5);
-    expect(build('S+T', 'with S=2,T=3').results.get('0')).toEqual({ status: 'value', values: [5] });
-    expect(build('S+T', 'with S=2', 'with T=S+1').results.get('0')).toEqual({ status: 'value', values: [5] });
+    expect(build('S+T', 'with S=2,T=3').results.get('0')).toMatchObject({ status: 'value', values: [5] });
+    expect(build('S+T', 'with S=2', 'with T=S+1').results.get('0')).toMatchObject({ status: 'value', values: [5] });
     expect(build('S+T', 'with S=2').results.get('1')!.status).toBe('definition');
   });
 
@@ -199,9 +199,9 @@ describe('点と媒介変数表示', () => {
     expect(status('y=x+s for 0\\le s\\le1')).toBe('unsupported');
   });
 
-  it('3次元の点と axes', () => {
-    const p = build('(1,2,3)', '\\operatorname{axes}(1,3)');
-    expect(p.axes).toEqual([0, 2]);
+  it('3次元の点', () => {
+    const p = build('(1,2,3)');
+    expect(p.plots[0].kind).toBe('point');
   });
 });
 
@@ -306,10 +306,10 @@ describe('許容誤差', () => {
 
   it('条件分岐の比較', () => {
     // 0.1 + 0.2 は浮動小数点数では 0.3 にならない
-    expect(withTol(0, '\\{0.1+0.2=0.3:1,0\\}')).toEqual({ status: 'value', values: [0] });
-    expect(withTol(1e-12, '\\{0.1+0.2=0.3:1,0\\}')).toEqual({ status: 'value', values: [1] });
-    expect(withTol(0.5, '\\{1<0.8:1,0\\}')).toEqual({ status: 'value', values: [1] });
-    expect(withTol(0.1, '\\{1<0.8:1,0\\}')).toEqual({ status: 'value', values: [0] });
+    expect(withTol(0, '\\{0.1+0.2=0.3:1,0\\}')).toMatchObject({ status: 'value', values: [0] });
+    expect(withTol(1e-12, '\\{0.1+0.2=0.3:1,0\\}')).toMatchObject({ status: 'value', values: [1] });
+    expect(withTol(0.5, '\\{1<0.8:1,0\\}')).toMatchObject({ status: 'value', values: [1] });
+    expect(withTol(0.1, '\\{1<0.8:1,0\\}')).toMatchObject({ status: 'value', values: [0] });
   });
 
   it('陰関数・不等式の判定', () => {
@@ -574,7 +574,7 @@ describe('再帰の深さの上限', () => {
     const p1 = buildProgram([{ name: 'main', rows: rows2 }], 'main', { maxDepth: 100 });
     expect(p1.results.get('1')!.status).toBe('error');
     const p2 = buildProgram([{ name: 'main', rows: rows2 }], 'main', { maxDepth: 1000 });
-    expect(p2.results.get('1')).toEqual({ status: 'value', values: [500] });
+    expect(p2.results.get('1')).toMatchObject({ status: 'value', values: [500] });
   });
 });
 
@@ -609,7 +609,7 @@ describe('色マッピング', () => {
   });
 });
 
-describe('時間・音・軸', () => {
+describe('時間・音・解釈の切り替え', () => {
   it('t は時間', () => {
     const p = build('y=x+t');
     expect(p.animated).toBe(true);
@@ -619,17 +619,67 @@ describe('時間・音・軸', () => {
     clock.t = 0;
   });
 
-  it('tone', () => {
-    const p = build('\\operatorname{tone}(440,0.5)', 'tone(220k,0.1) for k=[1...3]');
+  it('行の解釈を音にすると、1成分は周波数、2成分は (周波数, 音量) として鳴る', () => {
+    const p = buildProgram(
+      [
+        {
+          name: 'main',
+          rows: [
+            { id: 'r0', latex: '440', color: '#000', interpret: 'tone' },
+            { id: 'r1', latex: '(220k,0.1)\\text{ for }k=[1...3]', color: '#000', interpret: 'tone' },
+          ],
+        },
+      ],
+      'main',
+    );
     expect(p.tones.length).toBe(4);
+    expect(p.tones[0].freq(NaN, NaN, [])).toBe(440);
+    expect(p.tones[0].amp(NaN, NaN, [])).toBe(0.5);
     expect(p.tones[3].freq(NaN, NaN, [])).toBe(660);
+    expect(p.tones[3].amp(NaN, NaN, [])).toBeCloseTo(0.1);
   });
 
-  it('axes で横軸の変数を変える', () => {
-    const p = build('axes(t,y)', 'y=\\sin t');
-    const plot = p.plots[0];
-    expect(plot.kind).toBe('explicit-y');
-    if (plot.kind === 'explicit-y') expect(plot.fn(Math.PI / 2, NaN, [])).toBeCloseTo(1);
+  it('x, y を含まない定数や t の式も、解釈で色として描ける', () => {
+    const p = buildProgram(
+      [
+        {
+          name: 'main',
+          rows: [
+            { id: 'c1', latex: '0.5', color: '#ff0000', interpret: 'color-gray' },
+            { id: 'c3', latex: '(\\sin t, 1, 0.5)', color: '#000', interpret: 'color-hsl' },
+          ],
+        },
+      ],
+      'main',
+    );
+    expect(p.fields.length).toBe(2);
+    expect(p.fields[0].space).toBe('gray');
+    expect(p.fields[1].space).toBe('hsl');
+    expect(p.animated).toBe(true);
+    expect(p.shader).toContain('p_hsl');
+  });
+
+  it('3成分の色マッピングは RGB / HSV / HSL を切り替えられる', () => {
+    const p = buildProgram(
+      [{ name: 'main', rows: [{ id: 'r0', latex: '(x, y, 0.5)', color: '#000', interpret: 'color-hsv' }] }],
+      'main',
+    );
+    expect(p.fields[0].space).toBe('hsv');
+    expect(p.shader).toContain('p_hsv');
+    const res = p.results.get('r0');
+    expect(res?.status).toBe('plot');
+    if (res?.status === 'plot') {
+      expect(res.interpret).toBe('color-hsv');
+      expect(res.options?.map((o) => o.id)).toEqual(['color-rgb', 'color-hsv', 'color-hsl']);
+    }
+  });
+
+  it('解釈が今の式に合わなくなったら既定（auto）に戻る', () => {
+    const p = buildProgram(
+      [{ name: 'main', rows: [{ id: 'r0', latex: '\\sin x', color: '#000', interpret: 'color-rgb' }] }],
+      'main',
+    );
+    expect(p.plots[0].kind).toBe('explicit-y');
   });
 });
 
@@ -649,7 +699,10 @@ describe('ドキュメントの例', () => {
     const p = buildProgram(
       [
         { name: 'prelude', rows: [{ id: 'p', latex: '\\operatorname{midi}\\left(n\\right)=440\\cdot2^{\\frac{n-69}{12}}', color: '#000' }] },
-        { name: 'main', rows: [{ id: 'm', latex: '\\operatorname{tone}(\\operatorname{midi}(60+k),0.2)\\text{ for }k=[0,4,7]', color: '#000' }] },
+        {
+          name: 'main',
+          rows: [{ id: 'm', latex: '(\\operatorname{midi}(60+k),0.2)\\text{ for }k=[0,4,7]', color: '#000', interpret: 'tone' }],
+        },
       ],
       'main',
     );
@@ -690,7 +743,7 @@ describe('ファイル分割', () => {
   ];
   it('import と標準ライブラリ', () => {
     const p = buildProgram(files, 'main');
-    expect(p.results.get('m2')).toEqual({ status: 'value', values: [25] });
+    expect(p.results.get('m2')).toMatchObject({ status: 'value', values: [25] });
     expect(p.imports).toEqual(['prelude', 'lib']);
   });
   it('import しないと使えない', () => {

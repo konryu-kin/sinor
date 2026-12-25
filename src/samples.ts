@@ -2,14 +2,14 @@
 // 話題ごとにフォルダーに分け、コメントで説明をつける。最初のフォルダー以外は閉じて非表示にしておき、
 // 見たいフォルダーを開いて、フォルダーの絵を押すと中の式が描かれる。
 
-import type { Row, SourceFile } from './engine/program';
+import type { Row, RowInterpret, SourceFile } from './engine/program';
 import { newId, PALETTE } from './project';
 
 type Item =
   | { note: string }
   | { folder: string; shown?: boolean }
-  // 式。hidden なら最初は非表示
-  | { expr: string; hidden?: boolean };
+  // 式。hidden なら最初は非表示、interpret で出力の解釈を指定できる
+  | { expr: string; hidden?: boolean; interpret?: RowInterpret };
 
 const ITEMS: Item[] = [
   {
@@ -83,7 +83,7 @@ const ITEMS: Item[] = [
   { expr: 'y=\\frac{d}{dx}\\sin x' },
 
   { folder: '8. 色マッピング' },
-  { note: 'x と y の両方を含む値は色になります。1つなら行の色の濃さ、2つなら (色相, 明るさ)、3つなら (R, G, B)。GPU で全画素を並列に計算します。' },
+  { note: 'x や y を含む値は色になります（x, y のない定数や t の式も、行の下のプルダウンから色を選べます）。RGB / HSV / HSL / グレースケールなどを切り替えられ、GPU で全画素を並列に計算します。' },
   { expr: '0.5+0.5\\sin\\left(x\\right)\\cos\\left(y\\right)' },
   { expr: '\\left(\\frac{x}{10},\\frac{1}{1+0.1\\left(x^{2}+y^{2}\\right)}\\right)', hidden: true },
   { expr: '\\left(\\frac{x+5}{10},\\frac{y+5}{10},0.5\\right)', hidden: true },
@@ -102,10 +102,10 @@ const ITEMS: Item[] = [
   { expr: '\\left|m_{30}\\left(x+iy\\right)\\right|\\le2' },
 
   { folder: '11. 時間 t と音' },
-  { note: '▶ 再生 で t が進みます。tone(周波数, 音量) は音を鳴らします（このフォルダーを表示して再生すると鳴ります）。' },
+  { note: '▶ 再生 で t が進みます。行の下の解釈を「音」にすると、数値（周波数）や 2 次元の点（周波数, 音量）を音として鳴らせます（このフォルダーを表示して再生すると鳴ります）。' },
   { expr: 'y=\\sin\\left(x-t\\right)' },
   { expr: '\\left(2\\cos t,2\\sin t\\right)' },
-  { expr: '\\operatorname{tone}\\left(220+110\\sin t,0.2\\right)' },
+  { expr: '\\left(220+110\\sin t,0.2\\right)', interpret: 'tone' },
 ];
 
 // サンプルのファイルを作る。最初のフォルダー以外は閉じて非表示にする
@@ -126,6 +126,7 @@ export function sampleFile(name: string): SourceFile {
         latex: item.expr,
         color: PALETTE[color++ % PALETTE.length],
         ...(item.hidden ? { hidden: true } : {}),
+        ...(item.interpret ? { interpret: item.interpret } : {}),
         ...(inFolder ? { inFolder: true } : {}),
       });
     }

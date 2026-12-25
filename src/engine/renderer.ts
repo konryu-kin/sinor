@@ -5,7 +5,7 @@ import { domainColor } from './complex';
 import { counters, RecursionError } from './compiler';
 import { ShaderRenderer } from './gpu';
 import { range, type Iv } from './interval';
-import { hexToRgb, type ColorField, type ImplicitRel, type Plot, type Program } from './program';
+import { hexToRgb, type ColorField, type ColorSpace, type ImplicitRel, type Plot, type Program } from './program';
 import { dashPattern, DEFAULT_GRAPH_STYLE, type GraphStyle, type Style } from './style';
 
 type ImplicitPlot = Extract<Plot, { kind: 'implicit' }>;
@@ -148,10 +148,10 @@ export function render(
           n = drawExplicitX(ctx, width, height, view, plot, opts.step);
           break;
         case 'parametric':
-          n = drawParametric(ctx, width, height, view, plot, program.axes, opts.step);
+          n = drawParametric(ctx, width, height, view, plot, opts.step);
           break;
         case 'point':
-          n = drawPoint(ctx, width, height, view, plot, program.axes);
+          n = drawPoint(ctx, width, height, view, plot);
           break;
       }
       addCost(stats, plot.rowId, n, n * Math.max(1, plot.cost) * factor, false);
@@ -266,7 +266,7 @@ function drawFieldsCpu(
               vals[k] = v;
             }
             if (!ok) continue;
-            [r, g, b, a0] = fieldColor(f.dims, vals, rgb);
+            [r, g, b, a0] = fieldColor(f.space, vals, rgb);
           }
           const a = a0 * f.opacity;
           const o = (j * nx + i) * 4;
@@ -297,19 +297,47 @@ function drawFieldsCpu(
 
 const clamp01 = (v: number) => Math.min(1, Math.max(0, v));
 
-// 1成分: 行の色の濃淡、2成分: (色相, 明るさ)、3成分: (R, G, B)
-export function fieldColor(dims: number, v: number[], rgb: [number, number, number]): [number, number, number, number] {
-  if (dims === 1) return [rgb[0], rgb[1], rgb[2], clamp01(v[0])];
-  if (dims === 2) {
-    const h = v[0] - Math.floor(v[0]);
-    const val = clamp01(v[1]);
-    const f = (n: number) => {
-      const k = (n + h * 6) % 6;
-      return val - val * Math.max(0, Math.min(k, 4 - k, 1));
-    };
-    return [f(5), f(3), f(1), 1];
+const hsvToRgb = (h0: number, s0: number, v0: number): [number, number, number] => {
+  const h = h0 - Math.floor(h0);
+  const s = clamp01(s0);
+  const val = clamp01(v0);
+  const f = (n: number) => {
+    const k = (n + h * 6) % 6;
+    return val - val * s * Math.max(0, Math.min(k, 4 - k, 1));
+  };
+  return [f(5), f(3), f(1)];
+};
+
+const hslToRgb = (h0: number, s0: number, l0: number): [number, number, number] => {
+  const h = h0 - Math.floor(h0);
+  const s = clamp01(s0);
+  const l = clamp01(l0);
+  const a = s * Math.min(l, 1 - l);
+  const f = (n: number) => {
+    const k = (n + h * 12) % 12;
+    return l - a * Math.max(-1, Math.min(k - 3, 9 - k, 1));
+  };
+  return [f(0), f(8), f(4)];
+};
+
+// 色空間に応じて式の値を [R, G, B, A]（各 0〜1）に変換する
+export function fieldColor(space: ColorSpace, v: number[], rgb: [number, number, number]): [number, number, number, number] {
+  switch (space) {
+    case 'alpha':
+      return [rgb[0], rgb[1], rgb[2], clamp01(v[0])];
+    case 'gray': {
+      const g = clamp01(v[0]);
+      return [g, g, g, 1];
+    }
+    case 'hv':
+      return [...hsvToRgb(v[0], 1, v[1]), 1];
+    case 'hsv':
+      return [...hsvToRgb(v[0], v[1], v[2]), 1];
+    case 'hsl':
+      return [...hslToRgb(v[0], v[1], v[2]), 1];
+    default:
+      return [clamp01(v[0]), clamp01(v[1]), clamp01(v[2]), 1];
   }
-  return [clamp01(v[0]), clamp01(v[1]), clamp01(v[2]), 1];
 }
 
 // ---- 格子 ----
@@ -461,11 +489,10 @@ function drawParametric(
   h: number,
   view: View,
   plot: ParametricPlot,
-  axes: [number, number],
   step: number,
 ): number {
-  const fx = plot.fns[axes[0]];
-  const fy = plot.fns[axes[1]];
+  const fx = plot.fns[0];
+  const fy = plot.fns[1];
   if (!fx || !fy) return 0;
   const n = Math.round(2000 / Math.max(step, 0.5));
   const args = [0];
@@ -491,9 +518,9 @@ function drawParametric(
   return (n + 1) * plot.fns.length;
 }
 
-function drawPoint(ctx: Ctx2D, w: number, h: number, view: View, plot: PointPlot, axes: [number, number]): number {
-  const fx = plot.fns[axes[0]];
-  const fy = plot.fns[axes[1]];
+function drawPoint(ctx: Ctx2D, w: number, h: number, view: View, plot: PointPlot): number {
+  const fx = plot.fns[0];
+  const fy = plot.fns[1];
   if (!fx || !fy) return 0;
   const x = fx(NaN, NaN, []);
   const y = fy(NaN, NaN, []);

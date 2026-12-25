@@ -116,9 +116,6 @@ export const PLAIN_FUNCTIONS = [
   (a, b) => b.length - a.length,
 );
 
-// 数式ではなく「命令」として扱う関数（音を鳴らす、軸を決める）
-export const SPECIAL_FUNCTIONS = ['tone', 'axes'];
-
 // \sin^{-1} を arcsin として扱うための対応表
 export const INVERSE: Record<string, string> = { sin: 'arcsin', cos: 'arccos', tan: 'arctan' };
 

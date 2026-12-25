@@ -8,11 +8,13 @@
 import { fnKey, type Cond, type Node } from './ast';
 import { CONSTANTS } from './builtins';
 import { COMPLEX, findParam, findRecurrence, layout, paramsSize, PREV, slots, type Compiler, type Param, type Recurrence } from './compiler';
+import type { ColorSpace } from './program';
 
 export class GlslUnsupported extends Error {}
 
 export interface GlslField {
   node: Node;
+  space: ColorSpace;
   // 1成分のときに使う行の色（0〜1 の RGB）
   rgb: [number, number, number];
   // 行のスタイルの不透明度
@@ -57,6 +59,11 @@ float p_fact(float n) {
 vec3 p_hsv(float h, float s, float v) {
   vec3 k = mod(vec3(5.0, 3.0, 1.0) + h * 6.0, 6.0);
   return v - v * s * clamp(min(k, 4.0 - k), 0.0, 1.0);
+}
+vec3 p_hsl(float h, float s, float l) {
+  vec3 k = mod(vec3(0.0, 8.0, 4.0) + h * 12.0, 12.0);
+  float a = s * min(l, 1.0 - l);
+  return l - a * clamp(min(k - 3.0, 9.0 - k), -1.0, 1.0);
 }
 vec4 p_over(vec4 dst, vec4 src) {
   float a = src.a + dst.a * (1.0 - src.a);
@@ -178,9 +185,25 @@ class Generator {
           if (vs.length > 3) throw new GlslUnsupported('色マッピングの成分は 3 つまでです');
           decl = vs.map((v, k) => `float v${i}_${k} = ${v};`).join(' ');
           nan = vs.map((_, k) => `isnan(v${i}_${k})`).join(' || ');
-          if (vs.length === 1) color = `vec4(${f.rgb.map(lit).join(', ')}, clamp(v${i}_0, 0.0, 1.0))`;
-          else if (vs.length === 2) color = `vec4(p_hsv(fract(v${i}_0), 1.0, clamp(v${i}_1, 0.0, 1.0)), 1.0)`;
-          else color = `vec4(clamp(vec3(v${i}_0, v${i}_1, v${i}_2), 0.0, 1.0), 1.0)`;
+          switch (f.space) {
+            case 'alpha':
+              color = `vec4(${f.rgb.map(lit).join(', ')}, clamp(v${i}_0, 0.0, 1.0))`;
+              break;
+            case 'gray':
+              color = `vec4(vec3(clamp(v${i}_0, 0.0, 1.0)), 1.0)`;
+              break;
+            case 'hv':
+              color = `vec4(p_hsv(fract(v${i}_0), 1.0, clamp(v${i}_1, 0.0, 1.0)), 1.0)`;
+              break;
+            case 'hsv':
+              color = `vec4(p_hsv(fract(v${i}_0), clamp(v${i}_1, 0.0, 1.0), clamp(v${i}_2, 0.0, 1.0)), 1.0)`;
+              break;
+            case 'hsl':
+              color = `vec4(p_hsl(fract(v${i}_0), clamp(v${i}_1, 0.0, 1.0), clamp(v${i}_2, 0.0, 1.0)), 1.0)`;
+              break;
+            default:
+              color = `vec4(clamp(vec3(v${i}_0, v${i}_1, v${i}_2), 0.0, 1.0), 1.0)`;
+          }
         }
         const faded = f.opacity === 1 ? color : `(${color} * vec4(1.0, 1.0, 1.0, ${lit(f.opacity)}))`;
         return `  { ${decl} if (!(${nan})) acc = p_over(acc, ${faded}); }`;

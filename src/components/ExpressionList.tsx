@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { folderOf, type Row, type RowResult, type Value } from '../engine/program';
+import { folderOf, type Row, type RowInterpret, type RowResult, type Value } from '../engine/program';
 import type { RowStyle } from '../engine/style';
 import { formatComplex } from '../engine/complex';
 import { MathInput } from './MathInput';
@@ -20,6 +20,7 @@ interface Props {
   onDelete: (id: string) => void;
   onToggleHidden: (id: string) => void;
   onStyleChange: (id: string, color: string, style: RowStyle | undefined) => void;
+  onInterpretChange?: (id: string, interpret: RowInterpret) => void;
   onFocus: (id: string) => void;
   onAdd: (kind: RowKind) => void;
   // フォルダーを開く / 閉じる
@@ -154,7 +155,13 @@ export function ExpressionList(props: Props) {
                     onDeleteEmpty={() => props.onDelete(row.id)}
                     onFocus={() => props.onFocus(row.id)}
                   />
-                  <ResultLine result={props.results.get(row.id)} warning={props.warnings.get(row.id)} />
+                  <ResultLine
+                    label={label}
+                    result={props.results.get(row.id)}
+                    warning={props.warnings.get(row.id)}
+                    readOnly={props.readOnly}
+                    onInterpretChange={props.onInterpretChange ? (v) => props.onInterpretChange!(row.id, v) : undefined}
+                  />
                 </div>
               </>
             )}
@@ -236,7 +243,19 @@ function PlainInput(p: {
   return p.multiline ? <textarea rows={1} {...common} /> : <input type="text" {...common} />;
 }
 
-function ResultLine({ result, warning }: { result?: RowResult; warning?: string }) {
+function ResultLine({
+  label,
+  result,
+  warning,
+  readOnly,
+  onInterpretChange,
+}: {
+  label: string;
+  result?: RowResult;
+  warning?: string;
+  readOnly?: boolean;
+  onInterpretChange?: (interpret: RowInterpret) => void;
+}) {
   if (warning) return <div className="expr-note error">{warning}</div>;
   if (!result || result.status === 'empty') return null;
   switch (result.status) {
@@ -245,14 +264,53 @@ function ResultLine({ result, warning }: { result?: RowResult; warning?: string 
     case 'unsupported':
       return <div className="expr-note warn">{result.message}</div>;
     case 'definition':
-    case 'plot':
       return <div className="expr-note">{result.message}</div>;
+    case 'plot': {
+      const canSwitch = !readOnly && !!onInterpretChange && !!result.interpret && (result.options?.length ?? 0) > 1;
+      if (!canSwitch) return <div className="expr-note">{result.message}</div>;
+      const selected = result.options!.find((o) => o.id === result.interpret);
+      const suffix = selected && result.message.startsWith(selected.label) ? result.message.slice(selected.label.length) : '';
+      return (
+        <div className="expr-note expr-note-row">
+          <select
+            className="expr-interpret"
+            aria-label={`${label}の解釈`}
+            value={result.interpret}
+            onChange={(e) => onInterpretChange!(e.target.value as RowInterpret)}
+          >
+            {result.options!.map((o) => (
+              <option key={o.id} value={o.id}>
+                {o.label}
+              </option>
+            ))}
+          </select>
+          {suffix && <span>{suffix}</span>}
+        </div>
+      );
+    }
     case 'value': {
       const shown = result.values.slice(0, 20).map(formatValue).join(', ');
+      const canSwitch = !readOnly && !!onInterpretChange && !!result.interpret && (result.options?.length ?? 0) > 1;
       return (
-        <div className="expr-note value">
-          = {shown}
-          {result.values.length > 20 && ` …（全 ${result.values.length} 個）`}
+        <div className="expr-note value expr-note-row">
+          <span>
+            = {shown}
+            {result.values.length > 20 && ` …（全 ${result.values.length} 個）`}
+          </span>
+          {canSwitch && (
+            <select
+              className="expr-interpret"
+              aria-label={`${label}の解釈`}
+              value={result.interpret}
+              onChange={(e) => onInterpretChange!(e.target.value as RowInterpret)}
+            >
+              {result.options!.map((o) => (
+                <option key={o.id} value={o.id}>
+                  {o.label}
+                </option>
+              ))}
+            </select>
+          )}
         </div>
       );
     }

@@ -319,8 +319,8 @@ export function ExportDialog(p: Props) {
               {videoFormat === 'mp4' && (
                 <label>
                   <input type="checkbox" checked={withAudio} disabled={p.tones.length === 0} onChange={(e) => setWithAudio(e.target.checked)} />{' '}
-                  音を入れる（tone を1サンプルずつ計算して合成）
-                  {p.tones.length === 0 && '（tone の行がありません）'}
+                  音を入れる（音の行を1サンプルずつ計算して合成）
+                  {p.tones.length === 0 && '（音の行がありません）'}
                 </label>
               )}
               <div className="meta-hint">

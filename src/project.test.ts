@@ -25,4 +25,24 @@ describe('プロジェクトの名前', () => {
     expect(fileBase('')).toBe('untitled');
     expect(nameFromFile('my art.json')).toBe('my art');
   });
+
+  it('行の解釈（interpret）を保存・復元し、不正な値は無視する', () => {
+    const raw = {
+      ...newProject(),
+      files: [
+        {
+          name: 'main',
+          rows: [
+            { latex: '(1, 0, 0)', color: '#000', interpret: 'color-hsv' },
+            { latex: '440', color: '#000', interpret: 'tone' },
+            { latex: 'x', color: '#000', interpret: 'unknown-mode' },
+          ],
+        },
+      ],
+    };
+    const p = parseProject(JSON.stringify(raw));
+    expect(p.files[0].rows[0].interpret).toBe('color-hsv');
+    expect(p.files[0].rows[1].interpret).toBe('tone');
+    expect(p.files[0].rows[2].interpret).toBeUndefined();
+  });
 });

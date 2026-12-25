@@ -12,7 +12,7 @@
 
 import type { CmpOp, Cond, ForClause, ListSpec, Node, Statement } from './ast';
 import { bin, num } from './ast';
-import { CMD_FUNCTIONS, INVERSE, PLAIN_FUNCTIONS, SPECIAL_FUNCTIONS } from './builtins';
+import { CMD_FUNCTIONS, INVERSE, PLAIN_FUNCTIONS } from './builtins';
 import { LatexError, tokenize, type Token } from './lexer';
 
 const GREEK = new Set([
@@ -440,12 +440,6 @@ class Parser {
           return this.functionApp(name);
         }
       }
-      for (const name of SPECIAL_FUNCTIONS) {
-        if (this.matchLetters(-1, name) && this.isSym('(', this.peek(name.length - 1))) {
-          this.pos += name.length - 1;
-          return this.specialCall(name);
-        }
-      }
       return this.identifier(tok.v);
     }
 
@@ -719,12 +713,6 @@ class Parser {
     return args;
   }
 
-  // tone(…) や axes(…) のような特別な関数
-  private specialCall(name: string): Node {
-    this.expectSym('(');
-    return { k: 'call', name, args: this.argList(')') };
-  }
-
   private command(name: string): Node {
     if (name === 'sum' || name === 'prod') return this.bigop(name);
     if (name === 'int') return this.integral();
@@ -758,7 +746,6 @@ class Parser {
       if (word in INVERSE || CMD_FUNCTIONS.has(word) || PLAIN_FUNCTIONS.includes(word)) {
         return this.functionApp(word);
       }
-      if (SPECIAL_FUNCTIONS.includes(word) && this.isSym('(')) return this.specialCall(word);
       return this.identifier(word, word.length >= 2);
     }
     if (CMD_FUNCTIONS.has(name)) return this.functionApp(name);

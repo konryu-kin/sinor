@@ -50,7 +50,7 @@ describe('コメントとフォルダー', () => {
     ]);
     const p = buildProgram([{ name: 'main', rows }], 'main');
     expect(p.plots).toEqual([]);
-    expect(p.results.get('f\\left(3\\right)')).toEqual({ status: 'value', values: [6] });
+    expect(p.results.get('f\\left(3\\right)')).toMatchObject({ status: 'value', values: [6] });
     expect(p.results.has('どんな文章でも計算しない: y = (')).toBe(false);
   });
 });

@@ -22,8 +22,6 @@ const BASE_SHORTCUTS: Record<string, string> = {
   with: '\\operatorname{with}',
   for: '\\operatorname{for}',
   import: '\\operatorname{import}',
-  tone: '\\operatorname{tone}',
-  axes: '\\operatorname{axes}',
   floor: '\\operatorname{floor}',
   ceil: '\\operatorname{ceil}',
   round: '\\operatorname{round}',
