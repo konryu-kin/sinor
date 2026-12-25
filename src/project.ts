@@ -29,6 +29,157 @@ export interface Project {
 
 const STORAGE_KEY = 'photon:project';
 export const HISTORY_LIMIT = 500;
+const KEYFRAME_INTERVAL = 25;
+
+type StoredRow = Omit<Row, 'id'>;
+
+// 保存用の history の1コマ。rows があればキーフレーム（全体）、patch があれば行差分 [開始, 削除数, ...挿入行]、
+// どちらもなければ行は直前のコマと同じ（表示範囲だけの変更など）
+export interface StoredSnapshot {
+  time: number;
+  file?: string;
+  rows?: StoredRow[];
+  patch?: [number, number, ...StoredRow[]];
+  view?: View;
+}
+
+// 既定値と同じ項目を省いて保存サイズを抑える
+function compactRow(r: StoredRow): StoredRow {
+  const out: StoredRow = { latex: r.latex, color: r.color };
+  if (r.hidden) out.hidden = true;
+  if (r.style) out.style = r.style;
+  if (r.interpret && r.interpret !== 'auto') out.interpret = r.interpret;
+  if (r.kind === 'note' || r.kind === 'folder') out.kind = r.kind;
+  if (r.inFolder) out.inFolder = true;
+  if (r.collapsed) out.collapsed = true;
+  return out;
+}
+
+const sameView = (a?: View, b?: View) =>
+  a === b || (!!a && !!b && a.cx === b.cx && a.cy === b.cy && a.scale === b.scale);
+
+const validView = (v: unknown): View | undefined => {
+  if (!v || typeof v !== 'object') return undefined;
+  const o = v as Partial<View>;
+  return typeof o.cx === 'number' && typeof o.cy === 'number' && typeof o.scale === 'number' &&
+    Number.isFinite(o.cx) && Number.isFinite(o.cy) && Number.isFinite(o.scale) && o.scale > 0
+    ? { cx: o.cx, cy: o.cy, scale: o.scale }
+    : undefined;
+};
+
+// 作業履歴を「定期キーフレーム＋行単位の splice 差分」に圧縮する
+export function encodeHistory(history: Snapshot[]): StoredSnapshot[] {
+  const out: StoredSnapshot[] = [];
+  let prevFile: string | null = null;
+  let prevRows: StoredRow[] | null = null;
+  let prevKeys: string[] | null = null;
+  let prevView: View | undefined;
+  let sinceKey = 0;
+
+  for (const s of history) {
+    const curRows = s.rows.map(compactRow);
+    const curKeys = curRows.map((r) => JSON.stringify(r));
+    if (prevRows === null || prevKeys === null || s.file !== prevFile || sinceKey >= KEYFRAME_INTERVAL) {
+      out.push({ time: s.time, file: s.file, rows: curRows, ...(s.view ? { view: s.view } : {}) });
+      prevFile = s.file;
+      prevRows = curRows;
+      prevKeys = curKeys;
+      prevView = s.view;
+      sinceKey = 0;
+      continue;
+    }
+
+    // 先頭と末尾で一致する行を飛ばし、変わった範囲だけ [start, deleteCount, ...inserted] にする
+    let head = 0;
+    const minLen = Math.min(prevKeys.length, curKeys.length);
+    while (head < minLen && prevKeys[head] === curKeys[head]) head++;
+    let tail = 0;
+    while (tail < minLen - head && prevKeys[prevKeys.length - 1 - tail] === curKeys[curKeys.length - 1 - tail]) tail++;
+    const delCount = prevKeys.length - head - tail;
+    const inserted = curRows.slice(head, curRows.length - tail);
+
+    // 変更が全体の半分以上なら、差分ではなくキーフレームにする
+    if (curRows.length >= 4 && inserted.length * 2 >= curRows.length) {
+      out.push({ time: s.time, file: s.file, rows: curRows, ...(s.view ? { view: s.view } : {}) });
+      prevFile = s.file;
+      prevRows = curRows;
+      prevKeys = curKeys;
+      prevView = s.view;
+      sinceKey = 0;
+      continue;
+    }
+
+    const entry: StoredSnapshot = { time: s.time };
+    if (delCount > 0 || inserted.length > 0) entry.patch = [head, delCount, ...inserted];
+    if (s.view && !sameView(s.view, prevView)) entry.view = s.view;
+    out.push(entry);
+    prevRows = curRows;
+    prevKeys = curKeys;
+    prevView = s.view ?? prevView;
+    sinceKey++;
+  }
+  return out;
+}
+
+// 圧縮された履歴（および全行入りの旧形式）を Snapshot[] に展開する。
+// 破損した差分フレームがあっても無視し、次のキーフレームから復旧する
+export function decodeHistory(raw: unknown): Snapshot[] {
+  if (!Array.isArray(raw)) return [];
+  const out: Snapshot[] = [];
+  let prevFile = 'main';
+  let prevRows: StoredRow[] | null = null;
+  let prevView: View | undefined;
+
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const e = item as StoredSnapshot;
+    if (typeof e.time !== 'number') continue;
+    const v = validView(e.view);
+
+    if (Array.isArray(e.rows)) {
+      const rows = parseRows(e.rows).map(({ id: _, ...rest }) => compactRow(rest));
+      const file = typeof e.file === 'string' && e.file ? e.file : prevFile;
+      out.push({ time: e.time, file, rows, ...(v ? { view: v } : {}) });
+      prevFile = file;
+      prevRows = rows;
+      prevView = v;
+      continue;
+    }
+
+    // キーフレームがまだ来ていない状態での差分は無視
+    if (!prevRows) continue;
+    let nextRows: StoredRow[] = prevRows;
+    if (Array.isArray(e.patch)) {
+      const [start, delCount, ...insRaw] = e.patch;
+      if (
+        typeof start !== 'number' ||
+        typeof delCount !== 'number' ||
+        !Number.isInteger(start) ||
+        !Number.isInteger(delCount) ||
+        start < 0 ||
+        delCount < 0 ||
+        start + delCount > prevRows.length
+      ) {
+        // 壊れた差分は無視して次のキーフレームを待つ
+        prevRows = null;
+        continue;
+      }
+      const inserted = parseRows(insRaw).map(({ id: _, ...rest }) => compactRow(rest));
+      nextRows = [...prevRows.slice(0, start), ...inserted, ...prevRows.slice(start + delCount)];
+    }
+    const file = typeof e.file === 'string' && e.file ? e.file : prevFile;
+    const nextView = v ?? prevView;
+    out.push({ time: e.time, file, rows: nextRows, ...(nextView ? { view: nextView } : {}) });
+    prevFile = file;
+    prevRows = nextRows;
+    prevView = nextView;
+  }
+  return out.slice(-HISTORY_LIMIT);
+}
+
+function serializeProject(p: Project) {
+  return { ...p, history: encodeHistory(p.history) };
+}
 
 // 行の色の順番（Ayu の色から、白地でも暗い地でも見える濃さのもの）
 export const PALETTE = ['#399ee6', '#e8833a', '#2e9e7c', '#a37acc', '#e65050', '#3a9fbf'];
@@ -95,11 +246,11 @@ export function loadProject(): Project {
 
 export function saveProject(p: Project) {
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(p));
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(serializeProject(p)));
   } catch {
     // 容量オーバーのときは履歴を減らしてもう一度試す
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify({ ...p, history: p.history.slice(-50) }));
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(serializeProject({ ...p, history: p.history.slice(-50) })));
     } catch {
       // 保存できなくても動作は続ける
     }
@@ -154,14 +305,7 @@ export function parseProject(text: string, fileName?: string): Project {
   }));
   if (files.length === 0) files.push({ name: 'main', rows: [] });
   const active = files.some((f) => f.name === data.active) ? data.active : files[0].name;
-  const history: Snapshot[] = (Array.isArray(data.history) ? data.history : [])
-    .filter((s: Snapshot) => typeof s?.time === 'number' && Array.isArray(s.rows))
-    .map((s: Snapshot): Snapshot => {
-      const v = s.view;
-      const ok = !!v && [v.cx, v.cy, v.scale].every(Number.isFinite) && v.scale > 0;
-      return { time: s.time, file: s.file, rows: s.rows, ...(ok ? { view: { cx: v.cx, cy: v.cy, scale: v.scale } } : {}) };
-    })
-    .slice(-HISTORY_LIMIT);
+  const history = decodeHistory(data.history);
   return { format: 'photon', version: 2, name, files, active, view, history, graph: sanitizeGraphStyle(data.graph) };
 }
 
@@ -191,5 +335,5 @@ export function download(blob: Blob, filename: string) {
 }
 
 export function downloadProject(p: Project) {
-  download(new Blob([JSON.stringify(p, null, 2)], { type: 'application/json' }), `${fileBase(p.name)}.photon.json`);
+  download(new Blob([JSON.stringify(serializeProject(p), null, 2)], { type: 'application/json' }), `${fileBase(p.name)}.photon.json`);
 }

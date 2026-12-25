@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { fileBase, nameFromFile, newProject, parseProject, sanitizeProjectName } from './project';
+import { decodeHistory, encodeHistory, fileBase, nameFromFile, newProject, parseProject, sanitizeProjectName, type Snapshot } from './project';
 
 describe('プロジェクトの名前', () => {
   it('保存した名前を読み込む（日本語・空白も使える）', () => {
@@ -44,5 +44,33 @@ describe('プロジェクトの名前', () => {
     expect(p.files[0].rows[0].interpret).toBe('color-hsv');
     expect(p.files[0].rows[1].interpret).toBe('tone');
     expect(p.files[0].rows[2].interpret).toBeUndefined();
+  });
+
+  it('history を定期キーフレーム＋行差分で圧縮・復元でき、破損した差分があっても次のキーフレームから復旧する', () => {
+    const baseRows = Array.from({ length: 10 }, (_, i) => ({ latex: `y=${i}x`, color: '#399ee6' }));
+    const history: Snapshot[] = [];
+    for (let i = 0; i < 35; i++) {
+      const rows = baseRows.map((r, j) => (j === 3 ? { ...r, latex: `y=${i}x+1` } : r));
+      history.push({ time: 1000 + i * 100, file: 'main', rows, view: { cx: i, cy: 0, scale: 50 } });
+    }
+    // view だけ変わったコマ
+    history.push({ time: 5000, file: 'main', rows: history[history.length - 1].rows, view: { cx: 99, cy: 1, scale: 80 } });
+
+    const encoded = encodeHistory(history);
+    // 圧縮後のサイズが元の全行保存よりずっと小さいこと
+    expect(JSON.stringify(encoded).length).toBeLessThan(JSON.stringify(history).length / 3);
+    // 先頭と 25 コマ後（index 26）がキーフレーム、view のみ変更の末尾は rows も patch もない
+    expect(encoded[0].rows).toBeDefined();
+    expect(encoded[26].rows).toBeDefined();
+    expect(encoded[encoded.length - 1].rows).toBeUndefined();
+    expect(encoded[encoded.length - 1].patch).toBeUndefined();
+    // 完全に元通り復元できること
+    expect(decodeHistory(encoded)).toEqual(history);
+
+    // 途中の差分が壊れていても、次のキーフレーム（index 26）以降は無傷で復元されること
+    const broken = encoded.map((e, i) => (i === 5 ? { time: e.time, patch: [999, 5] as [number, number] } : e));
+    const recovered = decodeHistory(broken);
+    expect(recovered.length).toBe(5 + (history.length - 26));
+    expect(recovered[recovered.length - 1]).toEqual(history[history.length - 1]);
   });
 });
