@@ -7,12 +7,17 @@ import { useEffect, useRef, useState } from 'react';
 interface Props {
   value: string;
   focused?: boolean;
+  // 上下の行から矢印キーで移ってきたときのカーソル位置
+  focusEdge?: 'top' | 'bottom';
+  focusTick?: number;
   readOnly?: boolean;
   // ユーザー定義の複数文字の関数名。打つと自動で立体の関数名になる
   words: string[];
   onChange: (latex: string) => void;
   onEnter: () => void;
   onDeleteEmpty: () => void;
+  onMovePrevRow?: () => void;
+  onMoveNextRow?: () => void;
   onFocus: () => void;
 }
 
@@ -167,7 +172,17 @@ export function MathInput(props: Props) {
   const indents = lineIndents(lines);
   const [focusReq, setFocusReq] = useState<FocusReq | null>(null);
   const seq = useRef(0);
+  const lastTick = useRef(0);
   const requestFocus = (index: number, pos: 'start' | 'end') => setFocusReq({ index, pos, seq: ++seq.current });
+
+  // 別の行から ↑ / ↓ でフォーカスが移ってきた瞬間だけ、先頭段または最終段へカーソルを置く
+  useEffect(() => {
+    if (!props.focused || !props.focusEdge || !props.focusTick || props.focusTick === lastTick.current) return;
+    lastTick.current = props.focusTick;
+    if (props.focusEdge === 'bottom') requestFocus(lines.length - 1, 'end');
+    else requestFocus(0, 'start');
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [props.focused, props.focusEdge, props.focusTick]);
 
   const updateLine = (i: number, next: string) => {
     const copy = [...lines];
@@ -206,14 +221,14 @@ export function MathInput(props: Props) {
           focusSeq={focusReq && focusReq.index === i ? focusReq.seq : 0}
           readOnly={props.readOnly}
           words={props.words}
-          canMoveUp={i > 0}
-          canMoveDown={i < lines.length - 1}
+          canMoveUp={i > 0 || !!props.onMovePrevRow}
+          canMoveDown={i < lines.length - 1 || !!props.onMoveNextRow}
           onChange={(v) => updateLine(i, v)}
           onEnter={props.onEnter}
           onNewLine={(before, after) => splitLine(i, before, after)}
           onBackspaceStart={(rest) => mergeWithPrev(i, rest)}
-          onMoveUp={() => requestFocus(i - 1, 'end')}
-          onMoveDown={() => requestFocus(i + 1, 'start')}
+          onMoveUp={() => (i > 0 ? requestFocus(i - 1, 'end') : props.onMovePrevRow?.())}
+          onMoveDown={() => (i < lines.length - 1 ? requestFocus(i + 1, 'start') : props.onMoveNextRow?.())}
           onFocus={props.onFocus}
         />
       ))}
@@ -253,6 +268,18 @@ function MathLine(props: LineProps) {
     mf.mathVirtualKeyboardPolicy = 'manual';
     mf.addEventListener('input', () => latest.current.onChange(mf.value));
     mf.addEventListener('focus', () => latest.current.onFocus());
+    // MathLive 内で上下に移動できる場所（分数の分子/分母、指数・添字、積分の区間、cases など）が
+    // もうないときだけ move-out が発火するので、そのタイミングで隣の段・行へ移る
+    mf.addEventListener('move-out', (e) => {
+      const dir = e.detail.direction;
+      if (dir === 'upward' && latest.current.canMoveUp) {
+        e.preventDefault();
+        latest.current.onMoveUp();
+      } else if (dir === 'downward' && latest.current.canMoveDown) {
+        e.preventDefault();
+        latest.current.onMoveDown();
+      }
+    });
     // capture で MathLive より先に受け取り、Enter / Shift+Enter / 行頭の Backspace を扱う
     mf.addEventListener(
       'keydown',
@@ -273,20 +300,15 @@ function MathLine(props: LineProps) {
           } else {
             latest.current.onEnter();
           }
+        } else if (e.key === ' ' && !e.ctrlKey && !e.metaKey && !e.altKey && mf.mode === 'math') {
+          // 数式モードでの Space は空白（\;）を入れる（分数・上付きなどから抜けるのは → キー）
+          e.preventDefault();
+          e.stopPropagation();
+          if (!mf.readOnly) mf.insert('\\;', { selectionMode: 'after' });
         } else if (e.key === 'Backspace' && mf.selectionIsCollapsed && mf.position === 0 && (mf.value === '' || latest.current.canMoveUp)) {
           e.preventDefault();
           e.stopPropagation();
           latest.current.onBackspaceStart(mf.value);
-        } else if (e.key === 'ArrowUp' && latest.current.canMoveUp) {
-          const before = mf.position;
-          queueMicrotask(() => {
-            if (mf.position === before) latest.current.onMoveUp();
-          });
-        } else if (e.key === 'ArrowDown' && latest.current.canMoveDown) {
-          const before = mf.position;
-          queueMicrotask(() => {
-            if (mf.position === before) latest.current.onMoveDown();
-          });
         } else if (e.key === '"' && !e.ctrlKey && !e.metaKey && !e.altKey) {
           // 「"」で囲んだ文字をローマン体の名前にする（MathLive の同じキーの動作は英語配列だけなので自前で扱う）
           e.preventDefault();
@@ -338,13 +360,17 @@ function MathLine(props: LineProps) {
     if (mf && mf.value !== props.value) mf.value = props.value;
   }, [props.value]);
 
-  // 行の追加・削除・改行でフォーカスが移ってきたらカーソルを置く
+  // 行の追加・削除・改行でフォーカスが移ってきたらカーソルを置く（マウスクリック時は位置を変えない）
+  const lastSeq = useRef(0);
   useEffect(() => {
     const mf = field.current;
     if (!mf || !props.focused) return;
     if (!mf.hasFocus()) mf.focus();
-    if (props.focusPos === 'start') mf.position = 0;
-    else if (props.focusPos === 'end') mf.position = mf.lastOffset;
+    if (props.focusSeq && props.focusSeq !== lastSeq.current) {
+      lastSeq.current = props.focusSeq;
+      if (props.focusPos === 'start') mf.position = 0;
+      else if (props.focusPos === 'end') mf.position = mf.lastOffset;
+    }
   }, [props.focused, props.focusPos, props.focusSeq]);
 
   useEffect(() => {

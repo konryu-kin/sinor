@@ -32,10 +32,25 @@ interface Props {
 export function ExpressionList(props: Props) {
   // スタイルのメニューを開いている行
   const [styling, setStyling] = useState<string | null>(null);
+  // ↑ / ↓ で行を移ったときのカーソル位置（対象行の id と向き・通し番号）
+  const [nav, setNav] = useState<{ id: string; edge: 'top' | 'bottom'; tick: number } | null>(null);
   const folders = folderOf(props.rows);
   // フォルダーごとの中身の数
   const counts = new Map<string, number>();
   for (const f of folders) if (f) counts.set(f.id, (counts.get(f.id) ?? 0) + 1);
+  // 画面に見えている行の並び（閉じたフォルダーの中身は除く）
+  const visible = props.rows.filter((_, i) => !folders[i]?.collapsed);
+  const moveRow = (id: string, delta: -1 | 1) => {
+    const idx = visible.findIndex((r) => r.id === id);
+    const target = visible[idx + delta];
+    if (!target) return;
+    setNav((n) => ({ id: target.id, edge: delta < 0 ? 'bottom' : 'top', tick: (n?.tick ?? 0) + 1 }));
+    props.onFocus(target.id);
+  };
+  const focusRow = (id: string) => {
+    setNav((n) => (n?.id === id ? n : null));
+    props.onFocus(id);
+  };
 
   return (
     <div className="expr-list">
@@ -109,11 +124,15 @@ export function ExpressionList(props: Props) {
                     placeholder="フォルダー"
                     label={`${label}のフォルダーの名前`}
                     focused={focused}
+                    focusEdge={focused && nav?.id === row.id ? nav.edge : undefined}
+                    focusTick={focused && nav?.id === row.id ? nav.tick : undefined}
                     readOnly={props.readOnly}
                     onChange={(v) => props.onChange(row.id, v)}
                     onEnter={() => props.onInsertAfter(row.id)}
                     onDeleteEmpty={() => props.onDelete(row.id)}
-                    onFocus={() => props.onFocus(row.id)}
+                    onMovePrevRow={() => moveRow(row.id, -1)}
+                    onMoveNextRow={() => moveRow(row.id, 1)}
+                    onFocus={() => focusRow(row.id)}
                   />
                   <div className="expr-note">{counts.get(row.id) ?? 0} 行{row.hidden ? '・非表示' : ''}</div>
                 </div>
@@ -127,11 +146,15 @@ export function ExpressionList(props: Props) {
                   placeholder="コメント"
                   label={`${label}のコメント`}
                   focused={focused}
+                  focusEdge={focused && nav?.id === row.id ? nav.edge : undefined}
+                  focusTick={focused && nav?.id === row.id ? nav.tick : undefined}
                   readOnly={props.readOnly}
                   onChange={(v) => props.onChange(row.id, v)}
                   onEnter={() => props.onInsertAfter(row.id)}
                   onDeleteEmpty={() => props.onDelete(row.id)}
-                  onFocus={() => props.onFocus(row.id)}
+                  onMovePrevRow={() => moveRow(row.id, -1)}
+                  onMoveNextRow={() => moveRow(row.id, 1)}
+                  onFocus={() => focusRow(row.id)}
                 />
               </div>
             ) : (
@@ -148,12 +171,16 @@ export function ExpressionList(props: Props) {
                   <MathInput
                     value={row.latex}
                     focused={focused}
+                    focusEdge={focused && nav?.id === row.id ? nav.edge : undefined}
+                    focusTick={focused && nav?.id === row.id ? nav.tick : undefined}
                     readOnly={props.readOnly}
                     words={props.words}
                     onChange={(latex) => props.onChange(row.id, latex)}
                     onEnter={() => props.onInsertAfter(row.id)}
                     onDeleteEmpty={() => props.onDelete(row.id)}
-                    onFocus={() => props.onFocus(row.id)}
+                    onMovePrevRow={() => moveRow(row.id, -1)}
+                    onMoveNextRow={() => moveRow(row.id, 1)}
+                    onFocus={() => focusRow(row.id)}
                   />
                   <ResultLine
                     label={label}
@@ -203,17 +230,29 @@ function PlainInput(p: {
   placeholder: string;
   label: string;
   focused: boolean;
+  focusEdge?: 'top' | 'bottom';
+  focusTick?: number;
   readOnly?: boolean;
   multiline?: boolean;
   onChange: (v: string) => void;
   onEnter: () => void;
   onDeleteEmpty: () => void;
+  onMovePrevRow?: () => void;
+  onMoveNextRow?: () => void;
   onFocus: () => void;
 }) {
   const ref = useRef<HTMLTextAreaElement & HTMLInputElement>(null);
+  const lastTick = useRef(0);
   useEffect(() => {
-    if (p.focused && ref.current && document.activeElement !== ref.current) ref.current.focus();
-  }, [p.focused]);
+    const el = ref.current;
+    if (!p.focused || !el) return;
+    if (document.activeElement !== el) el.focus();
+    if (p.focusTick && p.focusTick !== lastTick.current) {
+      lastTick.current = p.focusTick;
+      if (p.focusEdge === 'top') el.setSelectionRange(0, 0);
+      else if (p.focusEdge === 'bottom') el.setSelectionRange(el.value.length, el.value.length);
+    }
+  }, [p.focused, p.focusEdge, p.focusTick]);
   // コメントは中身の行数に合わせて高さを変える
   useEffect(() => {
     const el = ref.current;
@@ -230,13 +269,27 @@ function PlainInput(p: {
     readOnly: p.readOnly,
     onFocus: p.onFocus,
     onChange: (e: React.ChangeEvent<HTMLTextAreaElement | HTMLInputElement>) => p.onChange(e.target.value),
-    onKeyDown: (e: React.KeyboardEvent) => {
+    onKeyDown: (e: React.KeyboardEvent<HTMLTextAreaElement & HTMLInputElement>) => {
       if (e.key === 'Enter' && !(p.multiline && e.shiftKey) && !e.nativeEvent.isComposing) {
         e.preventDefault();
         p.onEnter();
       } else if (e.key === 'Backspace' && p.value === '') {
         e.preventDefault();
         p.onDeleteEmpty();
+      } else if (e.key === 'ArrowUp' && !e.shiftKey && !e.nativeEvent.isComposing) {
+        const el = e.currentTarget;
+        const pos = el.selectionStart ?? 0;
+        if (pos === (el.selectionEnd ?? 0) && (!p.multiline || !p.value.slice(0, pos).includes('\n'))) {
+          e.preventDefault();
+          p.onMovePrevRow?.();
+        }
+      } else if (e.key === 'ArrowDown' && !e.shiftKey && !e.nativeEvent.isComposing) {
+        const el = e.currentTarget;
+        const pos = el.selectionStart ?? 0;
+        if (pos === (el.selectionEnd ?? 0) && (!p.multiline || !p.value.slice(pos).includes('\n'))) {
+          e.preventDefault();
+          p.onMoveNextRow?.();
+        }
       }
     },
   };
