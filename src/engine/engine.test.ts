@@ -71,20 +71,35 @@ describe('式の評価', () => {
     expect(status('\\operatorname{lerp}(a,b,s)=a+(b-a)s', 'lerp(0,10,0.3)')).toBe('error');
   });
 
-  it('名前の形: 下付き文字（ローマン体）は先頭に1つだけ、その後ろはインデックス', () => {
-    // 1文字 + 下付き文字 + カンマ + インデックス
+  it('添字の解釈: 定義の右辺に同名の有効な変数があれば引数、それ以外はラベル', () => {
+    // f_1 = 1（数字の添字は独立した変数）
+    expect(value('f_{1}=1', 'f_{1}+2')).toBe(3);
+    // f_{unction}(x, y) = x^2 + y^2（複数文字イタリックはラベル）
+    expect(value('f_{unction}(x,y)=x^{2}+y^{2}', 'f_{unction}(3,4)')).toBe(25);
+    // f_t(x) = 1 + x、f_t(x) = t + x（x, y, z, t は添字の引数として無効 → ラベル）
+    expect(value('f_{t}(x)=1+x', 'f_{t}(4)')).toBe(5);
+    expect(evalAt(3, 'f_{t}(x)=x+t', 'y=f_{t}(x)')).toBe(3);
+    // f_a(a) = a + 1（() 内の引数と被る添字はラベル）
+    expect(value('f_{a}(a)=a+1', 'f_{a}(5)')).toBe(6);
+    // f_{n, m} = n + m（両方引数）
+    expect(value('f_{n,m}=n+m', 'f_{2,5}')).toBe(7);
+    // f_{unc, n} = n（ラベル＋引数）
+    expect(value('f_{unc,n}=n', 'f_{unc,7}')).toBe(7);
+    // \mathrm{function}_{base, n} = n（複数文字立体＋ラベル＋引数）
+    expect(value('\\mathrm{function}_{base,n}=n', '\\mathrm{function}_{base,9}')).toBe(9);
+    // 1文字 + ローマン体下付き + インデックス
     expect(value('v_{\\mathrm{max},n}=10n', 'v_{\\mathrm{max},3}')).toBe(30);
     // 下付き文字の違う名前は別の名前
     expect(value('v_{\\mathrm{a}}=1', 'v_{\\mathrm{b}}=2', 'v=3', 'v_{\\mathrm{a}}+v_{\\mathrm{b}}+v')).toBe(6);
-    // 複数文字ローマン体 + インデックス
+    // 複数文字ローマン体 + インデックス / ラベル
     expect(value('\\operatorname{pos}_{n}=n^{2}', '\\operatorname{pos}_{4}')).toBe(16);
-    // イタリックの文字の並びはインデックスの式（n と m の積）
+    expect(value('\\operatorname{pos}_{\\mathrm{max}}=7', '\\operatorname{pos}_{\\mathrm{max}}+1')).toBe(8);
+    // イタリックの文字の並びは、1添字の数列の引数としては積（n と m の積）
     expect(value('a_{n}=n', 'n=2', 'm=3', 'a_{nm}')).toBe(6);
-    // 下付き文字は先頭だけ・1つだけ、複数文字の名前には付けられない
-    expect(status('a_{n}=n', 'a_{2,\\mathrm{x}}')).toBe('error');
-    expect(status('\\operatorname{pos}_{\\mathrm{max}}=1')).toBe('error');
     // ローマン体の関数を含む式はインデックス
     expect(value('a_{n}=n', 'a_{\\operatorname{floor}\\left(2.5\\right)}')).toBe(2);
+    // 点 p の成分 p_1 より、直接定義された変数 p_1 を優先
+    expect(value('p=(4,5,6)', 'p_{1}=10', 'p_{1}+p_{2}')).toBe(15);
   });
 
   it('x = g(y) の判定', () => {
@@ -144,10 +159,10 @@ describe('条件分岐', () => {
 });
 
 describe('数列・関数列', () => {
-  it('漸化式と初期値（メモ化で速い）', () => {
-    const fib = ['a_{0}=0', 'a_{1}=1', 'a_{n}=a_{n-1}+a_{n-2}'];
-    expect(value(...fib, 'a_{10}')).toBe(55);
-    expect(value(...fib, 'a_{80}')).toBe(23416728348467685);
+  it('漸化式と初期値（同じ式の中で改行して並べる。メモ化で速い）', () => {
+    const fib = 'a_{0}=0\na_{1}=1\na_{n}=a_{n-1}+a_{n-2}';
+    expect(value(fib, 'a_{10}')).toBe(55);
+    expect(value(fib, 'a_{80}')).toBe(23416728348467685);
   });
 
   it('初期値だけの数列は添字つき変数のように使える', () => {
@@ -541,13 +556,13 @@ describe('漸化式をループで計算する', () => {
   it('1つ前の項だけで決まる形を見分ける（2つ前を使う形はループにしない）', () => {
     // ループにできる形だけが GPU で計算できる（再帰は GPU では計算できない）
     const gpu = (...latex: string[]) => build(...latex).shaderError === null;
-    expect(gpu('a_{0}=1', 'a_{n}=2a_{n-1}', '\\sin\\left(a_{3}x\\right)+y')).toBe(true);
-    expect(gpu('f_{0}=0', 'f_{1}=1', 'f_{n}=f_{n-1}+f_{n-2}', '\\sin\\left(f_{5}x\\right)+y')).toBe(false);
+    expect(gpu('a_{0}=1\na_{n}=2a_{n-1}', '\\sin\\left(a_{3}x\\right)+y')).toBe(true);
+    expect(gpu('f_{0}=0\nf_{1}=1\nf_{n}=f_{n-1}+f_{n-2}', '\\sin\\left(f_{5}x\\right)+y')).toBe(false);
     expect(gpu('a_{n}=\\left\\lbrace n=0:1,a_{n-2}\\right\\rbrace', '\\sin\\left(a_{4}x\\right)+y')).toBe(false);
   });
 
   it('再帰と同じ値になる。初期値の式は、添字を初期値の添字にして計算する', () => {
-    expect(value('a_{0}=1', 'a_{n}=2a_{n-1}', 'a_{10}')).toBe(1024);
+    expect(value('a_{0}=1\na_{n}=2a_{n-1}', 'a_{10}')).toBe(1024);
     expect(value('a_{n}=\\left\\lbrace n=1:n+4,a_{n-1}+n\\right\\rbrace', 'a_{3}')).toBe(5 + 2 + 3);
     // z_3(c) を直接計算した値と比べる
     const c = [0.3, -0.4];
@@ -559,7 +574,7 @@ describe('漸化式をループで計算する', () => {
   });
 
   it('再帰の深さの上限より大きい添字も計算できる', () => {
-    expect(value('a_{0}=0', 'a_{n}=a_{n-1}+1', 'a_{5000}')).toBe(5000);
+    expect(value('a_{0}=0\na_{n}=a_{n-1}+1', 'a_{5000}')).toBe(5000);
   });
 
   it('GPU（シェーダー）でもループで計算する', () => {

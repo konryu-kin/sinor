@@ -42,6 +42,44 @@ export function parseStatement(latex: string): Statement {
   }
 }
 
+// 1つの式枠（改行を含むことがある）をパースする。
+// 改行で区切られた複数の等式（数列・関数列のベースケース＋一般項など）が並んでいる場合は
+// それぞれの文の配列を返す（where / for で始まる段は前の段につなげる）。
+// それ以外（式内改行された1つの式や { ... } ブロックなど）は全体を1つの文としてパースする。
+export function parseRowStatements(latex: string): Statement[] {
+  if (latex.includes('\n')) {
+    const rawLines = latex
+      .split('\n')
+      .map((l) => l.trim())
+      .filter(Boolean);
+    if (rawLines.length > 1) {
+      const blocks: string[] = [];
+      for (const line of rawLines) {
+        let isClause = false;
+        try {
+          const toks = markKeywords(tokenize(line));
+          isClause = toks[0]?.t === 'kw' && (toks[0].v === 'where' || toks[0].v === 'for');
+        } catch {
+          // 単独でトークン化できない行はそのまま別ブロック扱い
+        }
+        if (isClause && blocks.length > 0) blocks[blocks.length - 1] += '\n' + line;
+        else blocks.push(line);
+      }
+      if (blocks.length > 1) {
+        try {
+          const stmts = blocks.map(parseStatement);
+          if (stmts.every((s) => s.kind === 'expr' && s.ops.length === 1 && s.ops[0] === '=')) {
+            return stmts;
+          }
+        } catch {
+          // 複数定義として読めない場合は、下の全体1文パースへフォールバック
+        }
+      }
+    }
+  }
+  return [parseStatement(latex)];
+}
+
 // 行に書かれたローマン体の複数文字の名前（\operatorname{lerp} など）を集める。
 // 入力欄で、同じ文字を打つと自動でローマン体にするのに使う（添字の中の下付き文字は除く）
 export function definedWords(latex: string): string[] {
@@ -579,18 +617,17 @@ class Parser {
     return true;
   }
 
-  // 変数名（添字つきも）と、その直後の (引数) を読む。multi は複数文字のローマン体の名前
-  private identifier(base: string, multi = false): Node {
-    let name = base;
+  // 変数名（添字つきも）と、その直後の (引数) を読む
+  private identifier(base: string): Node {
     let sub: Node[] | null = null;
+    let subRaw: (string | null)[] | undefined;
     if (this.isSym('_')) {
       this.next();
       const s = this.subscript();
-      if (s.label !== null) {
-        if (multi) throw new ParseError(`複数文字の名前 ${base} には下付き文字を付けられません（添字はインデックスだけ）`);
-        name += '_' + s.label;
+      if (s.args.length > 0) {
+        sub = s.args;
+        subRaw = s.raws;
       }
-      if (s.args.length > 0) sub = s.args;
     }
     const primes = this.primes();
     let args: Node[] | null = null;
@@ -598,9 +635,9 @@ class Parser {
       this.next();
       args = this.argList(')');
     }
-    if (primes > 0) return this.primeDerivative(name, sub, args, primes);
-    if (!sub && !args) return { k: 'var', name };
-    return { k: 'apply', name, sub, args };
+    if (primes > 0) return this.primeDerivative(base, sub, args, primes);
+    if (!sub && !args) return { k: 'var', name: base };
+    return subRaw ? { k: 'apply', name: base, sub, subRaw, args } : { k: 'apply', name: base, sub, args };
   }
 
   // f' や f'' や f^{\prime} の「′」の数
@@ -752,39 +789,112 @@ class Parser {
     return node;
   }
 
-  // 添字を「下付き文字（名前の一部）」と「インデックス」に分ける。
-  //   ローマン体だけの項 a_{\mathrm{max}} は下付き文字。先頭に1つだけ書ける（a_{\mathrm{max},n}）
-  //   それ以外 a_{n}、a_{n+1}、a_1、a_{nm}（n と m の積）、a_{n,m} はインデックス
-  private subscript(): { label: string | null; args: Node[] } {
-    let label: string | null = null;
+  // 添字の各要素を「式（args）」と「元の表記（raws、ラベル候補）」の組で読む。
+  // 実際にラベルになるか引数になるかは、全定義を集めたあとで決める。
+  private subscript(): { args: Node[]; raws: (string | null)[] } {
     const args: Node[] = [];
+    const raws: (string | null)[] = [];
     if (!this.isSym('{')) {
       const r = readTextWord(this.toks, this.pos);
       if (r) {
         this.pos = r.next;
-        label = r.word;
+        args.push({ k: 'var', name: r.word });
+        raws.push(r.word);
       } else {
-        args.push(this.script());
+        const start = this.pos;
+        const node = this.script();
+        args.push(node);
+        raws.push(this.rawSubText(start, this.pos));
       }
-      return { label, args };
+      return { args, raws };
     }
     this.next();
-    for (let first = true; ; first = false) {
+    for (;;) {
       const r = readTextWord(this.toks, this.pos);
       if (r && (this.isSym(',', this.toks[r.next]) || this.isSym('}', this.toks[r.next]))) {
-        if (!first) throw new ParseError('下付き文字（ローマン体）は添字の先頭に1つだけ書けます');
         this.pos = r.next;
-        label = r.word;
+        args.push({ k: 'var', name: r.word });
+        raws.push(r.word);
       } else {
-        args.push(this.expr());
+        // この要素の終わり（カンマまたは }）までを先読みして、単純なラベル表記かどうか調べる
+        const end = this.findSubItemEnd();
+        const raw = this.rawSubText(this.pos, end);
+        const saved = this.pos;
+        try {
+          const node = this.expr();
+          if (this.pos === end) {
+            args.push(node);
+            raws.push(raw);
+          } else if (raw !== null) {
+            this.pos = end;
+            args.push({ k: 'var', name: `#label:${raw}` });
+            raws.push(raw);
+          } else {
+            throw new ParseError('添字の式を読めません');
+          }
+        } catch (e) {
+          // f_{sin} のように組み込み関数名と同じ文字をラベルとして書いた場合も読めるようにする
+          if (raw !== null) {
+            this.pos = end;
+            args.push({ k: 'var', name: `#label:${raw}` });
+            raws.push(raw);
+          } else {
+            this.pos = saved;
+            throw e;
+          }
+        }
       }
       if (this.isSym(',')) {
         this.next();
         continue;
       }
       this.expectSym('}');
-      return { label, args };
+      return { args, raws };
     }
+  }
+
+  // 添字の { ... } の中で、今の要素の終わり（括弧深さ 0 の , または }）の位置を返す
+  private findSubItemEnd(): number {
+    let depth = 0;
+    let i = this.pos;
+    while (i < this.toks.length) {
+      const t = this.toks[i];
+      if (t.t === 'eof') break;
+      if (t.t === 'sym') {
+        if (t.v === '(' || t.v === '[' || t.v === '{' || t.v === 'lbrace') depth++;
+        else if (t.v === ')' || t.v === ']' || t.v === 'rbrace') depth = Math.max(0, depth - 1);
+        else if (t.v === '}') {
+          if (depth === 0) break;
+          depth--;
+        } else if (t.v === ',' && depth === 0) break;
+      }
+      i++;
+    }
+    return i;
+  }
+
+  // 添字の1要素のトークン列 [start, end) が、ラベルとして使える単純な表記（英字列・数字・ギリシャ文字など）ならその文字列を返す
+  private rawSubText(start: number, end: number): string | null {
+    if (start >= end) return null;
+    if (end - start === 1) {
+      const t = this.toks[start];
+      if (t.t === 'id' || t.t === 'num') return t.v;
+      if (t.t === 'cmd' && (GREEK.has(t.v) || t.v === 'pi' || t.v === 'tau')) return t.v;
+      return null;
+    }
+    // 2トークン以上: 英字と数字だけの並び（unction, base, a1 など）、または負の整数 (-1)
+    const t0 = this.toks[start];
+    const t1 = this.toks[start + 1];
+    if (end - start === 2 && t0.t === 'sym' && t0.v === '-' && t1.t === 'num') {
+      return '-' + t1.v;
+    }
+    let text = '';
+    for (let i = start; i < end; i++) {
+      const t = this.toks[i];
+      if (t.t === 'id' || t.t === 'num') text += t.v;
+      else return null;
+    }
+    return text || null;
   }
 
   private argList(close: string): Node[] {
@@ -835,7 +945,7 @@ class Parser {
       if (word in INVERSE || CMD_FUNCTIONS.has(word) || PLAIN_FUNCTIONS.includes(word)) {
         return this.functionApp(word);
       }
-      return this.identifier(word, word.length >= 2);
+      return this.identifier(word);
     }
     if (CMD_FUNCTIONS.has(name)) return this.functionApp(name);
     if (name === 'pi' || name === 'tau') return { k: 'var', name };

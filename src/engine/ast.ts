@@ -16,11 +16,12 @@ export type Node =
   // 組み込み関数の呼び出し（sin, sqrt ...）
   | { k: 'call'; name: string; args: Node[] }
   // f(x)、a_{n}、f_{n}(x) の形。
-  //   sub:  添字の引数（なければ null）
-  //   args: 括弧の引数（なければ null）
+  //   sub:    添字の要素（なければ null）
+  //   subRaw: 添字の各要素の元の表記（ラベル解決用。式なら null）
+  //   args:   括弧の引数（なければ null）
   // f がユーザー定義関数なら呼び出し、そうでなければ f*(x) の掛け算になる。
   // どちらになるかは定義を全部集めてからでないと決まらないので、パース時点では保留しておく。
-  | { k: 'apply'; name: string; sub: Node[] | null; args: Node[] | null }
+  | { k: 'apply'; name: string; sub: Node[] | null; subRaw?: (string | null)[]; args: Node[] | null }
   // 条件分岐 {c1: v1, c2: v2, それ以外}。条件だけの {c} は「満たせば 1、満たさなければ未定義」
   | { k: 'piecewise'; branches: { cond: Cond; value: Node }[]; otherwise: Node | null }
   // 点・組 (a, b, c)

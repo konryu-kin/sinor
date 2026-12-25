@@ -1929,8 +1929,12 @@ function childrenOf(n: Node): Node[] {
 
 export function displayName(def: FnDef): string {
   if (def.subCount === 0) return def.name;
-  // 一般項の行があれば、その添字の変数名で表示する（a_{n}）
+  // 一般項の行があれば、その添字の変数名で表示する（a_{n}、f_{unc,n}）
   const subs = def.general ? def.general.params.slice(0, def.subCount) : def.subNames ?? Array(def.subCount).fill('…');
+  if (def.name.includes('*')) {
+    let i = 0;
+    return def.name.replace(/\*/g, () => subs[i++] ?? '…');
+  }
   return `${def.name}_{${subs.join(',')}}`;
 }
 

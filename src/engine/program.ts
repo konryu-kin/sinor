@@ -24,7 +24,7 @@ import {
 } from './compiler';
 import { generateShader, GlslUnsupported } from './glsl';
 import { resolveStyle, type RowStyle, type Style } from './style';
-import { definedWords, parseStatement, ParseError } from './parser';
+import { definedWords, parseRowStatements, ParseError } from './parser';
 
 export type { Evaluator, IvEvaluator } from './compiler';
 
@@ -226,6 +226,8 @@ export interface Program {
 
 const RESERVED = new Set(['x', 'y', 't', ...Object.keys(CONSTANTS)]);
 const RESERVED_3D = new Set([...RESERVED, 'z']);
+// 添字の引数として無効にする名前（x, y, z, t と数学定数）
+const SUB_RESERVED = new Set(['x', 'y', 'z', 't', ...Object.keys(CONSTANTS)]);
 const MAX_INSTANCES = 2000;
 
 type ExprStatement = Extract<Statement, { kind: 'expr' }>;
@@ -234,6 +236,17 @@ interface Parsed {
   row: Row;
   file: string;
   stmt: ExprStatement;
+  // 同じ式枠の中に改行で並んだ複数の定義文（数列・関数列のベースケース＋一般項など）
+  group?: ExprStatement[];
+}
+
+// 添字つき定義のパターン情報（呼び出し側の添字をラベルと引数に分けるのに使う）
+interface SubEntry {
+  base: string;
+  // 各添字位置: ラベル文字列、または引数スロット (null)
+  pattern: (string | null)[];
+  canonical: string;
+  labelCount: number;
 }
 
 export function buildProgram(sourceFiles: SourceFile[], activeName: string, options: BuildOptions = {}): Program {
@@ -303,17 +316,39 @@ export function buildProgram(sourceFiles: SourceFile[], activeName: string, opti
   // 3. 定義を集める。後のファイル（優先度が高い）の定義は前のファイルの定義を上書きする
   const fns = new Map<string, FnDef & { file: string }>();
   const vars = new Map<string, VarDef & { file: string }>();
+  const subEntries: SubEntry[] = [];
   const others: Parsed[] = [];
   for (const name of order) {
     const isActive = name === activeName;
     const fnsHere = new Set<string>();
     for (const p of parsedFiles.get(name)!.parsed) {
       try {
-        const handled = collectDefinition(p, fns, vars, fnsHere, reserved);
+        const handled = collectDefinition(p, fns, vars, subEntries, fnsHere, reserved);
         if (!handled && isActive) others.push(p);
       } catch (e) {
         if (isActive) results.set(p.row.id, { status: 'error', message: errorMessage(e) });
       }
+    }
+  }
+
+  // 集めた定義の添字パターンに合わせて、すべての式の添字（ラベルと引数）を解決する
+  if (subEntries.length > 0) {
+    const resolve = (n: Node) => resolveSubscripts(n, subEntries);
+    for (const v of vars.values()) v.body = resolve(v.body);
+    for (const f of fns.values()) {
+      if (f.general) f.general.body = resolve(f.general.body);
+      for (const c of f.cases) c.body = resolve(c.body);
+    }
+    for (const o of others) {
+      o.stmt = {
+        ...o.stmt,
+        items: o.stmt.items.map(resolve),
+        fors: o.stmt.fors.map((f) =>
+          f.kind === 'list'
+            ? { ...f, list: { ...f.list, items: f.list.items.map(resolve) } }
+            : { ...f, lo: resolve(f.lo), hi: resolve(f.hi) },
+        ),
+      };
     }
   }
 
@@ -492,12 +527,18 @@ function parseRows(
       continue;
     }
     try {
-      const stmt = parseStatement(row.latex);
-      if (stmt.kind === 'import') {
-        imports.push({ file: stmt.file, rowId: row.id });
-        continue;
+      const stmts = parseRowStatements(row.latex);
+      if (stmts.length === 1) {
+        const stmt = stmts[0];
+        if (stmt.kind === 'import') {
+          imports.push({ file: stmt.file, rowId: row.id });
+          continue;
+        }
+        parsed.push({ row, file: file.name, stmt: applyWhere(stmt) });
+      } else {
+        const group = stmts.map((s) => applyWhere(s as ExprStatement));
+        parsed.push({ row, file: file.name, stmt: group[0], group });
       }
-      parsed.push({ row, file: file.name, stmt: applyWhere(stmt) });
     } catch (e) {
       results?.set(row.id, { status: 'error', message: errorMessage(e) });
     }
@@ -555,14 +596,85 @@ function applyWhere(stmt: ExprStatement): ExprStatement {
   return rhsList ? { ...stmt, items, rhsList } : { ...stmt, items };
 }
 
-// 定義の行なら fns / vars に登録して true を返す
+// 添字つき定義の内部名を作る。ラベルがなければベース名そのまま、ラベルがあれば f_{unc,*} の形
+function canonicalName(base: string, pattern: (string | null)[]): string {
+  if (pattern.every((p) => p === null)) return base;
+  return `${base}_{${pattern.map((p) => (p === null ? '*' : p)).join(',')}}`;
+}
+
+// 添字パターンをレジストリに登録する（同じパターンがすでにあれば上書き）
+function registerSubEntry(entries: SubEntry[], base: string, pattern: (string | null)[], canonical: string) {
+  if (pattern.length === 0) return;
+  const labelCount = pattern.filter((p) => p !== null).length;
+  const idx = entries.findIndex((e) => e.base === base && e.pattern.length === pattern.length && e.pattern.every((p, i) => p === pattern[i]));
+  const entry: SubEntry = { base, pattern, canonical, labelCount };
+  if (idx >= 0) entries[idx] = entry;
+  else entries.push(entry);
+}
+
+// 右辺で使われている変数名を集める。
+// 自分自身の再帰呼び出し（f_{p, n+1, m}）の同じ添字位置に単一の変数名としてそのまま書かれているだけ（p）は、
+// ラベルの引き継ぎなので「変数の使用」としては数えない（n+1 のような式の中の変数は数える）。
+function collectRhsVars(n: Node, selfName: string, selfSubLen: number, out: Set<string>) {
+  if (n.k === 'var') {
+    out.add(n.name);
+    return;
+  }
+  if (n.k === 'apply' && n.name === selfName && n.sub?.length === selfSubLen) {
+    for (const s of n.sub) {
+      if (s.k !== 'var') collectRhsVars(s, selfName, selfSubLen, out);
+    }
+    for (const a of n.args ?? []) collectRhsVars(a, selfName, selfSubLen, out);
+    return;
+  }
+  for (const ch of children(n)) collectRhsVars(ch, selfName, selfSubLen, out);
+}
+
+// 定義の左辺の添字を「ラベル」と「引数」に分類する。
+// 変数のルール（1文字または複数文字立体）を満たし、x,y,z,t・定数・()内の引数に含まれず、
+// かつ右辺に同名の変数が現れる（または有限列 b_n = 1, 2, ... の添字の）ときだけ引数になる。
+function classifySubscripts(
+  lhs: Extract<Node, { k: 'apply' }>,
+  rhs: Node,
+  argParams: string[],
+  isList: boolean,
+): { pattern: (string | null)[]; subParams: string[] } {
+  const sub = lhs.sub ?? [];
+  const raw = lhs.subRaw ?? [];
+  const rhsVars = new Set<string>();
+  collectRhsVars(rhs, lhs.name, sub.length, rhsVars);
+  const argSet = new Set(argParams);
+  const pattern: (string | null)[] = [];
+  const subParams: string[] = [];
+
+  for (let i = 0; i < sub.length; i++) {
+    const s = sub[i];
+    const isValidVar = s.k === 'var' && !s.name.startsWith('#label:') && !SUB_RESERVED.has(s.name) && !argSet.has(s.name);
+    if (isValidVar && (isList || rhsVars.has(s.name))) {
+      pattern.push(null);
+      subParams.push(s.name);
+    } else {
+      const label = raw[i];
+      if (!label) throw new CompileError('定義の左辺の添字に式は書けません');
+      pattern.push(label);
+    }
+  }
+  return { pattern, subParams };
+}
+
+// 定義の行（または1式枠内の複数定義グループ）なら fns / vars に登録して true を返す
 function collectDefinition(
   p: Parsed,
   fns: Map<string, FnDef & { file: string }>,
   vars: Map<string, VarDef & { file: string }>,
+  subEntries: SubEntry[],
   fnsHere: Set<string>,
   reserved: Set<string>,
 ): boolean {
+  if (p.group) {
+    collectDefinitionGroup(p.group, p.row, p.file, fns, vars, subEntries, fnsHere, reserved);
+    return true;
+  }
   const { stmt, row, file } = p;
   if (stmt.ops.length !== 1 || stmt.ops[0] !== '=') return false;
   const [lhs, rhs] = stmt.items;
@@ -579,52 +691,215 @@ function collectDefinition(
   }
 
   if (lhs.k !== 'apply' || reserved.has(lhs.name)) return false;
-  const sub = lhs.sub ?? [];
   const args = lhs.args ?? [];
   if (!args.every((a) => a.k === 'var')) return false;
   const argParams = args.map((a) => (a as { name: string }).name);
-  const key = fnKey(lhs.name, sub.length);
+  const { pattern, subParams } = classifySubscripts(lhs, rhs, argParams, !!stmt.rhsList);
+  const canonical = canonicalName(lhs.name, pattern);
 
-  let def = fns.get(key);
-  // 優先度の低いファイルの定義は、このファイルで初めて定義するときに捨てる
-  if (def && def.file !== file && !fnsHere.has(key)) def = undefined;
-  if (!def) {
-    def = { key, name: lhs.name, subCount: sub.length, argCount: args.length, general: null, cases: [], file };
-    vars.delete(lhs.name);
-    fns.set(key, def);
+  // 添字の引数も括弧の引数もない（例: f_1 = 1、v_{\mathrm{max}} = 7）→ 普通の変数として定義
+  if (subParams.length === 0 && argParams.length === 0 && !stmt.rhsList) {
+    const prev = vars.get(canonical) ?? fns.get(canonical);
+    if (prev && prev.file === file) throw new CompileError(`"${canonical}" は既に定義されています`);
+    fns.delete(canonical);
+    vars.set(canonical, { name: canonical, body: rhs, rowId: row.id, file });
+    registerSubEntry(subEntries, lhs.name, pattern, canonical);
+    return true;
   }
+
+  const key = fnKey(canonical, subParams.length);
+  const prev = fns.get(key);
+  if (prev && prev.file === file && fnsHere.has(key)) {
+    throw new CompileError(`${displayName(prev)} は既に定義されています`);
+  }
+  const def: FnDef & { file: string } = {
+    key,
+    name: canonical,
+    subCount: subParams.length,
+    argCount: argParams.length,
+    general: null,
+    cases: [],
+    file,
+  };
+  vars.delete(canonical);
+  fns.set(key, def);
   fnsHere.add(key);
-  if (def.argCount !== args.length) {
-    throw new CompileError(`${displayName(def)} の括弧の引数の数が、他の行の定義と違います`);
-  }
+  registerSubEntry(subEntries, lhs.name, pattern, canonical);
 
   // 列の定義 b_n = 1, 2, 3（添字 1 から順に項を並べる）
   if (stmt.rhsList) {
-    if (sub.length !== 1 || sub[0].k !== 'var') {
-      throw new CompileError('カンマで区切った列は、b_n = 1, 2, 3 のように添字が1つの定義の右辺に書いてください');
+    if (subParams.length !== 1) {
+      throw new CompileError('カンマで区切った列は、b_n = 1, 2, 3 のように添字の引数が1つの定義の右辺に書いてください');
     }
-    if (def.general || def.cases.length > 0) throw new CompileError(`${displayName(def)} は既に定義されています`);
-    defineList(def, sub[0].name, argParams, stmt.rhsList, row.id);
+    defineList(def, subParams[0], argParams, stmt.rhsList, row.id);
     return true;
   }
 
-  if (sub.every((s) => s.k === 'var')) {
-    if (def.general) throw new CompileError(`${displayName(def)} は既に定義されています`);
-    const params = [...sub.map((s) => (s as { name: string }).name), ...argParams];
-    def.general = { params, body: rhs, rowId: row.id };
-    return true;
-  }
-  if (sub.every((s) => s.k === 'num' || (s.k === 'neg' && s.a.k === 'num'))) {
-    const keyVals = sub.map((s) => (s.k === 'num' ? s.v : -(s as { a: { v: number } }).a.v));
-    if (def.cases.some((c) => c.key.every((k, i) => k === keyVals[i]))) {
-      throw new CompileError(`${lhs.name}_{${keyVals.join(',')}} は既に定義されています`);
+  def.general = { params: [...subParams, ...argParams], body: rhs, rowId: row.id };
+  return true;
+}
+
+// 1つの式枠内に改行で並んだ複数の定義（数列・関数列のベースケース＋一般項）をまとめて登録する
+function collectDefinitionGroup(
+  group: ExprStatement[],
+  row: Row,
+  file: string,
+  fns: Map<string, FnDef & { file: string }>,
+  vars: Map<string, VarDef & { file: string }>,
+  subEntries: SubEntry[],
+  fnsHere: Set<string>,
+  reserved: Set<string>,
+) {
+  type Item = {
+    lhs: Extract<Node, { k: 'apply' }>;
+    rhs: Node;
+    argParams: string[];
+    pattern: (string | null)[];
+    subParams: string[];
+  };
+  const items: Item[] = [];
+  for (const stmt of group) {
+    if (stmt.fors.length > 0) throw new CompileError('定義の行には for を使えません');
+    if (stmt.rhsList) throw new CompileError('カンマで区切った列は、ベースケースと一緒には書けません');
+    const [lhs, rhs] = stmt.items;
+    if (lhs.k !== 'apply' || reserved.has(lhs.name) || !lhs.sub || lhs.sub.length === 0) {
+      throw new CompileError('複数段の定義は、同じ数列・関数列の初期値と一般項を並べて書いてください');
     }
-    // 初期値の行では添字は引数ではないので、引数の位置を空けておく
-    const params = [...sub.map((_, i) => `#${i}`), ...argParams];
-    def.cases.push({ key: keyVals, params, body: rhs, rowId: row.id });
-    return true;
+    const args = lhs.args ?? [];
+    if (!args.every((a) => a.k === 'var')) throw new CompileError('関数の引数は変数名にしてください');
+    const argParams = args.map((a) => (a as { name: string }).name);
+    const { pattern, subParams } = classifySubscripts(lhs, rhs, argParams, false);
+    items.push({ lhs, rhs, argParams, pattern, subParams });
   }
-  throw new CompileError('定義の左辺の添字は、すべて変数か、すべて数にしてください');
+
+  const base = items[0].lhs.name;
+  const subLen = items[0].lhs.sub!.length;
+  const argCount = items[0].argParams.length;
+  if (!items.every((it) => it.lhs.name === base && it.lhs.sub!.length === subLen && it.argParams.length === argCount)) {
+    throw new CompileError('同じ式の中の複数段の定義は、同じ名前・同じ添字数・同じ引数数にしてください');
+  }
+
+  const generals = items.filter((it) => it.subParams.length > 0);
+  if (generals.length > 1) throw new CompileError('一般項の定義は1つだけにしてください');
+
+  // 一般項があればそのパターンを使い、なければ（初期値だけの数列なら）数値の位置を引数スロットとする
+  let pattern: (string | null)[];
+  if (generals.length === 1) {
+    pattern = generals[0].pattern;
+  } else {
+    pattern = Array.from({ length: subLen }, (_, i) => {
+      const allNum = items.every((it) => constNum(it.lhs.sub![i]) !== null);
+      if (allNum) return null;
+      const first = items[0].lhs.subRaw?.[i];
+      if (first && items.every((it) => it.lhs.subRaw?.[i] === first)) return first;
+      throw new CompileError('初期値の添字はすべて数にしてください');
+    });
+    if (!pattern.some((p) => p === null)) throw new CompileError('複数段の定義には、変化する添字（数や変数）が必要です');
+  }
+
+  const subCount = pattern.filter((p) => p === null).length;
+  const canonical = canonicalName(base, pattern);
+  const key = fnKey(canonical, subCount);
+  const prev = fns.get(key);
+  if (prev && prev.file === file && fnsHere.has(key)) {
+    throw new CompileError(`${displayName(prev)} は既に定義されています`);
+  }
+
+  const def: FnDef & { file: string } = {
+    key,
+    name: canonical,
+    subCount,
+    argCount,
+    general: null,
+    cases: [],
+    file,
+  };
+  vars.delete(canonical);
+  fns.set(key, def);
+  fnsHere.add(key);
+  registerSubEntry(subEntries, base, pattern, canonical);
+
+  for (const it of items) {
+    if (it === generals[0]) {
+      def.general = { params: [...it.subParams, ...it.argParams], body: it.rhs, rowId: row.id };
+      continue;
+    }
+    const keyVals: number[] = [];
+    for (let i = 0; i < subLen; i++) {
+      if (pattern[i] !== null) {
+        if (it.lhs.subRaw?.[i] !== pattern[i]) {
+          throw new CompileError(`初期値の添字のラベルが一般項（${pattern[i]}）と一致していません`);
+        }
+      } else {
+        const v = constNum(it.lhs.sub![i]);
+        if (v === null) throw new CompileError('初期値の添字は数にしてください');
+        keyVals.push(v);
+      }
+    }
+    if (def.cases.some((c) => c.key.every((k, i) => k === keyVals[i]))) {
+      throw new CompileError(`${base}_{${keyVals.join(',')}} は既に定義されています`);
+    }
+    const params = [...keyVals.map((_, i) => `#${i}`), ...it.argParams];
+    def.cases.push({ key: keyVals, params, body: it.rhs, rowId: row.id });
+  }
+}
+
+// 式の中の添字つき呼び出し（apply）を、定義の添字パターンに合わせて正規化する
+function resolveSubscripts(n: Node, entries: SubEntry[]): Node {
+  const r = (c: Node) => resolveSubscripts(c, entries);
+  const rc = (c: { items: Node[]; ops: CmpOp[] }) => ({ items: c.items.map(r), ops: c.ops });
+  switch (n.k) {
+    case 'num':
+    case 'var':
+      return n;
+    case 'bin':
+      return { ...n, a: r(n.a), b: r(n.b) };
+    case 'neg':
+      return { ...n, a: r(n.a) };
+    case 'call':
+      return { ...n, args: n.args.map(r) };
+    case 'apply': {
+      const args = n.args?.map(r) ?? null;
+      if (!n.sub) return args ? { ...n, args } : n;
+      // ベース名と添字数が一致し、すべてのラベル位置が一致する定義を探す（ラベル数が多い方を優先）
+      let best: SubEntry | null = null;
+      for (const e of entries) {
+        if (e.base !== n.name || e.pattern.length !== n.sub.length) continue;
+        let ok = true;
+        for (let i = 0; i < e.pattern.length; i++) {
+          if (e.pattern[i] !== null && n.subRaw?.[i] !== e.pattern[i]) {
+            ok = false;
+            break;
+          }
+        }
+        if (ok && (!best || e.labelCount > best.labelCount)) best = e;
+      }
+      if (!best) {
+        return { ...n, sub: n.sub.map(r), args };
+      }
+      const argSubs: Node[] = [];
+      for (let i = 0; i < best.pattern.length; i++) {
+        if (best.pattern[i] === null) argSubs.push(r(n.sub[i]));
+      }
+      if (argSubs.length === 0 && !args) return { k: 'var', name: best.canonical };
+      return { k: 'apply', name: best.canonical, sub: argSubs.length > 0 ? argSubs : null, args };
+    }
+    case 'piecewise':
+      return {
+        ...n,
+        branches: n.branches.map((b) => ({ cond: rc(b.cond), value: r(b.value) })),
+        otherwise: n.otherwise ? r(n.otherwise) : null,
+      };
+    case 'tuple':
+      return { ...n, items: n.items.map(r) };
+    case 'member':
+      return n.at ? { ...n, a: r(n.a), at: r(n.at) } : { ...n, a: r(n.a) };
+    case 'bigop':
+    case 'integral':
+      return { ...n, lo: r(n.lo), hi: r(n.hi), body: r(n.body) };
+    case 'deriv':
+      return { ...n, body: r(n.body), at: n.at ? r(n.at) : null };
+  }
 }
 
 // 列の項の数の上限（... で書いた等差数列）

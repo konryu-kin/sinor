@@ -48,15 +48,15 @@ describe('数列', () => {
     expect(r.status === 'error' && r.message).toContain('b_n');
   });
 
-  it('漸化式 c_1 = 1、c_n = c_{n-1} + 1（行の順番はどちらでもよい）', () => {
-    expect(value('c_{1}=1', 'c_{n}=c_{n-1}+1', 'c_{5}')).toBe(5);
-    expect(value('c_{n}=c_{n-1}+1', 'c_{1}=1', 'c_{5}')).toBe(5);
+  it('漸化式 c_1 = 1、c_n = c_{n-1} + 1（同じ式の中で改行して並べる。順番はどちらでもよい）', () => {
+    expect(value('c_{1}=1\nc_{n}=c_{n-1}+1', 'c_{5}')).toBe(5);
+    expect(value('c_{n}=c_{n-1}+1\nc_{1}=1', 'c_{5}')).toBe(5);
   });
 
   it('添字が複数ある列 d_{n,m}', () => {
-    const d = ['d_{1,1}=1', 'd_{n,m}=d_{\\max\\left(n-1,0\\right),\\max\\left(m-1,0\\right)}+n+m'];
-    expect(value(...d, 'd_{2,2}')).toBe(5);
-    expect(value(...d, 'd_{3,3}')).toBe(11);
+    const d = 'd_{1,1}=1\nd_{n,m}=d_{\\max\\left(n-1,0\\right),\\max\\left(m-1,0\\right)}+n+m';
+    expect(value(d, 'd_{2,2}')).toBe(5);
+    expect(value(d, 'd_{3,3}')).toBe(11);
   });
 });
 
