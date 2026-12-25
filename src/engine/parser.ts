@@ -94,7 +94,7 @@ export function definedWords(latex: string): string[] {
   for (let i = 0; i + 1 < toks.length; i++) {
     const r = readTextWord(toks, i);
     const inSub = isSym(toks[i - 1], '_') || (isSym(toks[i - 1], '{') && isSym(toks[i - 2], '_'));
-    if (r && !inSub && r.word.length >= 2 && /^[a-zA-Z]+$/.test(r.word) && !['where', 'for', 'import', 'otherwise', 'else', 'if'].includes(r.word)) {
+    if (r && !inSub && r.word.length >= 2 && /^[a-zA-Z]+$/.test(r.word) && !['where', 'for', 'otherwise', 'else', 'if'].includes(r.word)) {
       out.push(r.word);
     }
   }
@@ -140,13 +140,13 @@ function markKeywords(toks: Token[]): Token[] {
     if (depth === 0) {
       // \text{ where }、\operatorname{\mathrm{for}}
       const r = readTextWord(toks, i);
-      if (r && (KEYWORDS.includes(r.word as 'where') || (r.word === 'import' && out.length === 0))) {
+      if (r && KEYWORDS.includes(r.word as 'where')) {
         out.push({ t: 'kw', v: r.word as 'where' });
         i = r.next - 1;
         continue;
       }
       const word = (w: string) => [...w].every((c, k) => toks[i + k]?.t === 'id' && (toks[i + k] as { v: string }).v === c);
-      const kw = out.length === 0 && word('import') ? 'import' : KEYWORDS.find((k) => word(k));
+      const kw = KEYWORDS.find((k) => word(k));
       if (kw) {
         out.push({ t: 'kw', v: kw });
         i += kw.length - 1;
@@ -197,7 +197,6 @@ class Parser {
   statement(): Statement {
     const first = this.peek();
     if (first.t === 'eof') throw new ParseError('式が空です');
-    if (first.t === 'kw' && first.v === 'import') return this.importStatement();
     if (first.t === 'kw') throw new ParseError(`"${first.v}" の前に式を書いてください（式の中で改行するには Shift+Enter）`);
 
     const items = [this.expr()];
@@ -241,19 +240,6 @@ class Parser {
     const rest = this.peek();
     if (rest.t !== 'eof') throw new ParseError(`余分な ${describe(rest)} があります`);
     return rhsList ? { kind: 'expr', items, ops, wheres, fors, rhsList } : { kind: 'expr', items, ops, wheres, fors };
-  }
-
-  private importStatement(): Statement {
-    this.next();
-    let file = '';
-    while (this.peek().t !== 'eof') {
-      const t = this.next();
-      if (t.t === 'id' || t.t === 'num') file += t.v;
-      else if (t.t === 'cmd' && TEXT_CMDS.has(t.v)) file += this.rawWord();
-      else if (!(t.t === 'sym' && t.v === '_')) throw new ParseError('import の後ろにはファイル名を書いてください');
-    }
-    if (!file) throw new ParseError('import の後ろにはファイル名を書いてください');
-    return { kind: 'import', file };
   }
 
   // where S = nm

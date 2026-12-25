@@ -3,6 +3,7 @@ import { ExportDialog, type ExportTab } from './components/ExportDialog';
 import { ExpressionList, type RowKind } from './components/ExpressionList';
 import { FileTabs } from './components/FileTabs';
 import { GraphCanvas } from './components/GraphCanvas';
+import { ImportBar } from './components/ImportBar';
 import { GraphSettings, MetaPanel } from './components/MetaPanel';
 import { PlayBar, SPEEDS } from './components/PlayBar';
 import { ProjectName } from './components/ProjectName';
@@ -39,6 +40,8 @@ export function App() {
   const [name, setName] = useState(initial.name);
   const [files, setFiles] = useState<SourceFile[]>(initial.files);
   const [active, setActive] = useState(initial.active);
+  // 標準ライブラリは普段タブに出さず、＋ メニューから開いたときだけ表示する（裏では常に読み込む）
+  const [showPrelude, setShowPrelude] = useState(initial.active === PRELUDE);
   const [view, setView] = useState<View>(initial.view);
   const [history, setHistory] = useState<Snapshot[]>(initial.history);
   const [graph, setGraph] = useState<GraphStyle>(initial.graph);
@@ -378,15 +381,65 @@ export function App() {
   const renameFile = (old: string) => {
     const name = askName('ファイルの新しい名前', old);
     if (!name) return;
-    setFiles((fs) => fs.map((f) => (f.name === old ? { ...f, name } : f)));
+    setFiles((fs) =>
+      fs.map((f) => {
+        const nextName = f.name === old ? name : f.name;
+        const nextImports = f.imports?.map((imp) => (imp === old ? name : imp));
+        return { ...f, name: nextName, ...(nextImports ? { imports: nextImports } : {}) };
+      }),
+    );
     if (active === old) setActive(name);
   };
 
+  const openPrelude = () => {
+    setFiles((fs) => (fs.some((f) => f.name === PRELUDE) ? fs : [...fs, { name: PRELUDE, rows: PRELUDE_ROWS() }]));
+    setShowPrelude(true);
+    setActive(PRELUDE);
+    setFocusId(null);
+  };
+
   const deleteFile = (name: string) => {
+    // 標準ライブラリは削除せずタブを閉じるだけ（定義は引き続き裏で使える）
+    if (name === PRELUDE) {
+      setShowPrelude(false);
+      if (active === PRELUDE) {
+        const next = files.find((f) => f.name !== PRELUDE);
+        if (next) setActive(next.name);
+      }
+      return;
+    }
     if (!confirm(`ファイル "${name}" を削除しますか？`)) return;
-    const rest = files.filter((f) => f.name !== name);
+    const rest = files
+      .filter((f) => f.name !== name)
+      .map((f) => {
+        if (!f.imports?.includes(name)) return f;
+        const next = f.imports.filter((imp) => imp !== name);
+        return { ...f, imports: next.length > 0 ? next : undefined };
+      });
     setFiles(rest);
-    setActive(rest[0].name);
+    const next = rest.find((f) => f.name !== PRELUDE) ?? rest[0];
+    if (next) setActive(next.name);
+  };
+
+  const addImport = (target: string) => {
+    setFiles((fs) =>
+      fs.map((f) => {
+        if (f.name !== activeFile.name) return f;
+        const cur = f.imports ?? [];
+        if (cur.includes(target)) return f;
+        return { ...f, imports: [...cur, target] };
+      }),
+    );
+  };
+
+  const removeImport = (target: string) => {
+    setFiles((fs) =>
+      fs.map((f) => {
+        if (f.name !== activeFile.name || !f.imports) return f;
+        const next = f.imports.filter((imp) => imp !== target);
+        return { ...f, imports: next.length > 0 ? next : undefined };
+      }),
+    );
   };
 
   const resetPrelude = () => {
@@ -584,13 +637,14 @@ export function App() {
             </button>
           </div>
           <FileTabs
-            files={files}
+            files={showPrelude ? files : files.filter((f) => f.name !== PRELUDE)}
             active={activeFile.name}
             onSelect={(name) => {
               setActive(name);
               setFocusId(null);
             }}
             onAdd={addFile}
+            onOpenPrelude={openPrelude}
             onSamples={addSamples}
             onRename={renameFile}
             onDelete={deleteFile}
@@ -625,6 +679,20 @@ export function App() {
           focusId={focusId}
           words={program.words}
           readOnly={snap !== null}
+          header={
+            activeFile.name !== PRELUDE ? (
+              <ImportBar
+                imports={activeFile.imports ?? []}
+                candidates={files
+                  .map((f) => f.name)
+                  .filter((n) => n !== activeFile.name && n !== PRELUDE && !(activeFile.imports ?? []).includes(n))}
+                errors={program.importErrors}
+                readOnly={snap !== null}
+                onAdd={addImport}
+                onRemove={removeImport}
+              />
+            ) : undefined
+          }
           onChange={(id, latex) => updateRows((rs) => rs.map((r) => (r.id === id ? { ...r, latex } : r)))}
           onInsertAfter={insertAfter}
           onDelete={deleteRow}

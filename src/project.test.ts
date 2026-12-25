@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { decodeHistory, encodeHistory, fileBase, nameFromFile, newProject, parseProject, sanitizeProjectName, type Snapshot } from './project';
+import { buildProgram, PRELUDE } from './engine/program';
+import { decodeHistory, encodeHistory, fileBase, nameFromFile, newProject, parseProject, PRELUDE_ROWS, sanitizeProjectName, type Snapshot } from './project';
 
 describe('プロジェクトの名前', () => {
   it('保存した名前を読み込む（日本語・空白も使える）', () => {
@@ -72,5 +73,23 @@ describe('プロジェクトの名前', () => {
     const recovered = decodeHistory(broken);
     expect(recovered.length).toBe(5 + (history.length - 26));
     expect(recovered[recovered.length - 1]).toEqual(history[history.length - 1]);
+  });
+
+  it('標準ライブラリの全関数がエラーなく計算できる', () => {
+    const prelude = { name: PRELUDE, rows: PRELUDE_ROWS() };
+    const evalOne = (latex: string) => {
+      const p = buildProgram([prelude, { name: 'main', rows: [{ id: 'm', latex, color: '#000' }] }], 'main');
+      const r = p.results.get('m');
+      if (!r || r.status !== 'value') throw new Error(JSON.stringify(r));
+      return r.values[0] as number;
+    };
+    expect(evalOne('\\operatorname{atan}_{2}(1,0)')).toBeCloseTo(Math.PI / 2, 10);
+    expect(evalOne('\\operatorname{fract}(2.75)')).toBeCloseTo(0.75, 10);
+    expect(evalOne('\\operatorname{sech}(0)')).toBeCloseTo(1, 10);
+    expect(evalOne('\\operatorname{csch}(1)')).toBeCloseTo(1 / Math.sinh(1), 10);
+    expect(evalOne('\\operatorname{coth}(1)')).toBeCloseTo(1 / Math.tanh(1), 10);
+    expect(evalOne('\\operatorname{arcsec}(2)')).toBeCloseTo(Math.PI / 3, 10);
+    expect(evalOne('\\operatorname{arccsc}(2)')).toBeCloseTo(Math.PI / 6, 10);
+    expect(evalOne('\\operatorname{arccot}(0)')).toBeCloseTo(Math.PI / 2, 10);
   });
 });

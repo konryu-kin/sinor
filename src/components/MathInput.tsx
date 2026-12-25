@@ -26,7 +26,6 @@ interface Props {
 const BASE_SHORTCUTS: Record<string, string> = {
   where: '\\operatorname{where}',
   for: '\\operatorname{for}',
-  import: '\\operatorname{import}',
   cases: '\\begin{cases}#?&#?\\\\#?&#?\\end{cases}',
   otherwise: '\\operatorname{otherwise}',
   floor: '\\operatorname{floor}',

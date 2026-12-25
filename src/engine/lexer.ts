@@ -7,7 +7,7 @@ export type Token =
   | { t: 'id'; v: string } // 1文字の変数名（x, y, a ...）
   | { t: 'cmd'; v: string } // \sin, \frac などのコマンド（\ を除いた名前）
   | { t: 'sym'; v: string } // + - * / ^ _ = < > <= >= != ( ) [ ] { } , : ! | ... labs rabs lbrace rbrace
-  | { t: 'kw'; v: 'where' | 'for' | 'import' } // パーサーが文字の並びから作るキーワード
+  | { t: 'kw'; v: 'where' | 'for' } // パーサーが文字の並びから作るキーワード
   | { t: 'eof' };
 
 export class LatexError extends Error {}

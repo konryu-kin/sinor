@@ -15,6 +15,8 @@ interface Props {
   focusId: string | null;
   words: string[];
   readOnly?: boolean;
+  // 1行目の直前に置く要素（import バーなど。式と一緒にスクロールする）
+  header?: React.ReactNode;
   onChange: (id: string, latex: string) => void;
   onInsertAfter: (id: string) => void;
   onDelete: (id: string) => void;
@@ -58,6 +60,7 @@ export function ExpressionList(props: Props) {
 
   return (
     <div className="expr-list">
+      {props.header}
       {props.rows.map((row, i) => {
         const folder = folders[i];
         // 閉じたフォルダーの中身は出さない（行番号は飛ぶ）

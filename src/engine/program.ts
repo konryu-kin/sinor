@@ -113,6 +113,8 @@ export function computableRows(rows: Row[]): Row[] {
 export interface SourceFile {
   name: string;
   rows: Row[];
+  // 定義を読み込む別ファイルの名前（UI の import チップで管理）
+  imports?: string[];
 }
 
 // 標準ライブラリのファイル名。どのファイルからも自動で読み込まれる
@@ -229,6 +231,8 @@ export interface Program {
   words: string[];
   // import で読み込んだファイル
   imports: string[];
+  // import チップごとのエラー（循環 import・存在しないファイルなど）
+  importErrors: Map<string, string>;
   // 3次元として組み立てたか
   space: boolean;
 }
@@ -273,6 +277,7 @@ export function buildProgram(sourceFiles: SourceFile[], activeName: string, opti
     shaderError: null,
     words: [],
     imports: [],
+    importErrors: new Map(),
     space: !!options.space,
   };
   const reserved = program.space ? RESERVED_3D : RESERVED;
@@ -285,8 +290,8 @@ export function buildProgram(sourceFiles: SourceFile[], activeName: string, opti
   for (const f of files) for (const r of f.rows) definedWords(r.latex).forEach((w) => words.add(w));
   program.words = [...words];
 
-  // 2. パース。import をたどって、読み込むファイルの順番（優先度の低い順）を決める
-  const parsedFiles = new Map<string, { parsed: Parsed[]; imports: { file: string; rowId: string }[] }>();
+  // 2. パース。各ファイルの imports をたどって、読み込むファイルの順番（優先度の低い順）を決める
+  const parsedFiles = new Map<string, Parsed[]>();
   const parseFile = (f: SourceFile, report: boolean) => {
     if (parsedFiles.has(f.name)) return parsedFiles.get(f.name)!;
     const out = parseRows(f, report ? results : null);
@@ -296,30 +301,28 @@ export function buildProgram(sourceFiles: SourceFile[], activeName: string, opti
 
   const order: string[] = [];
   const visiting = new Set<string>();
-  const visit = (name: string, fromRow: string | null) => {
+  const visit = (name: string, fromActive: boolean) => {
     if (order.includes(name)) return;
     const f = byName.get(name);
     if (!f) {
-      if (fromRow) results.set(fromRow, { status: 'error', message: `ファイル "${name}" がありません` });
+      if (fromActive) program.importErrors.set(name, `ファイル "${name}" がありません`);
       return;
     }
     if (visiting.has(name)) {
-      if (fromRow) results.set(fromRow, { status: 'error', message: `"${name}" の import が循環しています` });
+      if (fromActive) program.importErrors.set(name, `"${name}" の import が循環しています`);
       return;
     }
     visiting.add(name);
-    const p = parseFile(f, name === activeName);
-    for (const imp of p.imports) {
-      visit(imp.file, name === activeName ? imp.rowId : null);
-      if (name === activeName && !results.has(imp.rowId)) {
-        results.set(imp.rowId, { status: 'definition', message: `${imp.file} の定義を読み込みます` });
-      }
+    parseFile(f, name === activeName);
+    for (const imp of f.imports ?? []) {
+      if (imp === PRELUDE) continue;
+      visit(imp, name === activeName);
     }
     visiting.delete(name);
     order.push(name);
   };
-  if (activeName !== PRELUDE && byName.has(PRELUDE)) visit(PRELUDE, null);
-  visit(activeName, null);
+  if (activeName !== PRELUDE && byName.has(PRELUDE)) visit(PRELUDE, false);
+  visit(activeName, false);
   program.imports = order.filter((n) => n !== activeName);
 
   // 3. 定義を集める。後のファイル（優先度が高い）の定義は前のファイルの定義を上書きする
@@ -330,7 +333,7 @@ export function buildProgram(sourceFiles: SourceFile[], activeName: string, opti
   for (const name of order) {
     const isActive = name === activeName;
     const fnsHere = new Set<string>();
-    for (const p of parsedFiles.get(name)!.parsed) {
+    for (const p of parsedFiles.get(name)!) {
       try {
         const handled = collectDefinition(p, fns, vars, subEntries, fnsHere, reserved);
         if (!handled && isActive) others.push(p);
@@ -529,12 +532,8 @@ function errorMessage(e: unknown): string {
 }
 
 // ファイルの全行をパースする
-function parseRows(
-  file: SourceFile,
-  results: Map<string, RowResult> | null,
-): { parsed: Parsed[]; imports: { file: string; rowId: string }[] } {
+function parseRows(file: SourceFile, results: Map<string, RowResult> | null): Parsed[] {
   const parsed: Parsed[] = [];
-  const imports: { file: string; rowId: string }[] = [];
 
   for (const row of file.rows) {
     if (row.latex.trim() === '') {
@@ -544,21 +543,16 @@ function parseRows(
     try {
       const stmts = parseRowStatements(row.latex);
       if (stmts.length === 1) {
-        const stmt = stmts[0];
-        if (stmt.kind === 'import') {
-          imports.push({ file: stmt.file, rowId: row.id });
-          continue;
-        }
-        parsed.push({ row, file: file.name, stmt: applyWhere(stmt) });
+        parsed.push({ row, file: file.name, stmt: applyWhere(stmts[0]) });
       } else {
-        const group = stmts.map((s) => applyWhere(s as ExprStatement));
+        const group = stmts.map((s) => applyWhere(s));
         parsed.push({ row, file: file.name, stmt: group[0], group });
       }
     } catch (e) {
       results?.set(row.id, { status: 'error', message: errorMessage(e) });
     }
   }
-  return { parsed, imports };
+  return parsed;
 }
 
 // 式に含まれる変数名を集める（where の依存順解決に使う）

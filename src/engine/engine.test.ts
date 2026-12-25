@@ -771,10 +771,8 @@ describe('ファイル分割', () => {
     { name: 'lib', rows: [{ id: 'l1', latex: 'r=5', color: '#000' }] },
     {
       name: 'main',
-      rows: [
-        { id: 'm1', latex: 'import lib', color: '#000' },
-        { id: 'm2', latex: '\\operatorname{sq}(r)', color: '#000' },
-      ],
+      imports: ['lib'],
+      rows: [{ id: 'm2', latex: '\\operatorname{sq}(r)', color: '#000' }],
     },
   ];
   it('import と標準ライブラリ', () => {
@@ -783,7 +781,25 @@ describe('ファイル分割', () => {
     expect(p.imports).toEqual(['prelude', 'lib']);
   });
   it('import しないと使えない', () => {
-    const p = buildProgram([files[0], files[1], { name: 'main', rows: [files[2].rows[1]] }], 'main');
+    const p = buildProgram([files[0], files[1], { name: 'main', rows: files[2].rows }], 'main');
     expect(p.results.get('m2')!.status).toBe('error');
+  });
+  it('循環 import は importErrors に報告される', () => {
+    const p = buildProgram(
+      [
+        { name: 'main', imports: ['lib'], rows: [] },
+        { name: 'lib', imports: ['main'], rows: [] },
+      ],
+      'main',
+    );
+    expect(p.importErrors.size).toBe(0);
+    const pSelf = buildProgram([{ name: 'main', imports: ['main'], rows: [] }], 'main');
+    expect(pSelf.importErrors.has('main')).toBe(true);
+  });
+  it('標準ライブラリの atan_2(y, x)', () => {
+    const def = '\\operatorname{atan}_{2}\\left(y,x\\right)=\\arg\\left(x+iy\\right)';
+    expect(value(def, '\\operatorname{atan}_{2}(1,0)')).toBeCloseTo(Math.PI / 2, 10);
+    expect(value(def, '\\operatorname{atan}_{2}(0,-1)')).toBeCloseTo(Math.PI, 10);
+    expect(value(def, '\\operatorname{atan}_{2}(-1,0)')).toBeCloseTo(-Math.PI / 2, 10);
   });
 });

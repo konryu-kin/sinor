@@ -196,13 +196,14 @@ const toRows = (items: (string | [string, boolean, RowInterpret?])[]): Row[] =>
 // 標準ライブラリ。photon の式で書かれていて、ユーザーが自由に書き換えられる
 export const PRELUDE_ROWS = (): Row[] =>
   toRows([
-    '\\operatorname{lerp}\\left(a,b,s\\right)=a+\\left(b-a\\right)s',
-    '\\operatorname{clamp}\\left(v,a,b\\right)=\\min\\left(\\max\\left(v,a\\right),b\\right)',
-    '\\operatorname{fract}\\left(v\\right)=v-\\operatorname{floor}\\left(v\\right)',
-    '\\operatorname{smoothstep}\\left(a,b,v\\right)=s^{2}\\left(3-2s\\right)\n\\operatorname{where}s=\\operatorname{clamp}\\left(\\frac{v-a}{b-a},0,1\\right)',
-    '\\operatorname{hypot}\\left(a,b\\right)=\\sqrt{a^{2}+b^{2}}',
-    '\\operatorname{sinc}\\left(v\\right)=\\frac{\\sin v}{v}',
-    '\\operatorname{midi}\\left(n\\right)=440\\cdot2^{\\frac{n-69}{12}}',
+    '\\operatorname{atan}_{2}\\left(y,x\\right)=\\arg\\left(x+iy\\right)',
+    '\\operatorname{fract}\\left(x\\right)=x-\\operatorname{floor}\\left(x\\right)',
+    '\\operatorname{sech}\\left(x\\right)=\\frac{1}{\\cosh x}',
+    '\\operatorname{csch}\\left(x\\right)=\\frac{1}{\\sinh x}',
+    '\\operatorname{coth}\\left(x\\right)=\\frac{1}{\\tanh x}',
+    '\\operatorname{arcsec}\\left(x\\right)=\\arccos\\left(\\frac{1}{x}\\right)',
+    '\\operatorname{arccsc}\\left(x\\right)=\\arcsin\\left(\\frac{1}{x}\\right)',
+    '\\operatorname{arccot}\\left(x\\right)=\\frac{\\pi}{2}-\\arctan x',
   ]);
 
 const SAMPLE_ROWS = (): Row[] =>
@@ -215,7 +216,7 @@ const SAMPLE_ROWS = (): Row[] =>
     '\\left(n,a_{n}\\right)\\text{ for }n=\\left[0...6\\right]',
     '\\left(3\\cos t,2\\sin3t\\right)\\operatorname{for}0\\le t\\le2\\pi',
     ['0.3\\sin\\left(x\\right)\\sin\\left(y\\right)+0.3', true],
-    ['\\left(\\operatorname{midi}\\left(57+12\\left\\{\\sin\\left(\\pi t\\right)>0:1,0\\right\\}\\right),0.2\\right)', true, 'tone'],
+    ['\\left(220\\cdot2^{\\left\\{\\sin\\left(\\pi t\\right)>0:1,0\\right\\}},0.2\\right)', true, 'tone'],
   ]);
 
 export function newProject(): Project {
@@ -299,10 +300,16 @@ export function parseProject(text: string, fileName?: string): Project {
     };
   }
 
-  const files: SourceFile[] = data.files.map((f: { name?: unknown; rows?: unknown }, i: number) => ({
-    name: sanitizeName(String(f.name ?? `file${i + 1}`)) || `file${i + 1}`,
-    rows: parseRows(f.rows),
-  }));
+  const files: SourceFile[] = data.files.map((f: { name?: unknown; rows?: unknown; imports?: unknown }, i: number) => {
+    const imps = Array.isArray(f.imports)
+      ? [...new Set(f.imports.map((s) => sanitizeName(String(s))).filter((s) => s && s !== PRELUDE))]
+      : [];
+    return {
+      name: sanitizeName(String(f.name ?? `file${i + 1}`)) || `file${i + 1}`,
+      rows: parseRows(f.rows),
+      ...(imps.length > 0 ? { imports: imps } : {}),
+    };
+  });
   if (files.length === 0) files.push({ name: 'main', rows: [] });
   const active = files.some((f) => f.name === data.active) ? data.active : files[0].name;
   const history = decodeHistory(data.history);

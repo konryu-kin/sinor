@@ -6,6 +6,7 @@ interface Props {
   active: string;
   onSelect: (name: string) => void;
   onAdd: () => void;
+  onOpenPrelude: () => void;
   onSamples: () => void;
   onRename: (name: string) => void;
   onDelete: (name: string) => void;
@@ -86,10 +87,10 @@ export function FileTabs(p: Props) {
           title={f.name === PRELUDE ? 'どのファイルからも自動で読み込まれる定義' : 'ダブルクリックで名前を変更'}
         >
           {f.name === PRELUDE ? '標準ライブラリ' : f.name}
-          {f.name !== PRELUDE && f.name === p.active && p.files.length > 2 && (
+          {f.name === p.active && (f.name === PRELUDE || p.files.filter((x) => x.name !== PRELUDE).length > 1) && (
             <button
               className="tab-close"
-              title="このファイルを削除"
+              title={f.name === PRELUDE ? 'このタブを閉じる（定義は引き続き使えます）' : 'このファイルを削除'}
               onClick={(e) => {
                 e.stopPropagation();
                 p.onDelete(f.name);
@@ -115,23 +116,44 @@ export function FileTabs(p: Props) {
       {menuOpen && (
         <div className="tab-add-menu" role="menu">
           <button
+            className="tab-add-primary"
             role="menuitem"
             onClick={() => {
               setMenuOpen(false);
               p.onAdd();
             }}
           >
-            新しいファイル
+            ＋ 新しいファイル
           </button>
-          <button
-            role="menuitem"
-            onClick={() => {
-              setMenuOpen(false);
-              p.onSamples();
-            }}
-          >
-            サンプルを開く
-          </button>
+          <div className="tab-add-group">
+            <div className="tab-add-group-label">組み込みのファイルを開く</div>
+            <button
+              role="menuitem"
+              onClick={() => {
+                setMenuOpen(false);
+                p.onOpenPrelude();
+              }}
+            >
+              <svg width="13" height="13" viewBox="0 0 16 16" aria-hidden="true">
+                <path d="M3.5 2.5 H9.5 L12.5 5.5 V13.5 H3.5 Z" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinejoin="round" />
+                <path d="M9.5 2.5 V5.5 H12.5" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinejoin="round" />
+              </svg>
+              <span>標準ライブラリ</span>
+            </button>
+            <button
+              role="menuitem"
+              onClick={() => {
+                setMenuOpen(false);
+                p.onSamples();
+              }}
+            >
+              <svg width="13" height="13" viewBox="0 0 16 16" aria-hidden="true">
+                <path d="M3.5 2.5 H9.5 L12.5 5.5 V13.5 H3.5 Z" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinejoin="round" />
+                <path d="M9.5 2.5 V5.5 H12.5" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinejoin="round" />
+              </svg>
+              <span>サンプル</span>
+            </button>
+          </div>
         </div>
       )}
     </div>

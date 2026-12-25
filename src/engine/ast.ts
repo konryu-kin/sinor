@@ -48,18 +48,16 @@ export type ForClause =
   | { kind: 'list'; name: string; list: ListSpec }
   | { kind: 'range'; name: string; lo: Node; hi: Node };
 
-export type Statement =
-  | {
-      kind: 'expr';
-      // 最上位の比較の連鎖。比較がなければ items は1つで ops は空
-      items: Node[];
-      ops: CmpOp[];
-      wheres: { name: string; value: Node }[];
-      fors: ForClause[];
-      // 右辺がカンマで区切った列のとき（b_n = 1, 2, 3, ..., 10）。items[1] はその最初の項
-      rhsList?: ListSpec;
-    }
-  | { kind: 'import'; file: string };
+export type Statement = {
+  kind: 'expr';
+  // 最上位の比較の連鎖。比較がなければ items は1つで ops は空
+  items: Node[];
+  ops: CmpOp[];
+  wheres: { name: string; value: Node }[];
+  fors: ForClause[];
+  // 右辺がカンマで区切った列のとき（b_n = 1, 2, 3, ..., 10）。items[1] はその最初の項
+  rhsList?: ListSpec;
+};
 
 export const num = (v: number): Node => ({ k: 'num', v });
 export const bin = (op: '+' | '-' | '*' | '/' | '^', a: Node, b: Node): Node => ({ k: 'bin', op, a, b });

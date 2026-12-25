@@ -208,7 +208,6 @@ export function MetaPanel(p: Props) {
             <dd>
               描画 {counts.plot} / 定義 {counts.definition}
               {counts.error + runtimeErrors > 0 && <span className="meta-err"> / 問題 {counts.error + runtimeErrors}</span>}
-              {p.program.imports.length > 0 && <span className="meta-hint"> 読み込み: {p.program.imports.join(', ')}</span>}
             </dd>
           </div>
           {p.stats?.fieldMode && !p.stats.fieldNote && (

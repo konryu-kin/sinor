@@ -97,13 +97,14 @@ input {
 }
 
 .right {
+  position: relative;
   display: flex;
   flex-direction: column;
   min-width: 0;
   /* グリッドの中で中身の高さに引き伸ばされないようにして、式の一覧だけをスクロールさせる */
   min-height: 0;
   overflow: hidden;
-  background: var(--panel);
+  background: var(--bg);
 }
 
 .graph {
@@ -657,18 +658,34 @@ math-field:focus-within::part(virtual-keyboard-toggle) {
 }
 
 .subbar {
+  position: absolute;
+  top: 44px;
+  left: 0;
+  right: 0;
+  z-index: 5;
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 8px 16px 8px 48px;
+  padding: 8px 16px 14px 48px;
   font-size: 11px;
   color: var(--muted);
-  background: var(--bg);
+  background: linear-gradient(
+    to bottom,
+    color-mix(in srgb, var(--bg) 96%, transparent) 0%,
+    color-mix(in srgb, var(--bg) 72%, transparent) 58%,
+    transparent 100%
+  );
+  pointer-events: none;
+}
+
+.subbar + .expr-list {
+  padding-top: 30px;
 }
 
 .subbar button,
 .timelapse button,
 .play-bar button {
+  pointer-events: auto;
   background: var(--bg);
   border: 1px solid var(--border);
   border-radius: 6px;
@@ -1191,10 +1208,11 @@ body.resizing-y * {
   top: calc(100% + 4px);
   right: 0;
   z-index: 20;
-  min-width: 140px;
+  min-width: 184px;
   display: flex;
   flex-direction: column;
   padding: 4px;
+  gap: 4px;
   background: var(--bg);
   border: 1px solid var(--border);
   border-radius: 8px;
@@ -1216,6 +1234,55 @@ body.resizing-y * {
 .tab-add-menu button:hover {
   background: var(--focus-bg);
   color: var(--strong);
+}
+
+.tab-add-primary {
+  font-weight: 600;
+  color: var(--strong) !important;
+}
+
+.tab-add-group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 5px 4px 4px;
+  border-radius: 6px;
+  background: var(--bar);
+}
+
+.tab-add-group-label {
+  padding: 1px 6px 5px;
+  font-size: 10px;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+  opacity: 0.78;
+  user-select: none;
+  cursor: default;
+}
+
+.tab-add-group button {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 8px;
+  font-size: 12.5px;
+  color: var(--strong);
+  background: var(--bg);
+  border: 1px solid color-mix(in srgb, var(--border) 75%, transparent);
+}
+
+.tab-add-group button svg {
+  color: var(--muted);
+  flex-shrink: 0;
+}
+
+.tab-add-group button:hover {
+  background: var(--bg);
+  border-color: var(--accent);
+}
+
+.tab-add-group button:hover svg {
+  color: var(--accent-text);
 }
 
 /* 解釈に合わせた行のバッジ（Soft Tinted: 角丸＋淡い背景） */
@@ -1448,6 +1515,135 @@ body.resizing-y * {
 
 .view-num-field input:focus {
   border-color: var(--accent);
+}
+
+/* 1行目の前の import チップバー */
+.import-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 6px 16px 6px 48px;
+  background: var(--bg);
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
+  font-family: var(--mono);
+  font-size: 12px;
+}
+
+.import-label {
+  color: var(--muted);
+  user-select: none;
+}
+
+.import-chips {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.import-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 7px;
+  border-radius: 999px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  color: var(--strong);
+  font-size: 11.5px;
+}
+
+.import-chip.error {
+  border-color: var(--error);
+  color: var(--error);
+  background: color-mix(in srgb, var(--error) 10%, transparent);
+}
+
+.import-chip-del {
+  border: none;
+  background: none;
+  color: var(--muted);
+  cursor: pointer;
+  padding: 0 1px;
+  line-height: 1;
+  font-size: 13px;
+}
+
+.import-chip-del:hover {
+  color: var(--error);
+}
+
+.import-add-wrap {
+  position: relative;
+}
+
+.import-add {
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  border: 1px dashed var(--border);
+  background: transparent;
+  color: var(--muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  font-size: 14px;
+  line-height: 1;
+}
+
+.import-add:hover {
+  border-color: var(--accent);
+  color: var(--strong);
+  background: var(--bg);
+}
+
+.import-menu {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  z-index: 20;
+  min-width: 150px;
+  display: flex;
+  flex-direction: column;
+  padding: 4px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.16);
+}
+
+.import-menu button {
+  text-align: left;
+  padding: 5px 10px;
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--text);
+  background: none;
+  border: none;
+  border-radius: 5px;
+  cursor: pointer;
+}
+
+.import-menu button:hover {
+  background: var(--focus-bg);
+  color: var(--strong);
+}
+
+.import-empty {
+  padding: 6px 10px;
+  font-family: var(--sans);
+  font-size: 11.5px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.import-err-msg {
+  font-family: var(--sans);
+  font-size: 11.5px;
+  color: var(--error);
 }
 
 /* メタ情報の中で開く表示設定は、スクロールの中で切れないようにその場に広げる */
