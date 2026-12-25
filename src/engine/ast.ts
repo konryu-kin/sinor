@@ -53,14 +53,12 @@ export type Statement =
       // 最上位の比較の連鎖。比較がなければ items は1つで ops は空
       items: Node[];
       ops: CmpOp[];
-      withs: { name: string; value: Node }[];
+      wheres: { name: string; value: Node }[];
       fors: ForClause[];
       // 右辺がカンマで区切った列のとき（b_n = 1, 2, 3, ..., 10）。items[1] はその最初の項
       rhsList?: ListSpec;
     }
-  | { kind: 'import'; file: string }
-  // 行頭が with / for の行は、前の行の続きとして扱う
-  | { kind: 'continuation' };
+  | { kind: 'import'; file: string };
 
 export const num = (v: number): Node => ({ k: 'num', v });
 export const bin = (op: '+' | '-' | '*' | '/' | '^', a: Node, b: Node): Node => ({ k: 'bin', op, a, b });
@@ -103,7 +101,7 @@ export function boundVar(n: Node): string | null {
   return null;
 }
 
-// 変数を置き換えた新しい木を作る（with や for で使う）。
+// 変数を置き換えた新しい木を作る（where や for で使う）。
 // shadow に含まれる名前（関数の引数など）は置き換えない。
 export function substitute(n: Node, map: Map<string, Node>, shadow: string[] = []): Node {
   const s = (c: Node) => substitute(c, map, shadow);

@@ -1,6 +1,6 @@
 // 入力された全行をまとめて「プログラム」にする。
 //   1. ファイルの import をたどり、使う行を集める
-//   2. 各行をパースする（行頭が with / for の行は前の行の続き）
+//   2. 各行をパースする（1行の中で改行された式もそのまま読む）
 //   3. 定義（f(x)=…, a=…, a_{n}=…）を集める
 //   4. 残りの行を「何を描くか」に分類する（陽関数、陰関数、点、色、音 …）
 //   5. 描画する式をコンパイルする
@@ -478,73 +478,80 @@ function errorMessage(e: unknown): string {
   return String(e);
 }
 
-// ファイルの全行をパースする。行頭が with / for の行は、前の行の続きとしてつなげる
+// ファイルの全行をパースする
 function parseRows(
   file: SourceFile,
   results: Map<string, RowResult> | null,
 ): { parsed: Parsed[]; imports: { file: string; rowId: string }[] } {
   const parsed: Parsed[] = [];
   const imports: { file: string; rowId: string }[] = [];
-  // 続きの行をまとめた「論理行」
-  const logical: { row: Row; latex: string; extra: string[] }[] = [];
-  const kinds = new Map<string, Statement['kind'] | 'error'>();
 
   for (const row of file.rows) {
     if (row.latex.trim() === '') {
       results?.set(row.id, { status: 'empty' });
       continue;
     }
-    let kind: Statement['kind'] | 'error';
     try {
-      const s = parseStatement(row.latex);
-      kind = s.kind;
-      if (s.kind === 'import') imports.push({ file: s.file, rowId: row.id });
-    } catch {
-      // 単独ではパースできなくても、続きの行と合わせれば正しいことがあるので、ここでは保留
-      kind = 'error';
-    }
-    kinds.set(row.id, kind);
-    if (kind === 'continuation') {
-      const parent = logical[logical.length - 1];
-      if (!parent) {
-        results?.set(row.id, { status: 'error', message: 'with / for の前に式がありません' });
+      const stmt = parseStatement(row.latex);
+      if (stmt.kind === 'import') {
+        imports.push({ file: stmt.file, rowId: row.id });
         continue;
       }
-      parent.latex += ' ' + row.latex;
-      parent.extra.push(row.id);
-      continue;
-    }
-    if (kind === 'import') continue;
-    logical.push({ row, latex: row.latex, extra: [] });
-  }
-
-  for (const l of logical) {
-    try {
-      const stmt = parseStatement(l.latex);
-      if (stmt.kind !== 'expr') continue;
-      parsed.push({ row: l.row, file: file.name, stmt: applyWith(stmt) });
-      for (const id of l.extra) results?.set(id, { status: 'definition', message: '↑ 前の式の続き' });
+      parsed.push({ row, file: file.name, stmt: applyWhere(stmt) });
     } catch (e) {
-      results?.set(l.row.id, { status: 'error', message: errorMessage(e) });
-      for (const id of l.extra) results?.set(id, { status: 'definition', message: '↑ 前の式の続き' });
+      results?.set(row.id, { status: 'error', message: errorMessage(e) });
     }
   }
   return { parsed, imports };
 }
 
-// with の定義を式に埋め込む。関数の引数と同じ名前は置き換えない
-function applyWith(stmt: ExprStatement): ExprStatement {
-  if (stmt.withs.length === 0) return stmt;
-  const map = new Map<string, Node>();
-  for (const w of stmt.withs) map.set(w.name, substitute(w.value, map));
+// 式に含まれる変数名を集める（where の依存順解決に使う）
+function collectVars(n: Node, out: Set<string>) {
+  if (n.k === 'var') {
+    out.add(n.name);
+    return;
+  }
+  for (const ch of children(n)) collectVars(ch, out);
+}
+
+// where の定義を式に埋め込む。書く順番に関係なく相互に参照でき、循環していればエラー。
+// 関数の引数と同じ名前は置き換えない
+function applyWhere(stmt: ExprStatement): ExprStatement {
+  if (stmt.wheres.length === 0) return stmt;
+  const defs = new Map<string, Node>();
+  for (const w of stmt.wheres) {
+    if (defs.has(w.name)) throw new CompileError(`where で "${w.name}" が2回定義されています`);
+    defs.set(w.name, w.value);
+  }
+  const resolved = new Map<string, Node>();
+  const visiting = new Set<string>();
+  const resolve = (name: string): Node => {
+    const cached = resolved.get(name);
+    if (cached) return cached;
+    if (visiting.has(name)) throw new CompileError(`where の定義 "${name}" が循環しています`);
+    visiting.add(name);
+    const body = defs.get(name)!;
+    const used = new Set<string>();
+    collectVars(body, used);
+    const deps = new Map<string, Node>();
+    for (const v of used) {
+      if (defs.has(v)) deps.set(v, resolve(v));
+    }
+    const out = deps.size > 0 ? substitute(body, deps) : body;
+    visiting.delete(name);
+    resolved.set(name, out);
+    return out;
+  };
+  for (const name of defs.keys()) resolve(name);
+
   const lhs = stmt.items[0];
   const shadow =
     stmt.ops.length === 1 && stmt.ops[0] === '=' && lhs.k === 'apply'
       ? [...(lhs.sub ?? []), ...(lhs.args ?? [])].flatMap((a) => (a.k === 'var' ? [a.name] : []))
       : [];
-  const items = stmt.items.map((n, i) => (i === 0 && shadow.length ? n : substitute(n, map, shadow)));
-  // 右辺が列なら、列のすべての項に with を入れる
-  const rhsList = stmt.rhsList && { ...stmt.rhsList, items: stmt.rhsList.items.map((n) => substitute(n, map, shadow)) };
+  const items = stmt.items.map((n, i) => (i === 0 && shadow.length ? n : substitute(n, resolved, shadow)));
+  // 右辺が列なら、列のすべての項に where を入れる
+  const rhsList = stmt.rhsList && { ...stmt.rhsList, items: stmt.rhsList.items.map((n) => substitute(n, resolved, shadow)) };
   return rhsList ? { ...stmt, items, rhsList } : { ...stmt, items };
 }
 

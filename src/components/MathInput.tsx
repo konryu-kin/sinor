@@ -2,7 +2,7 @@
 // math-field は自分で状態を持つ Web Component なので、React からは作成と値の同期だけ行う。
 
 import { MathfieldElement } from 'mathlive';
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 interface Props {
   value: string;
@@ -19,9 +19,11 @@ interface Props {
 // photon 独自のキーワード・命令の入力補助。
 // \text{…} にすると後ろに打つ文字まで文章モードになってしまうので、\operatorname{…} を使う
 const BASE_SHORTCUTS: Record<string, string> = {
-  with: '\\operatorname{with}',
+  where: '\\operatorname{where}',
   for: '\\operatorname{for}',
   import: '\\operatorname{import}',
+  cases: '\\begin{cases}#?&#?\\\\#?&#?\\end{cases}',
+  otherwise: '\\operatorname{otherwise}',
   floor: '\\operatorname{floor}',
   ceil: '\\operatorname{ceil}',
   round: '\\operatorname{round}',
@@ -102,7 +104,143 @@ function unifySelection(mf: MathfieldElement) {
   for (const b of rest) b.style.display = 'none';
 }
 
+const countCases = (s: string) =>
+  Math.min((s.match(/\\begin\{d?cases\}/g) ?? []).length, (s.match(/\\end\{d?cases\}/g) ?? []).length);
+
+// カーソルが \begin{cases} ... \end{cases} の中にあるか
+function inCases(mf: MathfieldElement): boolean {
+  const total = countCases(mf.value);
+  if (total === 0) return false;
+  const before = mf.getValue(0, mf.position, 'latex');
+  const after = mf.getValue(mf.position, mf.lastOffset, 'latex');
+  return countCases(before) + countCases(after) < total;
+}
+
+// 複数段の式で、各段のインデント段数を決める。
+// 1段目は 0、2段目以降は基本 1 段字下げ。\{ ... \} の中はさらに字下げし、\} で始まる段は戻す
+function lineIndents(lines: string[]): number[] {
+  const out: number[] = [];
+  let brace = 0;
+  for (let i = 0; i < lines.length; i++) {
+    const trimmed = lines[i].trim();
+    const startsClose = /^(?:\\left\.|\\right|\\big[lr]?|\\Big[lr]?)*\s*(?:\\\}|\\rbrace\b|\})/.test(trimmed);
+    const effective = Math.max(0, brace - (startsClose ? 1 : 0));
+    // 閉じ括弧だけの段が最外周に戻ったときはインデント 0、それ以外の2段目以降は最低 1 段字下げ
+    out.push(i === 0 ? 0 : startsClose && effective === 0 ? 0 : Math.max(1, effective));
+    // この段に含まれる \{ と \} の増減を数える
+    const opens = (trimmed.match(/\\\{|\\lbrace\b/g) ?? []).length;
+    const closes = (trimmed.match(/\\\}|\\rbrace\b/g) ?? []).length;
+    brace = Math.max(0, brace + opens - closes);
+  }
+  return out;
+}
+
+// Shift+Enter でカーソル位置で式を前後に分ける。分数や括弧の途中なら分けずに下に空行を足す
+function splitAtCursor(mf: MathfieldElement): [string, string] {
+  const pos = mf.position;
+  const end = mf.lastOffset;
+  if (pos <= 0) return ['', mf.value];
+  if (pos >= end) return [mf.value, ''];
+  const before = mf.getValue(0, pos, 'latex');
+  const after = mf.getValue(pos, end, 'latex');
+  let depth = 0;
+  for (let i = 0; i < before.length; i++) {
+    if (before[i] === '\\') {
+      i++;
+      continue;
+    }
+    if (before[i] === '{') depth++;
+    else if (before[i] === '}') depth--;
+    if (depth < 0) return [mf.value, ''];
+  }
+  return depth === 0 ? [before, after] : [mf.value, ''];
+}
+
+interface FocusReq {
+  index: number;
+  pos: 'start' | 'end';
+  seq: number;
+}
+
 export function MathInput(props: Props) {
+  const lines = props.value.split('\n');
+  const indents = lineIndents(lines);
+  const [focusReq, setFocusReq] = useState<FocusReq | null>(null);
+  const seq = useRef(0);
+  const requestFocus = (index: number, pos: 'start' | 'end') => setFocusReq({ index, pos, seq: ++seq.current });
+
+  const updateLine = (i: number, next: string) => {
+    const copy = [...lines];
+    copy[i] = next;
+    props.onChange(copy.join('\n'));
+  };
+
+  const splitLine = (i: number, before: string, after: string) => {
+    const copy = [...lines];
+    copy.splice(i, 1, before, after);
+    props.onChange(copy.join('\n'));
+    requestFocus(i + 1, 'start');
+  };
+
+  const mergeWithPrev = (i: number, rest: string) => {
+    if (i === 0) {
+      if (lines.length === 1 && rest === '') props.onDeleteEmpty();
+      return;
+    }
+    const copy = [...lines];
+    copy[i - 1] = copy[i - 1] + rest;
+    copy.splice(i, 1);
+    props.onChange(copy.join('\n'));
+    requestFocus(i - 1, 'end');
+  };
+
+  return (
+    <div className={'math-input' + (lines.length > 1 ? ' multiline' : '')}>
+      {lines.map((line, i) => (
+        <MathLine
+          key={i}
+          value={line}
+          indent={indents[i]}
+          focused={props.focused && (focusReq ? focusReq.index === i : i === 0)}
+          focusPos={focusReq && focusReq.index === i ? focusReq.pos : undefined}
+          focusSeq={focusReq && focusReq.index === i ? focusReq.seq : 0}
+          readOnly={props.readOnly}
+          words={props.words}
+          canMoveUp={i > 0}
+          canMoveDown={i < lines.length - 1}
+          onChange={(v) => updateLine(i, v)}
+          onEnter={props.onEnter}
+          onNewLine={(before, after) => splitLine(i, before, after)}
+          onBackspaceStart={(rest) => mergeWithPrev(i, rest)}
+          onMoveUp={() => requestFocus(i - 1, 'end')}
+          onMoveDown={() => requestFocus(i + 1, 'start')}
+          onFocus={props.onFocus}
+        />
+      ))}
+    </div>
+  );
+}
+
+interface LineProps {
+  value: string;
+  indent: number;
+  focused?: boolean;
+  focusPos?: 'start' | 'end';
+  focusSeq: number;
+  readOnly?: boolean;
+  words: string[];
+  canMoveUp: boolean;
+  canMoveDown: boolean;
+  onChange: (latex: string) => void;
+  onEnter: () => void;
+  onNewLine: (before: string, after: string) => void;
+  onBackspaceStart: (rest: string) => void;
+  onMoveUp: () => void;
+  onMoveDown: () => void;
+  onFocus: () => void;
+}
+
+function MathLine(props: LineProps) {
   const host = useRef<HTMLDivElement>(null);
   const field = useRef<MathfieldElement | null>(null);
   // イベントリスナーは1回しか登録しないので、最新の props は ref 経由で読む
@@ -115,18 +253,40 @@ export function MathInput(props: Props) {
     mf.mathVirtualKeyboardPolicy = 'manual';
     mf.addEventListener('input', () => latest.current.onChange(mf.value));
     mf.addEventListener('focus', () => latest.current.onFocus());
-    // capture で MathLive より先に受け取り、Enter と空欄での Backspace を横取りする
+    // capture で MathLive より先に受け取り、Enter / Shift+Enter / 行頭の Backspace を扱う
     mf.addEventListener(
       'keydown',
       (e) => {
         if (e.key === 'Enter') {
           e.preventDefault();
           e.stopPropagation();
-          latest.current.onEnter();
-        } else if (e.key === 'Backspace' && mf.value === '') {
+          if (e.shiftKey) {
+            if (!mf.readOnly) {
+              if (inCases(mf)) {
+                mf.executeCommand('addRowAfter');
+                latest.current.onChange(mf.value);
+              } else {
+                const [before, after] = splitAtCursor(mf);
+                latest.current.onNewLine(before, after);
+              }
+            }
+          } else {
+            latest.current.onEnter();
+          }
+        } else if (e.key === 'Backspace' && mf.selectionIsCollapsed && mf.position === 0 && (mf.value === '' || latest.current.canMoveUp)) {
           e.preventDefault();
           e.stopPropagation();
-          latest.current.onDeleteEmpty();
+          latest.current.onBackspaceStart(mf.value);
+        } else if (e.key === 'ArrowUp' && latest.current.canMoveUp) {
+          const before = mf.position;
+          queueMicrotask(() => {
+            if (mf.position === before) latest.current.onMoveUp();
+          });
+        } else if (e.key === 'ArrowDown' && latest.current.canMoveDown) {
+          const before = mf.position;
+          queueMicrotask(() => {
+            if (mf.position === before) latest.current.onMoveDown();
+          });
         } else if (e.key === '"' && !e.ctrlKey && !e.metaKey && !e.altKey) {
           // 「"」で囲んだ文字をローマン体の名前にする（MathLive の同じキーの動作は英語配列だけなので自前で扱う）
           e.preventDefault();
@@ -178,11 +338,14 @@ export function MathInput(props: Props) {
     if (mf && mf.value !== props.value) mf.value = props.value;
   }, [props.value]);
 
-  // 行の追加・削除でフォーカスが移ってきたらカーソルを置く
+  // 行の追加・削除・改行でフォーカスが移ってきたらカーソルを置く
   useEffect(() => {
     const mf = field.current;
-    if (props.focused && mf && !mf.hasFocus()) mf.focus();
-  }, [props.focused]);
+    if (!mf || !props.focused) return;
+    if (!mf.hasFocus()) mf.focus();
+    if (props.focusPos === 'start') mf.position = 0;
+    else if (props.focusPos === 'end') mf.position = mf.lastOffset;
+  }, [props.focused, props.focusPos, props.focusSeq]);
 
   useEffect(() => {
     const mf = field.current;
@@ -193,11 +356,19 @@ export function MathInput(props: Props) {
   useEffect(() => {
     const mf = field.current;
     if (!mf) return;
-    const extra: Record<string, string> = { ...BASE_SHORTCUTS };
-    for (const w of props.words) extra[w] = `\\operatorname{${w}}`;
-    mf.inlineShortcuts = { ...mf.inlineShortcuts, ...extra };
+    const next = { ...mf.inlineShortcuts, ...BASE_SHORTCUTS };
+    // デフォルトの "th" → \operatorname{th} があると otherwise の途中で変換されてしまうので外す
+    delete next.th;
+    for (const w of props.words) next[w] = `\\operatorname{${w}}`;
+    mf.inlineShortcuts = next;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [wordsKey]);
 
-  return <div className="math-input" ref={host} />;
+  return (
+    <div
+      className={'math-line' + (props.indent > 0 ? ' indented' : '')}
+      style={props.indent > 0 ? ({ '--indent': props.indent } as React.CSSProperties) : undefined}
+      ref={host}
+    />
+  );
 }

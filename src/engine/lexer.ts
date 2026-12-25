@@ -7,7 +7,7 @@ export type Token =
   | { t: 'id'; v: string } // 1文字の変数名（x, y, a ...）
   | { t: 'cmd'; v: string } // \sin, \frac などのコマンド（\ を除いた名前）
   | { t: 'sym'; v: string } // + - * / ^ _ = < > <= >= != ( ) [ ] { } , : ! | ... labs rabs lbrace rbrace
-  | { t: 'kw'; v: 'with' | 'for' | 'import' } // パーサーが文字の並びから作るキーワード
+  | { t: 'kw'; v: 'where' | 'for' | 'import' } // パーサーが文字の並びから作るキーワード
   | { t: 'eof' };
 
 export class LatexError extends Error {}
@@ -93,18 +93,30 @@ export function tokenize(src: string): Token[] {
           continue;
         }
         if (name === 'placeholder') {
-          throw new LatexError('空欄があります');
+          // \placeholder{} の中括弧まで読み飛ばし、トークンとして残す（cases の空の条件欄では「それ以外」として使える）
+          if (src[i] === '{') {
+            let depth = 1;
+            i++;
+            while (i < src.length && depth > 0) {
+              if (src[i] === '{') depth++;
+              else if (src[i] === '}') depth--;
+              i++;
+            }
+          }
+          push({ t: 'sym', v: 'placeholder' });
+          continue;
         }
         const sym = CMD_TO_SYM[name];
         push(sym ? { t: 'sym', v: sym } : { t: 'cmd', v: name });
         continue;
       }
-      // \, \; \! \  などの空白コマンド、\{ \} \| などの記号
+      // \, \; \! \  などの空白コマンド、\{ \} \| \\ などの記号
       const next = src[i + 1];
       i += 2;
       if (next === '{') push({ t: 'sym', v: 'lbrace' });
       else if (next === '}') push({ t: 'sym', v: 'rbrace' });
       else if (next === '|') push({ t: 'sym', v: '|' });
+      else if (next === '\\') push({ t: 'sym', v: '\\\\' });
       else if (pendingSide && next === '.') pendingSide = null;
       continue;
     }
@@ -149,7 +161,7 @@ export function tokenize(src: string): Token[] {
       continue;
     }
 
-    if ("+-*/^_=<>()[]{},:;!|'".includes(c)) {
+    if ("+-*/^_=<>()[]{},:;!|'&".includes(c)) {
       push({ t: 'sym', v: c });
       i++;
       continue;

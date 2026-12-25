@@ -292,6 +292,30 @@ input {
   padding: 0 4px 0 12px;
 }
 
+.math-input {
+  display: flex;
+  flex-direction: column;
+}
+
+.math-input.multiline .math-line {
+  position: relative;
+}
+
+.math-line.indented {
+  padding-left: calc(var(--indent, 1) * 20px);
+}
+
+.math-input.multiline .math-line.indented::before {
+  content: '';
+  position: absolute;
+  left: 6px;
+  top: 2px;
+  bottom: 2px;
+  width: 2px;
+  border-radius: 1px;
+  background: var(--border);
+}
+
 .math-input math-field {
   display: block;
   width: 100%;
@@ -306,8 +330,25 @@ input {
   --selection-color: var(--strong);
 }
 
+.math-input.multiline math-field {
+  padding: 1px 0;
+}
+
 math-field::part(menu-toggle) {
   display: none;
+}
+
+/* 仮想キーボードのボタンは、フォーカスしている段にだけ表示する */
+math-field::part(virtual-keyboard-toggle) {
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.12s;
+}
+
+math-field:focus::part(virtual-keyboard-toggle),
+math-field:focus-within::part(virtual-keyboard-toggle) {
+  opacity: 1;
+  pointer-events: auto;
 }
 
 .expr-note {

@@ -69,12 +69,10 @@ const ITEMS: Item[] = [
   { expr: 'S_{n}=\\left(-3,-1\\right),\\left(-2,1\\right),\\left(-1,-1\\right),\\left(0,1\\right)' },
   { expr: '\\left(3\\cos t,2\\sin3t\\right)\\operatorname{for}0\\le t\\le2\\pi' },
 
-  { folder: '6. with と for' },
-  { note: '行頭の with・for は前の行の続きです。with はその式の中だけの定義、for はくり返し（リストの値ごとに描く）。' },
-  { expr: 'y=a\\sin\\left(bx\\right)' },
-  { expr: '\\operatorname{with}a=2,b=3' },
-  { expr: 'y=\\frac{x}{k}+k' },
-  { expr: '\\operatorname{for}k=\\left[1...4\\right]' },
+  { folder: '6. where と for' },
+  { note: 'Shift+Enter で式の中を改行して書けます。where はその式の中だけの定義、for はくり返し（リストの値ごとに描く）。' },
+  { expr: 'y=a\\sin\\left(bx\\right)\n\\operatorname{where}a=2,b=3' },
+  { expr: 'y=\\frac{x}{k}+k\n\\operatorname{for}k=\\left[1...4\\right]' },
 
   { folder: '7. ∑・∫・微分' },
   { note: '∑ と ∏ は整数の範囲で足し上げ・掛け合わせ、∫ は数値積分、d/dx は数値微分です。' },

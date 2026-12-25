@@ -1,7 +1,7 @@
 // 再帰下降パーサー。トークン列を構文木にする。
 //
 // 優先順位（弱い → 強い）:
-//   文     式 [比較 式 ...] [with 定義, ...] [for 変数 = リスト, ...]
+//   文     式 [比較 式 ...] [where 定義, ...] [for 変数 = リスト, ...]
 //   比較   =  <  >  <=  >=  !=（連鎖できる: 0 < y < 1）
 //   和     a + b,  a - b
 //   積     a * b,  a / b,  ab（暗黙の掛け算）
@@ -26,7 +26,7 @@ const TEXT_CMDS = new Set(['operatorname', 'mathrm', 'text', 'textrm', 'mathit']
 // \operatorname{Re} などで書く複素数の関数（名前 → 関数）
 // （列・点の長さ len もここで読む）
 const COMPLEX_WORDS: Record<string, string> = { Re: 're', Im: 'im', re: 're', im: 'im', arg: 'arg', conj: 'conj', len: 'len' };
-const KEYWORDS = ['with', 'for'] as const;
+const KEYWORDS = ['where', 'for'] as const;
 
 export class ParseError extends Error {}
 
@@ -56,7 +56,7 @@ export function definedWords(latex: string): string[] {
   for (let i = 0; i + 1 < toks.length; i++) {
     const r = readTextWord(toks, i);
     const inSub = isSym(toks[i - 1], '_') || (isSym(toks[i - 1], '{') && isSym(toks[i - 2], '_'));
-    if (r && !inSub && r.word.length >= 2 && /^[a-zA-Z]+$/.test(r.word) && !['with', 'for', 'import'].includes(r.word)) {
+    if (r && !inSub && r.word.length >= 2 && /^[a-zA-Z]+$/.test(r.word) && !['where', 'for', 'import', 'otherwise', 'else', 'if'].includes(r.word)) {
       out.push(r.word);
     }
   }
@@ -89,7 +89,7 @@ function readTextWord(toks: Token[], i: number): { word: string; next: number } 
   return { word, next: j + 1 };
 }
 
-// 括弧の外にある w,i,t,h や f,o,r の並び、\text{with} などをキーワードに変える
+// 括弧の外にある w,h,e,r,e や f,o,r の並び、\text{where} などをキーワードに変える
 function markKeywords(toks: Token[]): Token[] {
   const out: Token[] = [];
   let depth = 0;
@@ -100,10 +100,10 @@ function markKeywords(toks: Token[]): Token[] {
       if ([')', ']', '}', 'rbrace', 'rabs', 'rfloor', 'rceil'].includes(t.v)) depth--;
     }
     if (depth === 0) {
-      // \text{ with }、\operatorname{\mathrm{for}}
+      // \text{ where }、\operatorname{\mathrm{for}}
       const r = readTextWord(toks, i);
-      if (r && (KEYWORDS.includes(r.word as 'with') || (r.word === 'import' && out.length === 0))) {
-        out.push({ t: 'kw', v: r.word as 'with' });
+      if (r && (KEYWORDS.includes(r.word as 'where') || (r.word === 'import' && out.length === 0))) {
+        out.push({ t: 'kw', v: r.word as 'where' });
         i = r.next - 1;
         continue;
       }
@@ -160,7 +160,7 @@ class Parser {
     const first = this.peek();
     if (first.t === 'eof') throw new ParseError('式が空です');
     if (first.t === 'kw' && first.v === 'import') return this.importStatement();
-    if (first.t === 'kw') return { kind: 'continuation' };
+    if (first.t === 'kw') throw new ParseError(`"${first.v}" の前に式を書いてください（式の中で改行するには Shift+Enter）`);
 
     const items = [this.expr()];
     const ops: CmpOp[] = [];
@@ -189,20 +189,20 @@ class Parser {
       rhsList = { items: list, dotsAt };
     }
 
-    const withs: { name: string; value: Node }[] = [];
+    const wheres: { name: string; value: Node }[] = [];
     const fors: ForClause[] = [];
     while (this.isKw()) {
       const kw = (this.next() as { v: string }).v;
       do {
         if (this.isSym(',')) this.next();
-        if (kw === 'with') withs.push(this.binding());
+        if (kw === 'where') wheres.push(this.binding());
         else fors.push(this.forClause());
       } while (this.isSym(','));
     }
 
     const rest = this.peek();
     if (rest.t !== 'eof') throw new ParseError(`余分な ${describe(rest)} があります`);
-    return rhsList ? { kind: 'expr', items, ops, withs, fors, rhsList } : { kind: 'expr', items, ops, withs, fors };
+    return rhsList ? { kind: 'expr', items, ops, wheres, fors, rhsList } : { kind: 'expr', items, ops, wheres, fors };
   }
 
   private importStatement(): Statement {
@@ -218,10 +218,10 @@ class Parser {
     return { kind: 'import', file };
   }
 
-  // with S = nm
+  // where S = nm
   private binding(): { name: string; value: Node } {
     const lhs = this.expr();
-    if (lhs.k !== 'var') throw new ParseError('with の後ろは「名前 = 式」の形にしてください');
+    if (lhs.k !== 'var') throw new ParseError('where の後ろは「名前 = 式」の形にしてください');
     this.expectSym('=');
     return { name: lhs.name, value: this.expr() };
   }
@@ -365,8 +365,9 @@ class Parser {
     switch (tok.t) {
       case 'num':
       case 'id':
-      case 'cmd':
         return true;
+      case 'cmd':
+        return tok.v !== 'end';
       case 'sym':
         if (tok.v === '|') return this.absDepth === 0;
         return ['(', '[', '{', 'labs', 'lbrace', 'lfloor', 'lceil'].includes(tok.v);
@@ -426,6 +427,8 @@ class Parser {
           this.expectSym(tok.v === 'lfloor' ? 'rfloor' : 'rceil');
           return { k: 'call', name: tok.v === 'lfloor' ? 'floor' : 'ceil', args: [e] };
         }
+        case 'placeholder':
+          throw new ParseError('空欄があります');
       }
       throw new ParseError(`ここに ${describe(tok)} は置けません`);
     }
@@ -484,6 +487,87 @@ class Parser {
       items.push(this.expr());
     }
     return { items, ops };
+  }
+
+  // \begin{cases} 値 & 条件 \\ 値 & \end{cases}
+  private cases(env: string): Node {
+    const branches: { cond: Cond; value: Node }[] = [];
+    let otherwise: Node | null = null;
+    const isEnd = () => {
+      const t = this.peek();
+      return t.t === 'cmd' && t.v === 'end';
+    };
+    const consumeWord = (words: string[]): boolean => {
+      const t = this.peek();
+      if (t.t === 'cmd' && TEXT_CMDS.has(t.v)) {
+        const r = readTextWord(this.toks, this.pos);
+        if (r && words.includes(r.word.toLowerCase())) {
+          this.pos = r.next;
+          return true;
+        }
+      }
+      for (const w of words) {
+        if (this.matchLetters(0, w)) {
+          this.pos += w.length;
+          return true;
+        }
+      }
+      return false;
+    };
+
+    for (;;) {
+      while (this.isSym('\\\\')) this.next();
+      if (isEnd() || this.peek().t === 'eof') break;
+      const value = this.expr();
+      if (this.isSym('&')) {
+        this.next();
+        if (this.isSym('placeholder')) this.next();
+        if (this.isSym('\\\\') || isEnd() || this.peek().t === 'eof' || consumeWord(['otherwise', 'else'])) {
+          otherwise = value;
+        } else {
+          consumeWord(['if']);
+          // (x > 0) のように括弧で囲まれた条件も受け付ける
+          let cond: Cond;
+          if (this.isSym('(')) {
+            const saved = this.pos;
+            this.next();
+            try {
+              const inner = this.cond();
+              if (inner.ops.length > 0 && this.isSym(')')) {
+                this.next();
+                cond = inner;
+              } else {
+                this.pos = saved;
+                cond = this.cond();
+              }
+            } catch {
+              this.pos = saved;
+              cond = this.cond();
+            }
+          } else {
+            cond = this.cond();
+          }
+          if (cond.ops.length === 0) throw new ParseError('cases の右側は条件（比較）か空欄にしてください');
+          branches.push({ cond, value });
+        }
+      } else {
+        otherwise = value;
+      }
+      if (this.isSym('\\\\')) {
+        this.next();
+        continue;
+      }
+      break;
+    }
+
+    if (isEnd()) {
+      this.next();
+      const closed = this.braceWord();
+      if (closed !== env) throw new ParseError(`\\begin{${env}} が \\end{${closed}} で閉じられています`);
+    }
+    if (branches.length === 0 && otherwise === null) throw new ParseError('cases の中に式がありません');
+    if (branches.length === 0 && otherwise !== null) return otherwise;
+    return { k: 'piecewise', branches, otherwise };
   }
 
   // peek(offset) から始まるトークンが word を1文字ずつ綴っているか
@@ -714,6 +798,11 @@ class Parser {
   }
 
   private command(name: string): Node {
+    if (name === 'begin') {
+      const env = this.braceWord();
+      if (env === 'cases' || env === 'dcases') return this.cases(env);
+      throw new ParseError(`\\begin{${env}} はまだ使えません`);
+    }
     if (name === 'sum' || name === 'prod') return this.bigop(name);
     if (name === 'int') return this.integral();
     if (name === 'binom' || name === 'dbinom' || name === 'tbinom') {
@@ -753,6 +842,19 @@ class Parser {
     if (GREEK.has(name)) return this.identifier(name);
     if (name === 'infty') return num(Infinity);
     throw new ParseError(`\\${name} はまだ使えません`);
+  }
+
+  // \begin{cases} のような {環境名} を読む
+  private braceWord(): string {
+    this.expectSym('{');
+    let word = '';
+    while (!this.isSym('}') && this.peek().t !== 'eof') {
+      const t = this.next();
+      if (t.t !== 'id') throw new ParseError('環境名を読めません');
+      word += t.v;
+    }
+    this.expectSym('}');
+    return word;
   }
 
   // \operatorname{floor} の中身を文字列として読む（直前の \operatorname は読み終わっている前提）

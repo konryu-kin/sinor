@@ -126,6 +126,21 @@ describe('条件分岐', () => {
   it('無限再帰はエラーになる', () => {
     expect(status('f(n)=f(n+1)', 'f(1)')).toBe('error');
   });
+
+  it('cases 記法で場合分けできる', () => {
+    const p = build('y=\\begin{cases}x&\\operatorname{floor}(x)=1\\\\x-2&(\\operatorname{floor}(x)=3)\\\\0&\\placeholder{}\\end{cases}');
+    const plot = p.plots[0];
+    expect(plot.kind).toBe('explicit-y');
+    if (plot.kind === 'explicit-y') {
+      expect(plot.fn(1.5, NaN, [])).toBe(1.5);
+      expect(plot.fn(3.5, NaN, [])).toBe(1.5);
+      expect(plot.fn(0.5, NaN, [])).toBe(0);
+    }
+    // otherwise と if も使える。括弧なし関数（\operatorname{floor} x）が \end の直前にあっても読める
+    expect(value('f(x)=\\begin{cases}-x&\\text{if }x<0\\\\x&\\operatorname{otherwise}\\end{cases}', 'f(-4)')).toBe(4);
+    expect(value('f(x)=\\begin{cases}-x&\\text{if }x<0\\\\x&\\operatorname{otherwise}\\end{cases}', 'f(3)')).toBe(3);
+    expect(evalAt(2.5, 'y=\\begin{cases}x&\\operatorname{floor}x=1\\\\x-1&\\operatorname{floor}x=2\\end{cases}')).toBe(1.5);
+  });
 });
 
 describe('数列・関数列', () => {
@@ -148,8 +163,8 @@ describe('数列・関数列', () => {
     expect(value('f_{\\mathrm{p},n,m}(s)=s+n-m', 'f_{\\mathrm{p},5,2}(1)')).toBe(4);
   });
 
-  it('仕様の例: 片方だけ増やす再帰と with', () => {
-    const def = 'f_{\\mathrm{p},n,m}(x,y)=\\left\\{n=m:x^{n}+y^{n}+S,f_{\\mathrm{p},n+1,m}(x,y)\\right\\}\\text{ with }S=nm';
+  it('仕様の例: 片方だけ増やす再帰と where', () => {
+    const def = 'f_{\\mathrm{p},n,m}(x,y)=\\left\\{n=m:x^{n}+y^{n}+S,f_{\\mathrm{p},n+1,m}(x,y)\\right\\}\\text{ where }S=nm';
     // n=1, m=3 → n=3 まで進んで x^3 + y^3 + 9
     const p = build(def, 'f_{\\mathrm{p},1,3}(x,2)');
     const plot = p.plots[0];
@@ -158,13 +173,19 @@ describe('数列・関数列', () => {
   });
 });
 
-describe('with と for', () => {
-  it('with は改行（次の行）にも書ける', () => {
-    // 結果は続きの行ではなく、元の行（0行目）に出る
-    expect(value('S+T\\text{ with }S=2,T=3')).toBe(5);
-    expect(build('S+T', 'with S=2,T=3').results.get('0')).toMatchObject({ status: 'value', values: [5] });
-    expect(build('S+T', 'with S=2', 'with T=S+1').results.get('0')).toMatchObject({ status: 'value', values: [5] });
-    expect(build('S+T', 'with S=2').results.get('1')!.status).toBe('definition');
+describe('where と for', () => {
+  it('where は式の中で改行して書ける（多段・順不同も可、独立した行には書けない）', () => {
+    expect(value('S+T\\text{ where }S=2,T=3')).toBe(5);
+    expect(build('S+T\nwhere S=2,T=3').results.get('0')).toMatchObject({ status: 'value', values: [5] });
+    expect(build('S+T\nwhere S=2\nwhere T=S+1').results.get('0')).toMatchObject({ status: 'value', values: [5] });
+    // トップダウンの多段 where（後ろの where の a を前の where の z が参照する）
+    const p = build('x+z\nwhere z=x^{a+2},w=x\nwhere a=2');
+    const plot = p.plots[0];
+    expect(plot.kind).toBe('explicit-y');
+    if (plot.kind === 'explicit-y') expect(plot.fn(2, NaN, [])).toBe(2 + 16);
+    // 循環定義と独立行はエラー
+    expect(build('a\nwhere a=b\nwhere b=a').results.get('0')!.status).toBe('error');
+    expect(build('S+T', 'where S=2').results.get('1')!.status).toBe('error');
   });
 
   it('for で複数描く', () => {
@@ -710,7 +731,7 @@ describe('ドキュメントの例', () => {
   });
 
   it('n > m から始めた仕様の例は再帰エラーになる', () => {
-    const def = 'f_{\\mathrm{p},n,m}(x,y)=\\left\\{n=m:x^{n}+y^{n}+S,f_{\\mathrm{p},n+1,m}(x,y)\\right\\}\\text{ with }S=nm';
+    const def = 'f_{\\mathrm{p},n,m}(x,y)=\\left\\{n=m:x^{n}+y^{n}+S,f_{\\mathrm{p},n+1,m}(x,y)\\right\\}\\text{ where }S=nm';
     const p = build(def, 'f_{\\mathrm{p},5,3}(x,2)');
     const plot = p.plots[0];
     expect(plot.kind).toBe('explicit-y');

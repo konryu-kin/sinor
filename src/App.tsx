@@ -568,7 +568,7 @@ export function App() {
                 <button onClick={resetPrelude}>初期状態に戻す</button>
               </>
             ) : (
-              <span>Enter で次の行 / 空の行で Backspace で削除 / 行頭に with・for で前の行の続き</span>
+              <span>Enter で次の式 / Shift+Enter で式内改行 / 空の行で Backspace で削除</span>
             )}
           </div>
         )}
