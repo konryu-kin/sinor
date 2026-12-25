@@ -1,12 +1,14 @@
 // 行のスタイルを変えるメニュー（色・線・塗り・点）
 
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import type { RowVisual } from '../engine/program';
 import { DEFAULT_STYLE, resolveStyle, type LineDash, type PointShape, type RowStyle } from '../engine/style';
 import { PALETTE } from '../project';
 
 interface Props {
   color: string;
   style: RowStyle | undefined;
+  visual?: RowVisual;
   onChange: (color: string, style: RowStyle | undefined) => void;
   onClose: () => void;
 }
@@ -27,9 +29,11 @@ const SHAPES: { value: PointShape; label: string }[] = [
 ];
 
 export function StylePopover(props: Props) {
-  const { color, style, onClose } = props;
+  const { color, style, visual, onClose } = props;
   const ref = useRef<HTMLDivElement>(null);
   const s = resolveStyle(style);
+  const [hex, setHex] = useState(color);
+  useEffect(() => setHex(color), [color]);
   // 続けて操作しても前の変更を消さないように、変更は「直前に送った値」に重ねる
   const latest = useRef({ color, style });
   latest.current = { color, style };
@@ -63,76 +67,132 @@ export function StylePopover(props: Props) {
     onChange(latest.current.color, Object.keys(next).length ? next : undefined);
   };
 
+  // 行の描画種別に応じて、実際に効くセクションだけを表示する
+  const showColor = !visual || visual === 'line' || visual === 'ineq' || visual === 'point' || visual === 'color-alpha';
+  const showLine = !visual || visual === 'line' || visual === 'ineq';
+  const showFill = !visual || visual === 'ineq';
+  const showPoint = !visual || visual === 'point';
+  const showStandaloneOpacity = visual === 'point' || visual === 'color-alpha' || visual === 'color-gray' || visual === 'color-multi';
+
+  const commitHex = (raw: string) => {
+    const t = raw.trim();
+    const m = /^#?([0-9a-f]{6})$/i.exec(t);
+    if (m) onChange(`#${m[1].toLowerCase()}`, latest.current.style);
+    else setHex(latest.current.color);
+  };
+
   return (
     <div className="style-popover" ref={ref} role="dialog" aria-label="スタイル">
-      <div className="sp-section">
-        <div className="sp-label">色</div>
-        <div className="sp-swatches">
-          {SWATCHES.map((c) => (
-            <button
-              key={c}
-              className={'sp-swatch' + (c.toLowerCase() === color.toLowerCase() ? ' active' : '')}
-              style={{ background: c }}
-              title={c}
-              onClick={() => onChange(c, latest.current.style)}
+      {showColor && (
+        <div className="sp-section">
+          <div className="sp-label">色</div>
+          <div className="sp-swatches">
+            {SWATCHES.map((c) => (
+              <button
+                key={c}
+                className={'sp-swatch' + (c.toLowerCase() === color.toLowerCase() ? ' active' : '')}
+                style={{ background: c }}
+                title={c}
+                onClick={() => onChange(c, latest.current.style)}
+              />
+            ))}
+            <label className="sp-custom" title="好きな色">
+              <input type="color" value={color} onChange={(e) => onChange(e.target.value, latest.current.style)} />
+            </label>
+          </div>
+          <label className="sp-hex-row">
+            <span>HEX</span>
+            <input
+              type="text"
+              className="sp-hex"
+              value={hex}
+              spellCheck={false}
+              aria-label="色のHEXコード"
+              onChange={(e) => {
+                setHex(e.target.value);
+                const m = /^#?([0-9a-f]{6})$/i.exec(e.target.value.trim());
+                if (m) onChange(`#${m[1].toLowerCase()}`, latest.current.style);
+              }}
+              onBlur={() => commitHex(hex)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') commitHex(hex);
+              }}
             />
-          ))}
-          <label className="sp-custom" title="好きな色">
-            <input type="color" value={color} onChange={(e) => onChange(e.target.value, latest.current.style)} />
           </label>
         </div>
-      </div>
+      )}
 
-      <div className="sp-section">
-        <div className="sp-label">線</div>
-        <div className="sp-row">
-          {DASHES.map((d) => (
-            <button key={d.value} className={'sp-toggle' + (s.dash === d.value ? ' active' : '')} onClick={() => set({ dash: d.value })}>
-              {d.label}
-            </button>
-          ))}
+      {showLine && (
+        <div className="sp-section">
+          <div className="sp-label">線</div>
+          <div className="sp-row">
+            {DASHES.map((d) => (
+              <button key={d.value} className={'sp-toggle' + (s.dash === d.value ? ' active' : '')} onClick={() => set({ dash: d.value })}>
+                {d.label}
+              </button>
+            ))}
+          </div>
+          <Slider label="太さ" min={0.5} max={12} step={0.5} value={s.width} unit="px" onChange={(v) => set({ width: v })} />
+          <Slider
+            label="不透明度"
+            min={0}
+            max={100}
+            step={5}
+            value={Math.round(s.opacity * 100)}
+            unit="%"
+            onChange={(v) => set({ opacity: v / 100 })}
+          />
         </div>
-        <Slider label="太さ" min={0.5} max={10} step={0.5} value={s.width} format={(v) => `${v}px`} onChange={(v) => set({ width: v })} />
-        <Slider
-          label="不透明度"
-          min={0}
-          max={1}
-          step={0.05}
-          value={s.opacity}
-          format={(v) => `${Math.round(v * 100)}%`}
-          onChange={(v) => set({ opacity: v })}
-        />
-      </div>
+      )}
 
-      <div className="sp-section">
-        <div className="sp-label">塗り（不等式の領域）</div>
-        <Slider
-          label="濃さ"
-          min={0}
-          max={1}
-          step={0.05}
-          value={s.fillOpacity}
-          format={(v) => `${Math.round(v * 100)}%`}
-          onChange={(v) => set({ fillOpacity: v })}
-        />
-      </div>
-
-      <div className="sp-section">
-        <div className="sp-label">点</div>
-        <div className="sp-row">
-          {SHAPES.map((p) => (
-            <button
-              key={p.value}
-              className={'sp-toggle' + (s.pointShape === p.value ? ' active' : '')}
-              title={p.value}
-              onClick={() => set({ pointShape: p.value })}
-            >
-              {p.label}
-            </button>
-          ))}
+      {showFill && (
+        <div className="sp-section">
+          <div className="sp-label">塗り（不等式の領域）</div>
+          <Slider
+            label="濃さ"
+            min={0}
+            max={100}
+            step={5}
+            value={Math.round(s.fillOpacity * 100)}
+            unit="%"
+            onChange={(v) => set({ fillOpacity: v / 100 })}
+          />
         </div>
-        <Slider label="大きさ" min={1} max={15} step={0.5} value={s.pointSize} format={(v) => `${v}px`} onChange={(v) => set({ pointSize: v })} />
-      </div>
+      )}
+
+      {showPoint && (
+        <div className="sp-section">
+          <div className="sp-label">点</div>
+          <div className="sp-row">
+            {SHAPES.map((p) => (
+              <button
+                key={p.value}
+                className={'sp-toggle' + (s.pointShape === p.value ? ' active' : '')}
+                title={p.value}
+                onClick={() => set({ pointShape: p.value })}
+              >
+                {p.label}
+              </button>
+            ))}
+          </div>
+          <Slider label="大きさ" min={1} max={20} step={0.5} value={s.pointSize} unit="px" onChange={(v) => set({ pointSize: v })} />
+        </div>
+      )}
+
+      {showStandaloneOpacity && (
+        <div className="sp-section">
+          <div className="sp-label">不透明度</div>
+          <Slider
+            label="不透明度"
+            min={0}
+            max={100}
+            step={5}
+            value={Math.round(s.opacity * 100)}
+            unit="%"
+            onChange={(v) => set({ opacity: v / 100 })}
+          />
+        </div>
+      )}
 
       <div className="sp-footer">
         <button onClick={() => onChange(latest.current.color, undefined)}>標準に戻す</button>
@@ -148,14 +208,46 @@ function Slider(p: {
   max: number;
   step: number;
   value: number;
-  format: (v: number) => string;
+  unit: string;
   onChange: (v: number) => void;
 }) {
+  const [text, setText] = useState(String(p.value));
+  useEffect(() => setText(String(p.value)), [p.value]);
+  const commit = (raw: string) => {
+    const n = Number(raw);
+    if (Number.isFinite(n)) {
+      const clamped = Math.min(p.max, Math.max(p.min, n));
+      p.onChange(clamped);
+      setText(String(clamped));
+    } else {
+      setText(String(p.value));
+    }
+  };
   return (
-    <label className="sp-slider">
+    <div className="sp-slider">
       <span>{p.label}</span>
       <input type="range" min={p.min} max={p.max} step={p.step} value={p.value} onChange={(e) => p.onChange(Number(e.target.value))} />
-      <span className="sp-value">{p.format(p.value)}</span>
-    </label>
+      <span className="sp-num-wrap">
+        <input
+          type="number"
+          className="sp-num"
+          min={p.min}
+          max={p.max}
+          step={p.step}
+          value={text}
+          aria-label={p.label}
+          onChange={(e) => {
+            setText(e.target.value);
+            const n = Number(e.target.value);
+            if (e.target.value !== '' && Number.isFinite(n)) p.onChange(Math.min(p.max, Math.max(p.min, n)));
+          }}
+          onBlur={() => commit(text)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') commit(text);
+          }}
+        />
+        <span className="sp-unit">{p.unit}</span>
+      </span>
+    </div>
   );
 }

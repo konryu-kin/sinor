@@ -3,7 +3,7 @@ import { ExportDialog, type ExportTab } from './components/ExportDialog';
 import { ExpressionList, type RowKind } from './components/ExpressionList';
 import { FileTabs } from './components/FileTabs';
 import { GraphCanvas } from './components/GraphCanvas';
-import { MetaPanel } from './components/MetaPanel';
+import { GraphSettings, MetaPanel } from './components/MetaPanel';
 import { PlayBar, SPEEDS } from './components/PlayBar';
 import { ProjectName } from './components/ProjectName';
 import { StatusBar } from './components/StatusBar';
@@ -416,6 +416,41 @@ export function App() {
     return m;
   }, [stats]);
 
+  // ドラッグ＆ドロップで行の順番を入れ替える（フォルダー行なら中の行も一緒に動かす）
+  const moveRow = (fromId: string, toId: string, position: 'before' | 'after') => {
+    updateRows((rs) => {
+      const fromIdx = rs.findIndex((r) => r.id === fromId);
+      const toIdx = rs.findIndex((r) => r.id === toId);
+      if (fromIdx < 0 || toIdx < 0 || fromIdx === toIdx) return rs;
+      const owners = folderOf(rs);
+      // フォルダー行を動かすときは、その配下の行もひと塊で動かす
+      let blockEnd = fromIdx + 1;
+      if (rs[fromIdx].kind === 'folder') {
+        while (blockEnd < rs.length && owners[blockEnd]?.id === fromId) blockEnd++;
+      }
+      if (toIdx >= fromIdx && toIdx < blockEnd) return rs;
+      const moved = rs.slice(fromIdx, blockEnd);
+      const rest = [...rs.slice(0, fromIdx), ...rs.slice(blockEnd)];
+      const newToIdx = rest.findIndex((r) => r.id === toId);
+      if (newToIdx < 0) return rs;
+      const insertAt = position === 'before' ? newToIdx : newToIdx + 1;
+      // 単体の通常行なら、移動先がフォルダーの中かどうかに合わせて inFolder を整える
+      const adjusted =
+        moved.length === 1 && moved[0].kind !== 'folder'
+          ? (() => {
+              const restOwners = folderOf(rest);
+              const prev = rest[insertAt - 1];
+              const inF = !!prev && (prev.kind === 'folder' || !!restOwners[insertAt - 1]);
+              const next = rest[insertAt];
+              const nextInF = !!next && !!restOwners[insertAt];
+              const inside = position === 'before' ? nextInF : inF;
+              return [{ ...moved[0], inFolder: inside || undefined }];
+            })()
+          : moved;
+      return [...rest.slice(0, insertAt), ...adjusted, ...rest.slice(insertAt)];
+    });
+  };
+
   return (
     <div className="shell">
     <div
@@ -457,6 +492,10 @@ export function App() {
             <button onClick={toggleFullscreen} title="グラフを画面いっぱいに表示（Esc で戻る）">
               {fullscreen ? '✕ 全画面を終了' : '⛶ 全画面'}
             </button>
+            <GraphSettings graph={graph} onChange={setGraph} />
+            <button onClick={() => setView(DEFAULT_VIEW)} title="表示範囲を初期状態に戻す">
+              ⟲ 原点に戻す
+            </button>
           </div>
         </div>
         <PlayBar
@@ -490,6 +529,7 @@ export function App() {
           rowIds={shownRows.map((r) => r.id)}
           program={program}
           view={shownView}
+          onViewChange={setView}
           canvasSize={canvasSize}
           step={step}
           mode={mode}
@@ -501,10 +541,6 @@ export function App() {
           onModeChange={setMode}
           graph={graph}
           onGraphChange={setGraph}
-          onResetView={() => setView(DEFAULT_VIEW)}
-          onExport={() => downloadProject({ format: 'photon', version: 2, name, files, active, view, history, graph })}
-          onImport={() => fileInput.current?.click()}
-          onSamples={addSamples}
           onExportImage={() => setExporting('image')}
           onExportVideo={() => setExporting('video')}
           onTimelapse={() => setTimelapse(timelapse === null ? Math.max(0, history.length - 1) : null)}
@@ -534,11 +570,19 @@ export function App() {
       />
       <section className="right">
         <header className="toolbar">
-          <span className="logo">photon</span>
-          <a className="app-switch" href="3d.html" title="3次元の photon3D を開く">
-            3D
-          </a>
           <ProjectName name={name} onChange={setName} />
+          <div className="toolbar-actions">
+            <button
+              className="toolbar-btn"
+              onClick={() => downloadProject({ format: 'photon', version: 2, name, files, active, view, history, graph })}
+              title=".photon.json として保存"
+            >
+              保存
+            </button>
+            <button className="toolbar-btn" onClick={() => fileInput.current?.click()} title=".photon.json を読み込む">
+              読み込む
+            </button>
+          </div>
           <FileTabs
             files={files}
             active={activeFile.name}
@@ -547,6 +591,7 @@ export function App() {
               setFocusId(null);
             }}
             onAdd={addFile}
+            onSamples={addSamples}
             onRename={renameFile}
             onDelete={deleteFile}
           />
@@ -590,6 +635,7 @@ export function App() {
           onInterpretChange={(id, interpret) =>
             updateRows((rs) => rs.map((r) => (r.id === id ? { ...r, interpret } : r)))
           }
+          onMoveRow={moveRow}
           onFocus={setFocusId}
           onAdd={addRow}
           onToggleCollapsed={toggleCollapsed}

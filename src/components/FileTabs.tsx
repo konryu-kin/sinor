@@ -6,14 +6,34 @@ interface Props {
   active: string;
   onSelect: (name: string) => void;
   onAdd: () => void;
+  onSamples: () => void;
   onRename: (name: string) => void;
   onDelete: (name: string) => void;
 }
 
 export function FileTabs(p: Props) {
   const box = useRef<HTMLDivElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
   // 左右に、はみ出して見えていないタブがあるか
   const [more, setMore] = useState({ left: false, right: false });
+  // ＋ ボタンのメニューを開いているか
+  const [menuOpen, setMenuOpen] = useState(false);
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onDown = (e: PointerEvent) => {
+      if (menuRef.current && !menuRef.current.contains(e.target as Node)) setMenuOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMenuOpen(false);
+    };
+    document.addEventListener('pointerdown', onDown, true);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('pointerdown', onDown, true);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [menuOpen]);
 
   const update = () => {
     const el = box.current;
@@ -81,10 +101,40 @@ export function FileTabs(p: Props) {
         </div>
       ))}
     </div>
-    {/* 追加のボタンはスクロールの外に置いて、いつでも押せるようにする */}
-    <button className="tab-add" title="ファイルを追加" aria-label="ファイルを追加" onClick={p.onAdd}>
-      ＋
-    </button>
+    {/* 追加のボタンはスクロールの外に置いて、いつでも押せるようにする。左クリックで新規ファイルかサンプルを選べる */}
+    <div className="tab-add-wrap" ref={menuRef}>
+      <button
+        className="tab-add"
+        title="ファイルを追加 / サンプルを開く"
+        aria-label="ファイルを追加またはサンプルを開く"
+        aria-expanded={menuOpen}
+        onClick={() => setMenuOpen((o) => !o)}
+      >
+        ＋
+      </button>
+      {menuOpen && (
+        <div className="tab-add-menu" role="menu">
+          <button
+            role="menuitem"
+            onClick={() => {
+              setMenuOpen(false);
+              p.onAdd();
+            }}
+          >
+            新しいファイル
+          </button>
+          <button
+            role="menuitem"
+            onClick={() => {
+              setMenuOpen(false);
+              p.onSamples();
+            }}
+          >
+            サンプルを開く
+          </button>
+        </div>
+      )}
+    </div>
     </>
   );
 }

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
-import { folderOf, type Row, type RowInterpret, type RowResult, type Value } from '../engine/program';
-import type { RowStyle } from '../engine/style';
+import { folderOf, type Row, type RowInterpret, type RowResult, type RowVisual, type Value } from '../engine/program';
+import { resolveStyle, type RowStyle } from '../engine/style';
 import { formatComplex } from '../engine/complex';
 import { MathInput } from './MathInput';
 import { StylePopover } from './StylePopover';
@@ -21,6 +21,7 @@ interface Props {
   onToggleHidden: (id: string) => void;
   onStyleChange: (id: string, color: string, style: RowStyle | undefined) => void;
   onInterpretChange?: (id: string, interpret: RowInterpret) => void;
+  onMoveRow?: (fromId: string, toId: string, position: 'before' | 'after') => void;
   onFocus: (id: string) => void;
   onAdd: (kind: RowKind) => void;
   // フォルダーを開く / 閉じる
@@ -32,6 +33,9 @@ interface Props {
 export function ExpressionList(props: Props) {
   // スタイルのメニューを開いている行
   const [styling, setStyling] = useState<string | null>(null);
+  // ドラッグ並び替え中の行とドロップ先
+  const [dragId, setDragId] = useState<string | null>(null);
+  const [dropAt, setDropAt] = useState<{ id: string; pos: 'before' | 'after' } | null>(null);
   // ↑ / ↓ で行を移ったときのカーソル位置（対象行の id と向き・通し番号）
   const [nav, setNav] = useState<{ id: string; edge: 'top' | 'bottom'; tick: number } | null>(null);
   const folders = folderOf(props.rows);
@@ -62,13 +66,61 @@ export function ExpressionList(props: Props) {
         const prev = props.rows[i - 1];
         const canEnter = !folder && row.kind !== 'folder' && !!prev && (prev.kind === 'folder' || !!folders[i - 1]);
         const focused = props.focusId === row.id;
-        const cls = ['expr-row', focused && 'focused', folder && 'in-folder', row.kind && `${row.kind}-row`].filter(Boolean).join(' ');
+        const result = props.results.get(row.id);
+        const warning = props.warnings.get(row.id);
+        const visual: RowVisual | undefined =
+          result && (result.status === 'plot' || result.status === 'definition') ? result.visual : undefined;
+        const canStyle = !props.readOnly && !row.kind && !!visual && visual !== 'tone';
+        const isDragging = dragId === row.id;
+        const dropClass = dropAt?.id === row.id ? (dropAt.pos === 'before' ? 'drop-before' : 'drop-after') : '';
+        const cls = [
+          'expr-row',
+          focused && 'focused',
+          folder && 'in-folder',
+          row.kind && `${row.kind}-row`,
+          isDragging && 'dragging',
+          dropClass,
+        ]
+          .filter(Boolean)
+          .join(' ');
         const label = `${i + 1} 行目`;
+        const canDrag = !props.readOnly && !!props.onMoveRow;
         return (
-          <div key={row.id} className={cls}>
-            <div className="expr-gutter">
+          <div
+            key={row.id}
+            className={cls}
+            onDragOver={(e) => {
+              if (!dragId || dragId === row.id) return;
+              e.preventDefault();
+              const rect = e.currentTarget.getBoundingClientRect();
+              const pos = e.clientY < rect.top + rect.height / 2 ? 'before' : 'after';
+              setDropAt((prev) => (prev?.id === row.id && prev.pos === pos ? prev : { id: row.id, pos }));
+            }}
+            onDrop={(e) => {
+              if (!dragId || dragId === row.id || !dropAt) return;
+              e.preventDefault();
+              props.onMoveRow?.(dragId, row.id, dropAt.pos);
+              setDragId(null);
+              setDropAt(null);
+            }}
+          >
+            <div
+              className={'expr-gutter' + (canDrag ? ' draggable' : '')}
+              draggable={canDrag}
+              title={canDrag ? 'ドラッグで行の順番を入れ替え' : undefined}
+              onDragStart={(e) => {
+                if (!canDrag) return;
+                setDragId(row.id);
+                e.dataTransfer.effectAllowed = 'move';
+                e.dataTransfer.setData('text/plain', row.id);
+              }}
+              onDragEnd={() => {
+                setDragId(null);
+                setDropAt(null);
+              }}
+            >
               <span className="expr-index">{i + 1}</span>
-              {!props.readOnly && !row.kind && (
+              {canStyle && (
                 <button className="expr-style" title="スタイル（色・線・点）" onClick={() => setStyling(styling === row.id ? null : row.id)}>
                   ◐
                 </button>
@@ -87,6 +139,7 @@ export function ExpressionList(props: Props) {
                 <StylePopover
                   color={row.color}
                   style={row.style}
+                  visual={visual}
                   onChange={(color, style) => props.onStyleChange(row.id, color, style)}
                   onClose={() => setStyling(null)}
                 />
@@ -159,13 +212,14 @@ export function ExpressionList(props: Props) {
               </div>
             ) : (
               <>
-                <button
-                  className={'expr-color' + (row.hidden ? ' hidden' : '')}
-                  style={{ '--c': row.color } as React.CSSProperties}
-                  title={row.hidden ? '表示する' : '非表示にする'}
-                  aria-label={row.hidden ? `${label}を表示する` : `${label}を非表示にする`}
-                  disabled={props.readOnly}
-                  onClick={() => props.onToggleHidden(row.id)}
+                <RowBadge
+                  row={row}
+                  label={label}
+                  result={result}
+                  warning={warning}
+                  visual={visual}
+                  readOnly={props.readOnly}
+                  onToggleHidden={() => props.onToggleHidden(row.id)}
                 />
                 <div className="expr-body">
                   <MathInput
@@ -381,4 +435,119 @@ function formatNumber(v: number): string {
   if (Number.isNaN(v)) return '未定義';
   if (!Number.isFinite(v)) return v > 0 ? '∞' : '-∞';
   return String(parseFloat(v.toPrecision(12)));
+}
+
+// 行の解釈・描画種別に合わせて角丸バッジ（Soft Tinted）を描き分ける
+function RowBadge(p: {
+  row: Row;
+  label: string;
+  result?: RowResult;
+  warning?: string;
+  visual?: RowVisual;
+  readOnly?: boolean;
+  onToggleHidden: () => void;
+}) {
+  const { row, label, result, warning, visual, readOnly } = p;
+  const isError = !!warning || result?.status === 'error';
+  const hidden = !!row.hidden;
+  const style = resolveStyle(row.style);
+
+  if (isError) {
+    return (
+      <span className="expr-badge error" title={warning ?? (result?.status === 'error' ? result.message : '')} aria-label="エラー">
+        !
+      </span>
+    );
+  }
+  if (!visual) {
+    return (
+      <span className="expr-badge none" aria-hidden="true">
+        <span className="badge-dash" />
+      </span>
+    );
+  }
+
+  let inner: React.ReactNode = null;
+  let extraClass = '';
+  switch (visual) {
+    case 'color-multi':
+      extraClass = 'multi';
+      inner = <span className="badge-orb" />;
+      break;
+    case 'color-alpha':
+      extraClass = 'alpha';
+      inner = <span className="badge-alpha-fill" />;
+      break;
+    case 'color-gray':
+      extraClass = 'gray';
+      break;
+    case 'ineq':
+      extraClass = 'ineq';
+      inner = <span className="badge-ineq-disc" />;
+      break;
+    case 'line':
+      inner = (
+        <svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true">
+          {style.dash === 'solid' && (
+            <path d="M 2.5 13.5 C 5.5 4.5, 8 4.5, 10 10 S 14.5 15.5, 17.5 6.5" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" />
+          )}
+          {style.dash === 'dashed' && (
+            <path
+              d="M 2.5 14.5 L 17.5 5.5"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2.2"
+              strokeLinecap="round"
+              strokeDasharray="4.5 3.6"
+            />
+          )}
+          {style.dash === 'dotted' && (
+            <path
+              d="M 3 14 L 17 6"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2.7"
+              strokeLinecap="round"
+              strokeDasharray="0.1 4.6"
+            />
+          )}
+        </svg>
+      );
+      break;
+    case 'point':
+      inner = (
+        <svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true">
+          {style.pointShape === 'circle' && <circle cx="10" cy="10" r="4.5" fill="currentColor" />}
+          {style.pointShape === 'ring' && <circle cx="10" cy="10" r="4.5" fill="none" stroke="currentColor" strokeWidth="2.2" />}
+          {style.pointShape === 'square' && <rect x="5.5" y="5.5" width="9" height="9" rx="1.5" fill="currentColor" />}
+          {style.pointShape === 'cross' && (
+            <path d="M 5.8 5.8 L 14.2 14.2 M 14.2 5.8 L 5.8 14.2" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" />
+          )}
+        </svg>
+      );
+      break;
+    case 'tone':
+      inner = (
+        <svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true">
+          <rect x="4" y="8" width="2.4" height="4" rx="1.2" fill="currentColor" />
+          <rect x="8.8" y="4" width="2.4" height="12" rx="1.2" fill="currentColor" />
+          <rect x="13.6" y="6.5" width="2.4" height="7" rx="1.2" fill="currentColor" />
+          {hidden && <path d="M 3.5 16.5 L 16.5 3.5" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />}
+        </svg>
+      );
+      break;
+  }
+
+  return (
+    <button
+      className={['expr-badge', 'interactive', extraClass, hidden && 'hidden'].filter(Boolean).join(' ')}
+      style={{ '--c': row.color } as React.CSSProperties}
+      title={hidden ? '表示する' : '非表示にする'}
+      aria-label={hidden ? `${label}を表示する` : `${label}を非表示にする`}
+      disabled={readOnly}
+      onClick={p.onToggleHidden}
+    >
+      {inner}
+    </button>
+  );
 }

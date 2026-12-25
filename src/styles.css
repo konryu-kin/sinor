@@ -51,6 +51,8 @@ body,
 #root {
   margin: 0;
   height: 100%;
+  overflow: clip;
+  overscroll-behavior: none;
 }
 
 body {
@@ -69,9 +71,11 @@ input {
 
 /* 画面全体: 上に作業の領域、いちばん下にステータスバー */
 .shell {
+  position: fixed;
+  inset: 0;
   display: flex;
   flex-direction: column;
-  height: 100%;
+  overflow: hidden;
 }
 
 /* 左: 出力 + メタ情報、右: 式 */
@@ -192,6 +196,7 @@ input {
   gap: 12px;
   height: 44px;
   padding: 0 12px 0 16px;
+  background: var(--bar);
   border-bottom: 1px solid var(--border);
 }
 
@@ -239,6 +244,7 @@ input {
   display: flex;
   align-items: flex-start;
   padding: 8px 0;
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 55%, transparent);
 }
 
 .expr-row.focused {
@@ -554,7 +560,6 @@ math-field:focus-within::part(virtual-keyboard-toggle) {
 /* ファイルのタブ */
 .toolbar {
   align-items: center;
-  overflow: hidden;
 }
 
 /* エディタのようなタブ。選んでいるタブは上にアクセントの線 */
@@ -592,30 +597,37 @@ math-field:focus-within::part(virtual-keyboard-toggle) {
   display: flex;
   align-items: center;
   gap: 6px;
-  height: 36px;
-  padding: 0 14px;
+  height: 34px;
+  padding: 0 13px;
   border: 1px solid transparent;
   border-bottom: none;
-  border-radius: 6px 6px 0 0;
+  border-radius: 7px 7px 0 0;
   font-family: var(--mono);
   font-size: 12px;
   color: var(--muted);
+  opacity: 0.75;
   cursor: pointer;
   white-space: nowrap;
   user-select: none;
+  transition: opacity 0.12s, background-color 0.12s, color 0.12s;
 }
 
 .tab:hover {
+  opacity: 1;
   color: var(--text);
+  background: color-mix(in srgb, var(--bg) 55%, transparent);
 }
 
 .tab.active {
   position: relative;
   top: 1px;
-  background: var(--bg);
+  height: 35px;
+  opacity: 1;
+  background: var(--panel);
   color: var(--strong);
+  font-weight: 600;
   border-color: var(--border);
-  box-shadow: inset 0 2px 0 var(--accent);
+  box-shadow: 0 -1px 3px rgba(0, 0, 0, 0.04);
 }
 
 .tab.prelude {
@@ -823,7 +835,7 @@ math-field:focus-within::part(virtual-keyboard-toggle) {
 
 .gs-panel {
   position: absolute;
-  bottom: calc(100% + 4px);
+  top: calc(100% + 4px);
   left: 0;
   z-index: 10;
   display: flex;
@@ -835,6 +847,18 @@ math-field:focus-within::part(virtual-keyboard-toggle) {
   border-radius: 8px;
   box-shadow: 0 6px 20px rgba(0, 0, 0, 0.15);
   white-space: nowrap;
+}
+
+.graph-tools .graph-settings summary {
+  height: 28px;
+  padding: 0 10px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.graph-tools .graph-settings summary:hover {
+  border-color: var(--accent);
 }
 
 .gs-check {
@@ -1131,6 +1155,299 @@ body.resizing-y * {
 
 .meta-wrap.collapsed {
   display: none;
+}
+
+/* ツールバーの保存・読み込むボタンと ＋ メニュー */
+.toolbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.toolbar-btn {
+  height: 26px;
+  padding: 0 8px;
+  font-size: 12px;
+  color: var(--text);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.toolbar-btn:hover {
+  border-color: var(--accent);
+  color: var(--strong);
+}
+
+.tab-add-wrap {
+  position: relative;
+  flex-shrink: 0;
+}
+
+.tab-add-menu {
+  position: absolute;
+  top: calc(100% + 4px);
+  right: 0;
+  z-index: 20;
+  min-width: 140px;
+  display: flex;
+  flex-direction: column;
+  padding: 4px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18);
+}
+
+.tab-add-menu button {
+  text-align: left;
+  padding: 6px 10px;
+  font-size: 12.5px;
+  color: var(--text);
+  background: none;
+  border: none;
+  border-radius: 5px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.tab-add-menu button:hover {
+  background: var(--focus-bg);
+  color: var(--strong);
+}
+
+/* 解釈に合わせた行のバッジ（Soft Tinted: 角丸＋淡い背景） */
+.expr-badge {
+  flex-shrink: 0;
+  width: 28px;
+  height: 28px;
+  margin-top: 5px;
+  border-radius: 8px;
+  border: none;
+  background: color-mix(in srgb, var(--c, var(--border)) 15%, transparent);
+  color: var(--c, var(--text));
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  transition: opacity 0.14s, transform 0.1s, background-color 0.14s;
+}
+
+.expr-badge.interactive {
+  cursor: pointer;
+}
+
+.expr-badge.interactive:hover {
+  transform: scale(1.05);
+  background: color-mix(in srgb, var(--c, var(--border)) 22%, transparent);
+}
+
+.expr-badge.none {
+  background: transparent;
+}
+
+.badge-dash {
+  width: 10px;
+  height: 2px;
+  border-radius: 1px;
+  background: var(--muted);
+  opacity: 0.45;
+}
+
+.expr-badge.error {
+  background: color-mix(in srgb, var(--error) 16%, transparent);
+  color: var(--error);
+  font-size: 14px;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.expr-badge.multi {
+  background: linear-gradient(135deg, rgba(255, 107, 107, 0.16), rgba(77, 150, 255, 0.16));
+}
+
+.badge-orb {
+  width: 17px;
+  height: 17px;
+  border-radius: 50%;
+  background: conic-gradient(from 210deg, #ff6b6b, #ffd166, #4ecdc4, #4d96ff, #a66cff, #ff6b6b);
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.08);
+}
+
+.expr-badge.alpha {
+  background-color: transparent;
+  background-image:
+    linear-gradient(45deg, rgba(128, 128, 128, 0.18) 25%, transparent 25%),
+    linear-gradient(-45deg, rgba(128, 128, 128, 0.18) 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, rgba(128, 128, 128, 0.18) 75%),
+    linear-gradient(-45deg, transparent 75%, rgba(128, 128, 128, 0.18) 75%);
+  background-size: 8px 8px;
+  background-position: 0 0, 0 4px, 4px -4px, -4px 0;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--c) 35%, transparent);
+}
+
+.badge-alpha-fill {
+  width: 100%;
+  height: 100%;
+  background: linear-gradient(135deg, var(--c) 5%, transparent 95%);
+}
+
+.expr-badge.gray {
+  background: linear-gradient(135deg, #22262e 12%, #e6e8ec 88%);
+  box-shadow: inset 0 0 0 1px rgba(128, 128, 128, 0.28);
+}
+
+.badge-ineq-disc {
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: linear-gradient(135deg, color-mix(in srgb, var(--c) 82%, transparent) 50%, color-mix(in srgb, var(--c) 14%, transparent) 50%);
+  box-shadow: inset 0 0 0 1.6px var(--c);
+}
+
+.expr-badge.hidden {
+  opacity: 0.28;
+}
+
+/* ドラッグによる行の並び替え */
+.expr-gutter.draggable {
+  cursor: grab;
+}
+
+.expr-gutter.draggable:active {
+  cursor: grabbing;
+}
+
+.expr-row.dragging {
+  opacity: 0.45;
+}
+
+.expr-row.drop-before {
+  box-shadow: inset 0 2px 0 0 var(--accent);
+}
+
+.expr-row.drop-after {
+  box-shadow: inset 0 -2px 0 0 var(--accent);
+}
+
+/* スタイルパネルの HEX・数値直接入力 */
+.sp-hex-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 6px;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.sp-hex {
+  width: 86px;
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--strong);
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  padding: 2px 6px;
+  outline: none;
+}
+
+.sp-hex:focus {
+  border-color: var(--accent);
+}
+
+.sp-num-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  justify-content: flex-end;
+}
+
+.sp-num {
+  width: 48px;
+  font-family: var(--mono);
+  font-size: 11.5px;
+  text-align: right;
+  color: var(--strong);
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 1px 4px;
+  outline: none;
+}
+
+.sp-num:focus {
+  border-color: var(--accent);
+}
+
+.sp-unit {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--muted);
+  min-width: 14px;
+}
+
+/* メタパネルのセクション分割 */
+.meta-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
+}
+
+.meta-section:last-child {
+  padding-bottom: 0;
+  border-bottom: none;
+}
+
+.meta-heading {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+}
+
+.meta-range-text {
+  font-family: var(--mono);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text);
+}
+
+/* メタパネルの表示範囲（中心 x, y, 倍率）の数値入力 */
+.view-inputs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.view-num-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.view-num-field input {
+  width: 68px;
+  font-family: var(--mono);
+  font-size: 11.5px;
+  color: var(--strong);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  padding: 2px 5px;
+  outline: none;
+}
+
+.view-num-field input:focus {
+  border-color: var(--accent);
 }
 
 /* メタ情報の中で開く表示設定は、スクロールの中で切れないようにその場に広げる */

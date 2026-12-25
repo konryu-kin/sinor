@@ -74,7 +74,7 @@ describe('点の成分と点列', () => {
     const P = 'P_{n}=\\left(1,2\\right),\\left(3,4\\right),\\left(5,6\\right)';
     // 定義した点列は全部の点を描く
     const p = build(P);
-    expect(p.results.get('0')).toEqual({ status: 'definition', message: '点列 P_{n}（3 項）' });
+    expect(p.results.get('0')).toMatchObject({ status: 'definition', message: '点列 P_{n}（3 項）', visual: 'point' });
     expect(p.plots.map((q) => q.kind)).toEqual(['point', 'point', 'point']);
     // 項は点。添字の数は定義と同じ（成分を取り出す添字は足せない）
     expect(result(P, 'P_{2}')).toMatchObject({ status: 'plot', message: '2 次元の点' });

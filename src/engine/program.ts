@@ -196,12 +196,21 @@ export interface BuildOptions {
   space?: boolean;
 }
 
+export type RowVisual =
+  | 'line'
+  | 'ineq'
+  | 'point'
+  | 'color-alpha'
+  | 'color-gray'
+  | 'color-multi'
+  | 'tone';
+
 export type RowResult =
   | { status: 'empty' }
   | { status: 'error'; message: string }
-  | { status: 'definition'; message: string }
+  | { status: 'definition'; message: string; visual?: RowVisual }
   | { status: 'value'; values: Value[]; interpret?: ResolvedInterpret; options?: InterpretOption[] }
-  | { status: 'plot'; message: string; interpret?: ResolvedInterpret; options?: InterpretOption[] }
+  | { status: 'plot'; message: string; visual?: RowVisual; interpret?: ResolvedInterpret; options?: InterpretOption[] }
   | { status: 'unsupported'; message: string };
 
 export interface Program {
@@ -399,7 +408,7 @@ export function buildProgram(sourceFiles: SourceFile[], activeName: string, opti
       }
     }
     for (const id of rowIds) {
-      if (!results.has(id)) results.set(id, { status: 'definition', message: describeFn(def, isPoints) });
+      if (!results.has(id)) results.set(id, { status: 'definition', message: describeFn(def, isPoints), ...(isPoints ? { visual: 'point' as const } : {}) });
     }
   }
   const rowsById = new Map(active.rows.map((r) => [r.id, r]));
@@ -434,6 +443,7 @@ export function buildProgram(sourceFiles: SourceFile[], activeName: string, opti
         results.set(def.rowId, {
           status: 'definition',
           message: compiled.pair ? 't で動く複素数' : dim >= 2 ? `t で動く ${dim} 次元の点` : 't に依存する式',
+          ...(!compiled.pair && dim >= 2 ? { visual: 'point' as const } : {}),
         });
     } catch (e) {
       results.set(def.rowId, { status: 'error', message: errorMessage(e) });
@@ -447,6 +457,7 @@ export function buildProgram(sourceFiles: SourceFile[], activeName: string, opti
       const range = paramRange(p.stmt, compiler);
       const values: Value[] = [];
       let message = '';
+      let visual: RowVisual | undefined;
       let interpret: ResolvedInterpret | undefined;
       let options: InterpretOption[] | undefined;
       for (const [i, inst] of instances.entries()) {
@@ -454,7 +465,10 @@ export function buildProgram(sourceFiles: SourceFile[], activeName: string, opti
         if (r.interpret) interpret = r.interpret;
         if (r.options) options = r.options;
         if (r.kind === 'value') values.push(r.value);
-        else message = r.message;
+        else {
+          message = r.message;
+          visual = r.visual;
+        }
       }
       if (instances.length === 0) results.set(p.row.id, { status: 'definition', message: 'for のリストが空です' });
       else if (values.length > 0) results.set(p.row.id, { status: 'value', values, interpret, options });
@@ -462,6 +476,7 @@ export function buildProgram(sourceFiles: SourceFile[], activeName: string, opti
         results.set(p.row.id, {
           status: 'plot',
           message: instances.length > 1 ? `${message} × ${instances.length}` : message,
+          visual,
           interpret,
           options,
         });
@@ -1069,7 +1084,7 @@ function listValues(list: { items: Node[]; dotsAt: number | null }, c: Compiler)
 
 type RowOutcome =
   | { kind: 'value'; value: Value; interpret?: ResolvedInterpret; options?: InterpretOption[] }
-  | { kind: 'plot'; message: string; interpret?: ResolvedInterpret; options?: InterpretOption[] };
+  | { kind: 'plot'; message: string; visual?: RowVisual; interpret?: ResolvedInterpret; options?: InterpretOption[] };
 
 const COLOR_SPACES: Partial<Record<ResolvedInterpret, ColorSpace>> = {
   'color-alpha': 'alpha',
@@ -1163,7 +1178,7 @@ function compileRow(
       if (dim < 2) throw new Unsupported('連続した範囲の for（媒介変数表示）は、点 (a, b) の式にだけ使えます');
       if (deps.has('x') || deps.has('y')) throw new Unsupported('媒介変数表示の式に x, y は使えません');
       push({ ...base(compiled.cost), kind: 'parametric', fns: compiled.fns, tMin: range.lo, tMax: range.hi }, deps);
-      return { kind: 'plot', message: `媒介変数表示（${fmt(range.lo)} ≤ ${range.name} ≤ ${fmt(range.hi)}）` };
+      return { kind: 'plot', message: `媒介変数表示（${fmt(range.lo)} ≤ ${range.name} ≤ ${fmt(range.hi)}）`, visual: 'line' };
     }
 
     const { chosen, options } = resolveInterpret(dim, !!compiled.pair, deps, row.interpret);
@@ -1177,19 +1192,20 @@ function compileRow(
       const amp = dim >= 2 ? compiled.fns[1] : () => 0.5;
       if (!row.hidden) program.tones.push({ key, rowId: row.id, freq, amp });
       program.animated = true;
-      return { kind: 'plot', message: `${label}（▶ 再生で鳴ります）`, interpret: chosen, options };
+      return { kind: 'plot', message: `${label}（▶ 再生で鳴ります）`, visual: 'tone', interpret: chosen, options };
     }
     const space = COLOR_SPACES[chosen];
     if (space) {
       addField(program, row, compiled, e, deps, space);
-      return { kind: 'plot', message: label, interpret: chosen, options };
+      const visual: RowVisual = space === 'alpha' ? 'color-alpha' : space === 'gray' ? 'color-gray' : 'color-multi';
+      return { kind: 'plot', message: label, visual, interpret: chosen, options };
     }
     if (chosen === 'explicit-y') {
       push({ ...base(compiled.cost), kind: 'explicit-y', fn: compiled.fns[0] }, deps);
-      return { kind: 'plot', message: label, interpret: chosen, options };
+      return { kind: 'plot', message: label, visual: 'line', interpret: chosen, options };
     }
     push({ ...base(compiled.cost), kind: 'point', fns: compiled.fns }, deps);
-    return { kind: 'plot', message: label, interpret: chosen, options };
+    return { kind: 'plot', message: label, visual: 'point', interpret: chosen, options };
   }
 
   if (range) throw new Unsupported('連続した範囲の for（媒介変数表示）は、点 (a, b) の式にだけ使えます');
@@ -1204,7 +1220,7 @@ function compileRow(
     const explicit = (kind: 'explicit-y' | 'explicit-x', body: Node): RowOutcome => {
       const { fn, cost } = c.compileScalar(body, [], kind === 'explicit-y' ? 'y = … の右辺' : 'x = … の右辺');
       push({ ...base(cost), kind, fn }, c.dependencies(body));
-      return { kind: 'plot', message: kind === 'explicit-y' ? 'y = f(x)' : 'x = g(y)' };
+      return { kind: 'plot', message: kind === 'explicit-y' ? 'y = f(x)' : 'x = g(y)', visual: 'line' };
     };
     if (isVar(lhs, 'y') && !c.dependencies(rhs).has('y')) return explicit('explicit-y', rhs);
     if (isVar(rhs, 'y') && !c.dependencies(lhs).has('y')) return explicit('explicit-y', lhs);
@@ -1224,7 +1240,8 @@ function compileRow(
     return { g: c.compileIntervalScalar(body, []), fn: numeric.fn, rel };
   });
   push({ ...base(cost), kind: 'implicit', conds }, deps);
-  return { kind: 'plot', message: ops.every((o) => o === '=') ? '陰関数' : '不等式' };
+  const isEq = ops.every((o) => o === '=');
+  return { kind: 'plot', message: isEq ? '陰関数' : '不等式', visual: isEq ? 'line' : 'ineq' };
 }
 
 // 3次元（photon3D）の行の分類。描けるのは曲面 z = f(x, y)、点、空間曲線、音
