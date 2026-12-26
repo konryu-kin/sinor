@@ -1,9 +1,66 @@
-// 画像の書き出し（RGB の PNG、CMYK の TIFF）
+// 画像の書き出し（RGB の PNG、CMYK の TIFF）と書き出しサイズの概算
 
 import { rgbToCmyk } from './engine/color';
 import { download } from './project';
+import { MP4_AUDIO_BITRATE, mp4VideoBitrate } from './video';
 
 export { rgbToCmyk };
+
+export function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes < 0) return '0 B';
+  if (bytes < 1024) return `${Math.round(bytes)} B`;
+  const kb = bytes / 1024;
+  if (kb < 1024) return `${kb.toFixed(kb < 10 ? 1 : 0)} KB`;
+  const mb = kb / 1024;
+  if (mb < 1024) return `${mb.toFixed(mb < 10 ? 1 : 0)} MB`;
+  const gb = mb / 1024;
+  return `${gb.toFixed(2)} GB`;
+}
+
+export type ExportSizeSpec =
+  | { format: 'png'; width: number; height: number }
+  | { format: 'tiff-cmyk'; width: number; height: number }
+  | { format: 'mp4'; width: number; height: number; fps: number; durationSec: number; withAudio: boolean }
+  | { format: 'gif'; width: number; height: number; frameCount: number };
+
+export interface SizeEstimate {
+  minBytes: number;
+  maxBytes: number;
+  exact?: boolean;
+  label: string;
+}
+
+// CMYK TIFF のヘッダー（8 + IFD 162 + 追加データ 24）
+const CMYK_TIFF_HEADER_BYTES = 194;
+
+// 書き出しファイルのサイズを概算する（CMYK TIFF はほぼ正確、MP4 は目標ビットレート上限、PNG/GIF はレンジ）
+export function estimateExportSize(spec: ExportSizeSpec): SizeEstimate {
+  const px = Math.max(0, spec.width * spec.height);
+  switch (spec.format) {
+    case 'tiff-cmyk': {
+      const bytes = CMYK_TIFF_HEADER_BYTES + px * 4;
+      return { minBytes: bytes, maxBytes: bytes, exact: true, label: `約 ${formatBytes(bytes)}` };
+    }
+    case 'png': {
+      const minBytes = Math.max(1024, px * 0.08);
+      const maxBytes = Math.max(4096, px * 1.5);
+      return { minBytes, maxBytes, label: `約 ${formatBytes(minBytes)} 〜 ${formatBytes(maxBytes)}` };
+    }
+    case 'mp4': {
+      const dur = Math.max(0, spec.durationSec);
+      const bps = mp4VideoBitrate(spec.width, spec.height, spec.fps) + (spec.withAudio ? MP4_AUDIO_BITRATE : 0);
+      const maxBytes = Math.max(4096, (bps / 8) * dur * 1.05);
+      return { minBytes: maxBytes * 0.2, maxBytes, label: `最大 約 ${formatBytes(maxBytes)}` };
+    }
+    case 'gif': {
+      const n = Math.max(0, spec.frameCount);
+      // gifenc はディザリングなしの 256 色減色なので LZW 圧縮が比較的よく効く
+      const minBytes = Math.max(1024, px * n * 0.04);
+      const maxBytes = Math.max(4096, px * n * 0.25);
+      return { minBytes, maxBytes, label: `約 ${formatBytes(minBytes)} 〜 ${formatBytes(maxBytes)}` };
+    }
+  }
+}
 
 // RGBA の画素を PNG にする
 export async function encodePng(img: ImageData): Promise<Blob> {
@@ -82,12 +139,15 @@ export function encodeCmykTiff(width: number, height: number, rgba: Uint8Clamped
   return buf;
 }
 
-// 色モードに合わせて保存する: RGB → PNG、CMYK → CMYK の TIFF
-export async function saveImage(img: ImageData, colorMode: 'rgb' | 'cmyk', name = 'photon') {
+// 色モードに合わせて保存する: RGB → PNG、CMYK → CMYK の TIFF（書き出したバイト数を返す）
+export async function saveImage(img: ImageData, colorMode: 'rgb' | 'cmyk', name = 'photon'): Promise<number> {
   if (colorMode === 'cmyk') {
     const tiff = encodeCmykTiff(img.width, img.height, img.data);
-    download(new Blob([tiff as BlobPart], { type: 'image/tiff' }), `${name}-cmyk.tif`);
-  } else {
-    download(await encodePng(img), `${name}.png`);
+    const blob = new Blob([tiff as BlobPart], { type: 'image/tiff' });
+    download(blob, `${name}-cmyk.tif`);
+    return blob.size;
   }
+  const blob = await encodePng(img);
+  download(blob, `${name}.png`);
+  return blob.size;
 }

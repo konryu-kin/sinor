@@ -5,7 +5,7 @@ import { useMemo, useRef, useState } from 'react';
 import type { BuildOptions, Row, SourceFile, Tone } from '../engine/program';
 import type { RenderMode, View } from '../engine/renderer';
 import type { GraphStyle } from '../engine/style';
-import { saveImage } from '../exporters';
+import { estimateExportSize, formatBytes, saveImage } from '../exporters';
 import { download, type Snapshot } from '../project';
 import type { SnapshotFn } from '../renderProtocol';
 import { Cancelled, encodeGif, encodeMp4, synthesizeTones, type Progress, type VideoFrameSpec } from '../video';
@@ -100,6 +100,30 @@ export function ExportDialog(p: Props) {
   );
   const cmyk = p.graph.colorMode === 'cmyk';
 
+  const sizeEstimate = useMemo(() => {
+    if (!frame.ok) return null;
+    if (tab === 'image') {
+      return estimateExportSize({ format: cmyk ? 'tiff-cmyk' : 'png', width: frame.w, height: frame.h });
+    }
+    if (tab === 'timelapse' && p.history.length === 0) return null;
+    if (videoFormat === 'mp4') {
+      const durationSec =
+        tab === 'video'
+          ? Math.max(1, Math.round(duration * fps)) / fps
+          : (p.history.length * Math.max(1, frameMs)) / 1000 + Math.max(0, holdSec);
+      return estimateExportSize({
+        format: 'mp4',
+        width: frame.w,
+        height: frame.h,
+        fps,
+        durationSec,
+        withAudio: tab === 'video' && withAudio && p.tones.length > 0,
+      });
+    }
+    const frameCount = tab === 'video' ? Math.max(1, Math.round(duration * fps)) : p.history.length;
+    return estimateExportSize({ format: 'gif', width: frame.w, height: frame.h, frameCount });
+  }, [frame.ok, frame.w, frame.h, tab, cmyk, videoFormat, duration, fps, withAudio, p.tones.length, p.history.length, frameMs, holdSec]);
+
   // 1枚描く。CMYK の TIFF は分版を自分でするので、表示用の色の制限（ソフトプルーフ）をかけずに描く
   const shoot = (
     t: number,
@@ -135,8 +159,8 @@ export function ExportDialog(p: Props) {
     run(async () => {
       setProgress({ done: 0, total: 1, phase: '描いています' });
       const img = await shoot(p.t, cmyk);
-      await saveImage(img, p.graph.colorMode, p.fileName);
-      return cmyk ? 'CMYK の TIFF で書き出しました' : 'PNG で書き出しました';
+      const bytes = await saveImage(img, p.graph.colorMode, p.fileName);
+      return `${cmyk ? 'CMYK の TIFF' : 'PNG'} で書き出しました（${formatBytes(bytes)}）`;
     });
 
   // 動画・タイムラプス共通: コマの並びを MP4 か GIF にする
@@ -153,11 +177,11 @@ export function ExportDialog(p: Props) {
         signal,
       });
       download(blob, `${name}.mp4`);
-      return note;
+      return note ? `${note}（${formatBytes(blob.size)}）` : `MP4 で書き出しました（${formatBytes(blob.size)}）`;
     }
     const blob = await encodeGif({ width: frame.w, height: frame.h, frameCount: frames, getFrame, onProgress: setProgress, signal });
     download(blob, `${name}.gif`);
-    return null;
+    return `GIF で書き出しました（${formatBytes(blob.size)}）`;
   };
 
   const exportVideo = () =>
@@ -355,6 +379,7 @@ export function ExportDialog(p: Props) {
           )}
           {!progress && message && <div className="meta-hint">{message}</div>}
           <span className="sep" />
+          {!progress && sizeEstimate && <div className="meta-hint">サイズ目安: {sizeEstimate.label}</div>}
           <button
             className="primary"
             disabled={busy || !frame.ok || (tab === 'timelapse' && p.history.length === 0)}

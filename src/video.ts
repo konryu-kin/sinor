@@ -92,6 +92,13 @@ export function synthesizeTones(
 
 // ---- MP4 ----
 
+export const MP4_AUDIO_BITRATE = 192_000;
+
+export function mp4VideoBitrate(width: number, height: number, fps: number): number {
+  // 細い線がつぶれないように、画素数に合わせて多めに
+  return Math.min(50e6, Math.max(4e6, width * height * fps * 0.25));
+}
+
 async function pickVideoCodec(width: number, height: number, fps: number): Promise<string> {
   // H.264 の High → Main → Baseline の順に、この大きさで使えるものを探す
   for (const codec of ['avc1.640034', 'avc1.4d0034', 'avc1.640028', 'avc1.42003e', 'avc1.42001f']) {
@@ -107,7 +114,7 @@ async function pickAudioCodec(sampleRate: number): Promise<{ codec: string; muxe
     ['mp4a.40.2', 'aac'],
     ['opus', 'opus'],
   ] as const) {
-    const r = await AudioEncoder.isConfigSupported({ codec, sampleRate, numberOfChannels: 1, bitrate: 192000 });
+    const r = await AudioEncoder.isConfigSupported({ codec, sampleRate, numberOfChannels: 1, bitrate: MP4_AUDIO_BITRATE });
     if (r.supported) return { codec, muxer };
   }
   return null;
@@ -147,8 +154,7 @@ export async function encodeMp4(opts: {
     width,
     height,
     framerate: fps,
-    // 細い線がつぶれないように、画素数に合わせて多めに
-    bitrate: Math.min(50e6, Math.max(4e6, width * height * fps * 0.25)),
+    bitrate: mp4VideoBitrate(width, height, fps),
     avc: { format: 'avc' },
   });
 
@@ -190,7 +196,7 @@ export async function encodeMp4(opts: {
       output: (chunk, meta) => muxer.addAudioChunk(chunk, meta),
       error: (e) => (failure = e as Error),
     });
-    ae.configure({ codec: audioCodec.codec, sampleRate, numberOfChannels: 1, bitrate: 192000 });
+    ae.configure({ codec: audioCodec.codec, sampleRate, numberOfChannels: 1, bitrate: MP4_AUDIO_BITRATE });
     const BLOCK = 1024;
     for (let s = 0; s < samples.length; s += BLOCK) {
       const data = samples.slice(s, Math.min(samples.length, s + BLOCK));
