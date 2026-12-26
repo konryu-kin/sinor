@@ -27,11 +27,15 @@ export function buildScene(program: Program, o: SceneOptions): { scene: Scene; e
         case 'surface':
           scene.surfaces.push({ mesh: surfaceMesh(plot.fn, o.range, o.resolution ?? 120), color, opacity });
           break;
-        case 'parametric':
-          for (const points of curvePolylines(plot.fns, plot.tMin, plot.tMax, o.range, o.curveSteps ?? 1500)) {
+        case 'parametric': {
+          const tMin = plot.tMinFn ? plot.tMinFn(NaN, NaN, []) : plot.tMin;
+          const tMax = plot.tMaxFn ? plot.tMaxFn(NaN, NaN, []) : plot.tMax;
+          if (!Number.isFinite(tMin) || !Number.isFinite(tMax) || tMin >= tMax) break;
+          for (const points of curvePolylines(plot.fns, tMin, tMax, o.range, o.curveSteps ?? 1500)) {
             scene.lines.push({ points, color, width, opacity });
           }
           break;
+        }
         case 'point': {
           const p = pointOf(
             plot.fns.map((f) => f(NaN, NaN, [])),

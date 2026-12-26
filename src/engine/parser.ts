@@ -10,7 +10,7 @@
 //   後置   a!
 //   基本   数値, 変数, (式), (a, b), {条件: 値, …}, \frac, \sqrt, |式|, 関数呼び出し
 
-import type { CmpOp, Cond, ForClause, ListSpec, Node, Statement } from './ast';
+import type { Clause, CmpOp, Cond, ForClause, ListSpec, Node, Statement } from './ast';
 import { bin, num } from './ast';
 import { CMD_FUNCTIONS, INVERSE, PLAIN_FUNCTIONS } from './builtins';
 import { LatexError, tokenize, type Token } from './lexer';
@@ -226,20 +226,29 @@ class Parser {
       rhsList = { items: list, dotsAt };
     }
 
-    const wheres: { name: string; value: Node }[] = [];
-    const fors: ForClause[] = [];
+    const clauses: Clause[] = [];
     while (this.isKw()) {
       const kw = (this.next() as { v: string }).v;
-      do {
-        if (this.isSym(',')) this.next();
-        if (kw === 'where') wheres.push(this.binding());
-        else fors.push(this.forClause());
-      } while (this.isSym(','));
+      if (kw === 'where') {
+        const defs: { name: string; value: Node }[] = [];
+        do {
+          if (this.isSym(',')) this.next();
+          defs.push(this.binding());
+        } while (this.isSym(','));
+        clauses.push({ kind: 'where', defs });
+      } else {
+        const forItems: ForClause[] = [];
+        do {
+          if (this.isSym(',')) this.next();
+          forItems.push(this.forClause());
+        } while (this.isSym(','));
+        clauses.push({ kind: 'for', items: forItems });
+      }
     }
 
     const rest = this.peek();
     if (rest.t !== 'eof') throw new ParseError(`余分な ${describe(rest)} があります`);
-    return rhsList ? { kind: 'expr', items, ops, wheres, fors, rhsList } : { kind: 'expr', items, ops, wheres, fors };
+    return rhsList ? { kind: 'expr', items, ops, clauses, rhsList } : { kind: 'expr', items, ops, clauses };
   }
 
   // where S = nm

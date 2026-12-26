@@ -5,7 +5,7 @@
 //   4. 残りの行を「何を描くか」に分類する（陽関数、陰関数、点、色、音 …）
 //   5. 描画する式をコンパイルする
 
-import { bin, children, fnKey, num, substitute, type CmpOp, type ListSpec, type Node, type Statement } from './ast';
+import { bin, children, fnKey, num, substitute, type Clause, type CmpOp, type ListSpec, type Node, type Statement } from './ast';
 import { CONSTANTS } from './builtins';
 import {
   CompileError,
@@ -154,6 +154,9 @@ export type Plot =
       fns: Evaluator[];
       tMin: number;
       tMax: number;
+      // 範囲が t に依存するときは描画時に評価する
+      tMinFn?: Evaluator;
+      tMaxFn?: Evaluator;
     })
   | (PlotBase & { kind: 'point'; fns: Evaluator[] })
   // 3次元の曲面 z = f(x, y)（photon3D だけ）
@@ -355,10 +358,17 @@ export function buildProgram(sourceFiles: SourceFile[], activeName: string, opti
       o.stmt = {
         ...o.stmt,
         items: o.stmt.items.map(resolve),
-        fors: o.stmt.fors.map((f) =>
-          f.kind === 'list'
-            ? { ...f, list: { ...f.list, items: f.list.items.map(resolve) } }
-            : { ...f, lo: resolve(f.lo), hi: resolve(f.hi) },
+        clauses: o.stmt.clauses.map((cl) =>
+          cl.kind === 'where'
+            ? { kind: 'where', defs: cl.defs.map((d) => ({ ...d, value: resolve(d.value) })) }
+            : {
+                kind: 'for',
+                items: cl.items.map((f) =>
+                  f.kind === 'list'
+                    ? { ...f, list: { ...f.list, items: f.list.items.map(resolve) } }
+                    : { ...f, lo: resolve(f.lo), hi: resolve(f.hi) },
+                ),
+              },
         ),
       };
     }
@@ -456,15 +466,14 @@ export function buildProgram(sourceFiles: SourceFile[], activeName: string, opti
   // 4. 描画する行を分類してコンパイルする
   for (const p of others) {
     try {
-      const instances = expandLists(expandFor(p.stmt, compiler), compiler);
-      const range = paramRange(p.stmt, compiler);
+      const instances = expandLists(expandClauses(p.stmt, compiler), compiler);
       const values: Value[] = [];
       let message = '';
       let visual: RowVisual | undefined;
       let interpret: ResolvedInterpret | undefined;
       let options: InterpretOption[] | undefined;
       for (const [i, inst] of instances.entries()) {
-        const r = compileRow(inst, p.stmt.ops, range, p.row, `${p.row.id}#${i}`, compiler, program);
+        const r = compileRow(inst.items, p.stmt.ops, inst.range, p.row, `${p.row.id}#${i}`, compiler, program);
         if (r.interpret) interpret = r.interpret;
         if (r.options) options = r.options;
         if (r.kind === 'value') values.push(r.value);
@@ -543,10 +552,9 @@ function parseRows(file: SourceFile, results: Map<string, RowResult> | null): Pa
     try {
       const stmts = parseRowStatements(row.latex);
       if (stmts.length === 1) {
-        parsed.push({ row, file: file.name, stmt: applyWhere(stmts[0]) });
+        parsed.push({ row, file: file.name, stmt: stmts[0] });
       } else {
-        const group = stmts.map((s) => applyWhere(s));
-        parsed.push({ row, file: file.name, stmt: group[0], group });
+        parsed.push({ row, file: file.name, stmt: stmts[0], group: stmts });
       }
     } catch (e) {
       results?.set(row.id, { status: 'error', message: errorMessage(e) });
@@ -555,7 +563,7 @@ function parseRows(file: SourceFile, results: Map<string, RowResult> | null): Pa
   return parsed;
 }
 
-// 式に含まれる変数名を集める（where の依存順解決に使う）
+// 式に含まれる変数名を集める（where / for の参照方向チェックに使う）
 function collectVars(n: Node, out: Set<string>) {
   if (n.k === 'var') {
     out.add(n.name);
@@ -564,45 +572,78 @@ function collectVars(n: Node, out: Set<string>) {
   for (const ch of children(n)) collectVars(ch, out);
 }
 
-// where の定義を式に埋め込む。書く順番に関係なく相互に参照でき、循環していればエラー。
-// 関数の引数と同じ名前は置き換えない
-function applyWhere(stmt: ExprStatement): ExprStatement {
-  if (stmt.wheres.length === 0) return stmt;
-  const defs = new Map<string, Node>();
-  for (const w of stmt.wheres) {
-    if (defs.has(w.name)) throw new CompileError(`where で "${w.name}" が2回定義されています`);
-    defs.set(w.name, w.value);
-  }
-  const resolved = new Map<string, Node>();
-  const visiting = new Set<string>();
-  const resolve = (name: string): Node => {
-    const cached = resolved.get(name);
-    if (cached) return cached;
-    if (visiting.has(name)) throw new CompileError(`where の定義 "${name}" が循環しています`);
-    visiting.add(name);
-    const body = defs.get(name)!;
-    const used = new Set<string>();
-    collectVars(body, used);
-    const deps = new Map<string, Node>();
-    for (const v of used) {
-      if (defs.has(v)) deps.set(v, resolve(v));
+// 補足節（where / for）のルールを検証する:
+// - 同じ変数名を 2 回定義しない
+// - 各段が参照できるのは「より下の段」で定義された変数だけ（同じ段のカンマ区切りや上の段は不可）
+function validateClauses(clauses: Clause[]) {
+  const upper = new Set<string>();
+  let rangeCount = 0;
+
+  for (const cl of clauses) {
+    const here = new Set<string>();
+    const names = cl.kind === 'where' ? cl.defs.map((d) => d.name) : cl.items.map((f) => f.name);
+    for (const name of names) {
+      if (upper.has(name) || here.has(name)) {
+        throw new CompileError(`where / for で "${name}" が2回定義されています`);
+      }
+      here.add(name);
     }
-    const out = deps.size > 0 ? substitute(body, deps) : body;
-    visiting.delete(name);
-    resolved.set(name, out);
-    return out;
-  };
-  for (const name of defs.keys()) resolve(name);
+
+    const exprs: Node[] = [];
+    if (cl.kind === 'where') {
+      for (const d of cl.defs) exprs.push(d.value);
+    } else {
+      for (const f of cl.items) {
+        if (f.kind === 'list') {
+          exprs.push(...f.list.items);
+        } else {
+          rangeCount++;
+          if (rangeCount > 1) throw new CompileError('連続した範囲の for（媒介変数）は1つまでです');
+          if (RESERVED.has(f.name) && f.name !== 't') throw new CompileError(`"${f.name}" は媒介変数に使えません`);
+          exprs.push(f.lo, f.hi);
+        }
+      }
+    }
+
+    const used = new Set<string>();
+    for (const e of exprs) collectVars(e, used);
+    for (const v of used) {
+      if (here.has(v)) {
+        throw new CompileError(`同じ行（カンマ区切り）の "${v}" は参照できません（下の行に分けて書いてください）`);
+      }
+      if (upper.has(v)) {
+        throw new CompileError(`上の行の "${v}" は参照できません（下の行が上の行を補足する順に書いてください）`);
+      }
+    }
+
+    for (const name of here) upper.add(name);
+  }
+}
+
+// 定義の行の where を下の段から順に解決して本体へ埋め込む（関数の引数と同じ名前は置き換えない）
+function applyWhere(stmt: ExprStatement): ExprStatement {
+  if (stmt.clauses.length === 0) return stmt;
+  validateClauses(stmt.clauses);
+
+  let env = new Map<string, Node>();
+  for (let k = stmt.clauses.length - 1; k >= 0; k--) {
+    const cl = stmt.clauses[k];
+    if (cl.kind !== 'where') continue;
+    const next = new Map(env);
+    for (const d of cl.defs) {
+      next.set(d.name, env.size > 0 ? substitute(d.value, env) : d.value);
+    }
+    env = next;
+  }
 
   const lhs = stmt.items[0];
   const shadow =
     stmt.ops.length === 1 && stmt.ops[0] === '=' && lhs.k === 'apply'
       ? [...(lhs.sub ?? []), ...(lhs.args ?? [])].flatMap((a) => (a.k === 'var' ? [a.name] : []))
       : [];
-  const items = stmt.items.map((n, i) => (i === 0 && shadow.length ? n : substitute(n, resolved, shadow)));
-  // 右辺が列なら、列のすべての項に where を入れる
-  const rhsList = stmt.rhsList && { ...stmt.rhsList, items: stmt.rhsList.items.map((n) => substitute(n, resolved, shadow)) };
-  return rhsList ? { ...stmt, items, rhsList } : { ...stmt, items };
+  const items = stmt.items.map((n, i) => (i === 0 && shadow.length ? n : substitute(n, env, shadow)));
+  const rhsList = stmt.rhsList && { ...stmt.rhsList, items: stmt.rhsList.items.map((n) => substitute(n, env, shadow)) };
+  return rhsList ? { ...stmt, items, clauses: [], rhsList } : { ...stmt, items, clauses: [] };
 }
 
 // 添字つき定義の内部名を作る。ラベルがなければベース名そのまま、ラベルがあれば f_{unc,*} の形
@@ -684,12 +725,21 @@ function collectDefinition(
     collectDefinitionGroup(p.group, p.row, p.file, fns, vars, subEntries, fnsHere, reserved);
     return true;
   }
-  const { stmt, row, file } = p;
+  const { row, file } = p;
+  let stmt = p.stmt;
   if (stmt.ops.length !== 1 || stmt.ops[0] !== '=') return false;
-  const [lhs, rhs] = stmt.items;
-  if (stmt.fors.length > 0 && (lhs.k === 'var' || lhs.k === 'apply') && !reserved.has(lhs.name)) {
+  const rawLhs = stmt.items[0];
+  const hasFor = stmt.clauses.some((cl) => cl.kind === 'for');
+  if (hasFor && (rawLhs.k === 'var' || rawLhs.k === 'apply') && !reserved.has(rawLhs.name)) {
     throw new CompileError('定義の行には for を使えません');
   }
+  const isDefLhs =
+    (rawLhs.k === 'var' && !reserved.has(rawLhs.name)) ||
+    (rawLhs.k === 'apply' && !reserved.has(rawLhs.name) && (rawLhs.args ?? []).every((a) => a.k === 'var'));
+  if (!isDefLhs) return false;
+
+  stmt = applyWhere(stmt);
+  const [lhs, rhs] = stmt.items;
 
   if (lhs.k === 'var' && !reserved.has(lhs.name)) {
     const prev = vars.get(lhs.name) ?? fns.get(lhs.name);
@@ -767,8 +817,9 @@ function collectDefinitionGroup(
     subParams: string[];
   };
   const items: Item[] = [];
-  for (const stmt of group) {
-    if (stmt.fors.length > 0) throw new CompileError('定義の行には for を使えません');
+  for (const rawStmt of group) {
+    if (rawStmt.clauses.some((cl) => cl.kind === 'for')) throw new CompileError('定義の行には for を使えません');
+    const stmt = applyWhere(rawStmt);
     if (stmt.rhsList) throw new CompileError('カンマで区切った列は、ベースケースと一緒には書けません');
     const [lhs, rhs] = stmt.items;
     if (lhs.k !== 'apply' || reserved.has(lhs.name) || !lhs.sub || lhs.sub.length === 0) {
@@ -962,11 +1013,11 @@ function defineList(def: FnDef, n: string, argParams: string[], list: ListSpec, 
 // 式の行に列の名前だけ（b）が書かれていたら、for と同じように項ごとに展開する（b → b_1, b_2, …）。
 // y = b なら横線を項の数だけ、b^2 なら各項の2乗の値の一覧。点の列 P なら全部の点を描く。
 // 複数の列があれば同じ番号の項どうしを組にして、短い方の長さに合わせる
-function expandLists(instances: Node[][], c: Compiler): Node[][] {
-  const out: Node[][] = [];
+function expandLists(instances: ExpandedInstance[], c: Compiler): ExpandedInstance[] {
+  const out: ExpandedInstance[] = [];
   for (const inst of instances) {
     const lists = new Map<string, number>();
-    for (const n of inst) collectBareLists(n, c, [], lists);
+    for (const n of inst.items) collectBareLists(n, c, [], lists);
     if (lists.size === 0) {
       out.push(inst);
       continue;
@@ -975,7 +1026,7 @@ function expandLists(instances: Node[][], c: Compiler): Node[][] {
     if (out.length + len > MAX_INSTANCES) throw new CompileError(`列が長すぎます（${MAX_INSTANCES} 個まで描けます）`);
     for (let k = 1; k <= len; k++) {
       const map = new Map<string, Node>([...lists.keys()].map((name) => [name, { k: 'apply', name, sub: [num(k)], args: null }]));
-      out.push(inst.map((n) => substitute(n, map)));
+      out.push({ items: inst.items.map((n) => substitute(n, map)), range: inst.range });
     }
   }
   return out;
@@ -1014,42 +1065,107 @@ function describeFn(def: FnDef, isPoints = false): string {
   return `関数 ${def.name}(${def.general?.params.join(', ') ?? ''})`;
 }
 
-// for k = [リスト] を展開して、変数に値を入れた式の組を作る（for 0 <= t <= 1 は展開しない）
-function expandFor(stmt: ExprStatement, c: Compiler): Node[][] {
-  let instances: Node[][] = [stmt.items];
-  for (const f of stmt.fors) {
-    if (f.kind !== 'list') continue;
-    const values = listValues(f.list, c);
-    const next: Node[][] = [];
-    for (const inst of instances) {
-      for (const v of values) {
-        const map = new Map([[f.name, num(v)]]);
-        next.push(inst.map((n) => substitute(n, map)));
-        if (next.length > MAX_INSTANCES) throw new CompileError(`for の組み合わせが多すぎます（${MAX_INSTANCES} 個まで）`);
-      }
-    }
-    instances = next;
-  }
-  return instances;
-}
-
-// for 0 <= t <= 1 の範囲（媒介変数）
+// for 0 <= t <= 1 の範囲（媒介変数）。t に依存するときは loFn / hiFn を使う
 interface ParamRange {
   name: string;
   lo: number;
   hi: number;
+  loFn?: Evaluator;
+  hiFn?: Evaluator;
+  dynamic?: boolean;
 }
 
-function paramRange(stmt: ExprStatement, c: Compiler): ParamRange | null {
-  const ranges = stmt.fors.filter((f) => f.kind === 'range');
-  if (ranges.length === 0) return null;
-  if (ranges.length > 1) throw new CompileError('連続した範囲の for（媒介変数）は1つまでです');
-  const r = ranges[0];
-  if (RESERVED.has(r.name) && r.name !== 't') throw new CompileError(`"${r.name}" は媒介変数に使えません`);
-  const lo = constant(r.lo, c);
-  const hi = constant(r.hi, c);
-  if (!(lo < hi)) throw new CompileError('媒介変数の範囲は「下限 < 上限」にしてください');
-  return { name: r.name, lo, hi };
+interface ExpandedInstance {
+  items: Node[];
+  range: ParamRange | null;
+}
+
+// where / for の補足節を「下の段が上の段を補足する」向き（下から上）に展開する
+function expandClauses(stmt: ExprStatement, c: Compiler): ExpandedInstance[] {
+  if (stmt.clauses.length === 0) return [{ items: stmt.items, range: null }];
+  validateClauses(stmt.clauses);
+
+  type State = { env: Map<string, Node>; range: { name: string; lo: Node; hi: Node } | null };
+  let states: State[] = [{ env: new Map(), range: null }];
+
+  for (let k = stmt.clauses.length - 1; k >= 0; k--) {
+    const cl = stmt.clauses[k];
+    if (cl.kind === 'where') {
+      for (const st of states) {
+        const nextEnv = new Map(st.env);
+        for (const d of cl.defs) {
+          nextEnv.set(d.name, st.env.size > 0 ? substitute(d.value, st.env) : d.value);
+        }
+        st.env = nextEnv;
+      }
+      continue;
+    }
+
+    const listItems = cl.items.filter((f): f is Extract<typeof f, { kind: 'list' }> => f.kind === 'list');
+    const rangeItems = cl.items.filter((f): f is Extract<typeof f, { kind: 'range' }> => f.kind === 'range');
+    const nextStates: State[] = [];
+
+    for (const st of states) {
+      let range = st.range;
+      if (rangeItems.length === 1) {
+        const r = rangeItems[0];
+        range = {
+          name: r.name,
+          lo: st.env.size > 0 ? substitute(r.lo, st.env) : r.lo,
+          hi: st.env.size > 0 ? substitute(r.hi, st.env) : r.hi,
+        };
+      }
+      if (listItems.length === 0) {
+        nextStates.push({ env: st.env, range });
+        continue;
+      }
+      // 同じ for 行内のカンマ区切りは並列に st.env で評価し、直積をとる
+      const valueLists = listItems.map((f) => ({
+        name: f.name,
+        values: listValues(
+          st.env.size > 0 ? { ...f.list, items: f.list.items.map((n) => substitute(n, st.env)) } : f.list,
+          c,
+        ),
+      }));
+      let combos: Map<string, Node>[] = [st.env];
+      for (const vl of valueLists) {
+        const grown: Map<string, Node>[] = [];
+        for (const env of combos) {
+          for (const v of vl.values) {
+            const e = new Map(env);
+            e.set(vl.name, num(v));
+            grown.push(e);
+            if (nextStates.length + grown.length > MAX_INSTANCES) {
+              throw new CompileError(`for の組み合わせが多すぎます（${MAX_INSTANCES} 個まで）`);
+            }
+          }
+        }
+        combos = grown;
+      }
+      for (const env of combos) nextStates.push({ env, range });
+    }
+    states = nextStates;
+  }
+
+  return states.map((st) => ({
+    items: st.env.size > 0 ? stmt.items.map((n) => substitute(n, st.env)) : stmt.items,
+    range: st.range ? compileRange(st.range.name, st.range.lo, st.range.hi, c) : null,
+  }));
+}
+
+function compileRange(name: string, loNode: Node, hiNode: Node, c: Compiler): ParamRange {
+  const loDeps = c.dependencies(loNode);
+  const hiDeps = c.dependencies(hiNode);
+  if (loDeps.has('x') || loDeps.has('y') || hiDeps.has('x') || hiDeps.has('y')) {
+    throw new CompileError('媒介変数の範囲は x, y を含まない式にしてください');
+  }
+  const loFn = c.compileScalar(loNode, [], '媒介変数の下限').fn;
+  const hiFn = c.compileScalar(hiNode, [], '媒介変数の上限').fn;
+  const dynamic = loDeps.has('t') || hiDeps.has('t');
+  const lo = loFn(NaN, NaN, []);
+  const hi = hiFn(NaN, NaN, []);
+  if (!dynamic && !(lo < hi)) throw new CompileError('媒介変数の範囲は「下限 < 上限」にしてください');
+  return dynamic ? { name, lo, hi, loFn, hiFn, dynamic: true } : { name, lo, hi };
 }
 
 function constant(n: Node, c: Compiler): number {
@@ -1171,8 +1287,23 @@ function compileRow(
     if (range) {
       if (dim < 2) throw new Unsupported('連続した範囲の for（媒介変数表示）は、点 (a, b) の式にだけ使えます');
       if (deps.has('x') || deps.has('y')) throw new Unsupported('媒介変数表示の式に x, y は使えません');
-      push({ ...base(compiled.cost), kind: 'parametric', fns: compiled.fns, tMin: range.lo, tMax: range.hi }, deps);
-      return { kind: 'plot', message: `媒介変数表示（${fmt(range.lo)} ≤ ${range.name} ≤ ${fmt(range.hi)}）`, visual: 'line' };
+      if (range.dynamic) deps.add('t');
+      push(
+        {
+          ...base(compiled.cost),
+          kind: 'parametric',
+          fns: compiled.fns,
+          tMin: range.lo,
+          tMax: range.hi,
+          ...(range.dynamic ? { tMinFn: range.loFn, tMaxFn: range.hiFn } : {}),
+        },
+        deps,
+      );
+      return {
+        kind: 'plot',
+        message: range.dynamic ? `媒介変数表示（${range.name}）` : `媒介変数表示（${fmt(range.lo)} ≤ ${range.name} ≤ ${fmt(range.hi)}）`,
+        visual: 'line',
+      };
     }
 
     const { chosen, options } = resolveInterpret(dim, !!compiled.pair, deps, row.interpret);
@@ -1270,8 +1401,22 @@ function compileRow3d(
     if (range) {
       if (dim < 2 || dim > 3) throw new Unsupported('空間曲線は (a, b, c) の式に for 0 ≤ s ≤ 1 をつけて書きます');
       if (deps.has('x') || deps.has('y')) throw new Unsupported('空間曲線の式に x, y は使えません');
-      push({ ...base(compiled.cost), kind: 'parametric', fns: compiled.fns, tMin: range.lo, tMax: range.hi }, deps);
-      return { kind: 'plot', message: `空間曲線（${fmt(range.lo)} ≤ ${range.name} ≤ ${fmt(range.hi)}）` };
+      if (range.dynamic) deps.add('t');
+      push(
+        {
+          ...base(compiled.cost),
+          kind: 'parametric',
+          fns: compiled.fns,
+          tMin: range.lo,
+          tMax: range.hi,
+          ...(range.dynamic ? { tMinFn: range.loFn, tMaxFn: range.hiFn } : {}),
+        },
+        deps,
+      );
+      return {
+        kind: 'plot',
+        message: range.dynamic ? `空間曲線（${range.name}）` : `空間曲線（${fmt(range.lo)} ≤ ${range.name} ≤ ${fmt(range.hi)}）`,
+      };
     }
     const hasXY = deps.has('x') || deps.has('y');
     if (row.interpret === 'tone' && !hasXY && dim <= 2) {

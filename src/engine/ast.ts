@@ -48,13 +48,17 @@ export type ForClause =
   | { kind: 'list'; name: string; list: ListSpec }
   | { kind: 'range'; name: string; lo: Node; hi: Node };
 
+// 式に続く補足節（where / for の 1 段）。下の段が上の段を補足し、同じ段のカンマ区切りは並列・独立
+export type Clause =
+  | { kind: 'where'; defs: { name: string; value: Node }[] }
+  | { kind: 'for'; items: ForClause[] };
+
 export type Statement = {
   kind: 'expr';
   // 最上位の比較の連鎖。比較がなければ items は1つで ops は空
   items: Node[];
   ops: CmpOp[];
-  wheres: { name: string; value: Node }[];
-  fors: ForClause[];
+  clauses: Clause[];
   // 右辺がカンマで区切った列のとき（b_n = 1, 2, 3, ..., 10）。items[1] はその最初の項
   rhsList?: ListSpec;
 };

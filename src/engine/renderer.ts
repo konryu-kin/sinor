@@ -494,13 +494,16 @@ function drawParametric(
   const fx = plot.fns[0];
   const fy = plot.fns[1];
   if (!fx || !fy) return 0;
+  const tMin = plot.tMinFn ? plot.tMinFn(NaN, NaN, []) : plot.tMin;
+  const tMax = plot.tMaxFn ? plot.tMaxFn(NaN, NaN, []) : plot.tMax;
+  if (!Number.isFinite(tMin) || !Number.isFinite(tMax) || tMin >= tMax) return 0;
   const n = Math.round(2000 / Math.max(step, 0.5));
   const args = [0];
   beginLine(ctx, plot.color, plot.style);
   ctx.beginPath();
   let prev: [number, number] | null = null;
   for (let i = 0; i <= n; i++) {
-    args[0] = plot.tMin + ((plot.tMax - plot.tMin) * i) / n;
+    args[0] = tMin + ((tMax - tMin) * i) / n;
     const x = fx(NaN, NaN, args);
     const y = fy(NaN, NaN, args);
     if (!Number.isFinite(x) || !Number.isFinite(y)) {

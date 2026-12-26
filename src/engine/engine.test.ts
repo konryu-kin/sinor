@@ -189,11 +189,16 @@ describe('数列・関数列', () => {
 });
 
 describe('where と for', () => {
-  it('where は式の中で改行して書ける（多段・順不同も可、独立した行には書けない）', () => {
+  it('where は下の段が上の段を補足する向きで書ける（同段・逆向き・独立行はエラー）', () => {
     expect(value('S+T\\text{ where }S=2,T=3')).toBe(5);
     expect(build('S+T\nwhere S=2,T=3').results.get('0')).toMatchObject({ status: 'value', values: [5] });
-    expect(build('S+T\nwhere S=2\nwhere T=S+1').results.get('0')).toMatchObject({ status: 'value', values: [5] });
-    // トップダウンの多段 where（後ろの where の a を前の where の z が参照する）
+    // 下の段（S）が上の段（T）を補足する
+    expect(build('S+T\nwhere T=S+1\nwhere S=2').results.get('0')).toMatchObject({ status: 'value', values: [5] });
+    // 同じ行のカンマ区切り同士の参照はエラー
+    expect(build('S+T\nwhere S=2,T=S+1').results.get('0')!.status).toBe('error');
+    // 上の段を下の段が参照する逆向きはエラー
+    expect(build('S+T\nwhere S=2\nwhere T=S+1').results.get('0')!.status).toBe('error');
+    // トップダウンの多段 where（下の where の a を上の where の z が参照する）
     const p = build('x+z\nwhere z=x^{a+2},w=x\nwhere a=2');
     const plot = p.plots[0];
     expect(plot.kind).toBe('explicit-y');
@@ -201,6 +206,16 @@ describe('where と for', () => {
     // 循環定義と独立行はエラー
     expect(build('a\nwhere a=b\nwhere b=a').results.get('0')!.status).toBe('error');
     expect(build('S+T', 'where S=2').results.get('1')!.status).toBe('error');
+  });
+
+  it('where と for を混ぜても下の段が上の段を補足する', () => {
+    // 下の for k が上の where a を補足する
+    expect(values('a\n\\operatorname{where}a=k+1\n\\operatorname{for}k=[1...3]')).toEqual([2, 3, 4]);
+    // 下の媒介変数 for a が上の where r を補足する
+    const p = build('(r\\cos a,r\\sin a)\n\\operatorname{where}r=2+\\cos a\n\\operatorname{for}0\\le a\\le2\\pi');
+    const pl = p.plots[0];
+    expect(pl.kind).toBe('parametric');
+    if (pl.kind === 'parametric') expect(pl.fns[0](NaN, NaN, [0])).toBeCloseTo(3);
   });
 
   it('for で複数描く', () => {
@@ -233,6 +248,45 @@ describe('点と媒介変数表示', () => {
     expect(p3.animated).toBe(true);
     // 数の式には使えない
     expect(status('y=x+s for 0\\le s\\le1')).toBe('unsupported');
+  });
+
+  it('媒介変数の範囲に t や where・for の変数を使える', () => {
+    const p = build('(\\cos a,\\sin a)\n\\operatorname{for}0\\le a\\le t');
+    expect(p.animated).toBe(true);
+    const plot = p.plots[0];
+    expect(plot.kind).toBe('parametric');
+    if (plot.kind === 'parametric') {
+      expect(plot.tMinFn).toBeDefined();
+      expect(plot.tMaxFn).toBeDefined();
+      clock.t = 0;
+      expect(plot.tMaxFn!(NaN, NaN, [])).toBe(0);
+      clock.t = Math.PI;
+      expect(plot.tMaxFn!(NaN, NaN, [])).toBeCloseTo(Math.PI);
+      clock.t = 0;
+    }
+
+    // where の定義を for の範囲に使える
+    const p2 = build('(\\cos a,\\sin a)\n\\operatorname{for}0\\le a\\le m\n\\operatorname{where}m=2\\pi');
+    const pl2 = p2.plots[0];
+    expect(pl2.kind === 'parametric' && pl2.tMax).toBeCloseTo(2 * Math.PI);
+
+    // 他の for リストの変数を媒介変数の範囲に使える
+    const p3 = build('(\\cos a,\\sin a)\n\\operatorname{for}0\\le a\\le k\n\\operatorname{for}k=\\left[1...3\\right]');
+    expect(p3.plots.length).toBe(3);
+    expect(p3.plots.map((pl) => (pl.kind === 'parametric' ? pl.tMax : null))).toEqual([1, 2, 3]);
+  });
+
+  it('複数の for リストは下の段が上の段を補足する向きで展開される', () => {
+    const p = build('\\left|\\left(x,y\\right)-\\left(i,j\\right)\\right|<1\n\\operatorname{for}i=\\left[1...j\\right]\n\\operatorname{for}j=\\left[1...10\\right]');
+    expect(p.plots.length).toBe(55);
+    expect(p.plots.every((pl) => pl.kind === 'implicit')).toBe(true);
+
+    // 同じ行のカンマ区切り同士の参照はエラー
+    expect(status('i+j\n\\operatorname{for}i=\\left[1...10\\right],j=\\left[1...i\\right]')).toBe('error');
+    // 上の段を下の段が参照する逆向きはエラー
+    expect(status('i+j\n\\operatorname{for}j=\\left[1...10\\right]\n\\operatorname{for}i=\\left[1...j\\right]')).toBe('error');
+    // 循環している for もエラー
+    expect(status('x+i+j\n\\operatorname{for}i=\\left[1...j\\right]\n\\operatorname{for}j=\\left[1...i\\right]')).toBe('error');
   });
 
   it('3次元の点', () => {
