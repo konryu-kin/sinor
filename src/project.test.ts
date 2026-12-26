@@ -69,6 +69,24 @@ describe('プロジェクトの名前', () => {
     expect(p2.tEnd).toBe('loop');
   });
 
+  it('行の color は #RGB / #RRGGBB のみ許可し不正な値はパレット色にフォールバックする', () => {
+    const raw = {
+      ...newProject(),
+      files: [
+        {
+          name: 'main',
+          rows: [
+            { latex: 'x', color: '#12abEF' },
+            { latex: 'y', color: 'red; background: url(evil)' },
+          ],
+        },
+      ],
+    };
+    const p = parseProject(JSON.stringify(raw));
+    expect(p.files[0].rows[0].color).toBe('#12abEF');
+    expect(p.files[0].rows[1].color).toMatch(/^#[0-9a-fA-F]{6}$/);
+  });
+
   it('history を定期キーフレーム＋行差分で圧縮・復元でき、破損した差分があっても次のキーフレームから復旧する', () => {
     const baseRows = Array.from({ length: 10 }, (_, i) => ({ latex: `y=${i}x`, color: '#399ee6' }));
     const history: Snapshot[] = [];

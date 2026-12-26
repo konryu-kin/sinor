@@ -105,7 +105,12 @@ class JsGenerator {
     const unpack = totalArgs > 0 ? Array.from({ length: totalArgs }, (_, i) => `const a${i} = _a[${i}];`).join(' ') : '';
     const fns = out.map((expr) => `(x, y, _a) => { ${unpack} return ${expr}; }`).join(',\n  ');
     const code = `${this.defs.join('\n')}\nreturn [\n  ${fns}\n];`;
-    const factory = new Function('clock', 'H', code) as (clk: typeof clock, h: typeof HELPERS) => Evaluator[];
+    let factory: (clk: typeof clock, h: typeof HELPERS) => Evaluator[];
+    try {
+      factory = new Function('clock', 'H', code) as (clk: typeof clock, h: typeof HELPERS) => Evaluator[];
+    } catch {
+      throw new JsUnsupported('動的コード生成が無効');
+    }
     return factory(clock, HELPERS);
   }
 
@@ -260,7 +265,7 @@ class JsGenerator {
         if (p) return Array.from({ length: p.dim }, (_, i) => `a${p.offset + i}`);
         if (node.name === 'x' || node.name === 'y') return [node.name];
         if (node.name === 't') return ['clock.t'];
-        if (node.name in CONSTANTS) return [lit(CONSTANTS[node.name])];
+        if (Object.hasOwn(CONSTANTS, node.name)) return [lit(CONSTANTS[node.name])];
         if (!this.c.vars.has(node.name) && this.c.isImaginaryUnit(node.name, params)) return cx('[0, 1]');
         return this.emitVar(node.name);
       }
@@ -317,7 +322,7 @@ class JsGenerator {
         const parts = node.args.map((a) => this.expr(a, params));
         if (parts.length === 1 && parts[0].complex) {
           const v = parts[0][0];
-          if (node.name in COMPLEX_FNS) return cx(`H.CB.${node.name}(${v})`);
+          if (Object.hasOwn(COMPLEX_FNS, node.name)) return cx(`H.CB.${node.name}(${v})`);
           switch (node.name) {
             case 'abs':
               return [`((_z) => Math.hypot(_z[0], _z[1]))(${v})`];
@@ -338,10 +343,10 @@ class JsGenerator {
         }
         if (parts.some((p) => p.length !== 1)) throw new JsUnsupported(`点の関数 ${node.name}`);
         const args = parts.map((p) => p[0]);
-        const direct = DIRECT_MATH[node.name];
+        const direct = Object.hasOwn(DIRECT_MATH, node.name) ? DIRECT_MATH[node.name] : undefined;
         if (direct) return [`${direct}(${args.join(', ')})`];
         if (node.name === 'mod') return [`(((${args[0]} % ${args[1]}) + ${args[1]}) % ${args[1]})`];
-        if (node.name in BUILTINS) return [`H.B.${node.name}.fn(${args.join(', ')})`];
+        if (Object.hasOwn(BUILTINS, node.name)) return [`H.B.${node.name}.fn(${args.join(', ')})`];
         throw new JsUnsupported(`未対応の関数 ${node.name}`);
       }
       case 'apply': {

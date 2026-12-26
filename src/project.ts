@@ -271,6 +271,10 @@ export function saveProject(p: Project) {
 const sanitizeInterpret = (v: unknown): RowInterpret | undefined =>
   typeof v === 'string' && v !== 'auto' && (ROW_INTERPRETS as readonly string[]).includes(v) ? (v as RowInterpret) : undefined;
 
+const HEX_COLOR = /^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/;
+const sanitizeColor = (v: unknown, fallback: string): string =>
+  typeof v === 'string' && HEX_COLOR.test(v.trim()) ? v.trim() : fallback;
+
 // 読み込んだ行のデータを、正しい値だけの行にする（photon3D の保存データにも使う）
 export const parseRows = (rows: unknown): Row[] =>
   (Array.isArray(rows) ? rows : []).map((r: Partial<Row>, i: number) => {
@@ -278,7 +282,7 @@ export const parseRows = (rows: unknown): Row[] =>
     return {
       id: newId(),
       latex: String(r.latex ?? ''),
-      color: String(r.color ?? PALETTE[i % PALETTE.length]),
+      color: sanitizeColor(r.color, PALETTE[i % PALETTE.length]),
       hidden: Boolean(r.hidden),
       style: sanitizeStyle(r.style),
       ...(interpret ? { interpret } : {}),
