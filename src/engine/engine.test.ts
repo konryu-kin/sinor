@@ -1032,4 +1032,26 @@ describe('合成モード (blend)', () => {
     expect(opsAtFill).toEqual(['lighter', 'difference']);
     expect(currentOp).toBe('source-over');
   });
+
+  it('陰関数・不等式の GPU シェーダーが生成され、破線指定時は CPU フォールバック（null）になる', () => {
+    const p = buildProgram(
+      [
+        {
+          name: 'main',
+          rows: [
+            { id: 'i1', latex: 'x^{2}+y^{2}=4', color: '#ff0000' },
+            { id: 'i2', latex: 'x^{2}+y^{2}\\le4', color: '#00ff00' },
+            { id: 'i3', latex: 'x^{2}+y^{2}=9', color: '#0000ff', style: { dash: 'dashed' } },
+          ],
+        },
+      ],
+      'main',
+    );
+    const p1 = p.plots.find((pl) => pl.rowId === 'i1');
+    const p2 = p.plots.find((pl) => pl.rowId === 'i2');
+    const p3 = p.plots.find((pl) => pl.rowId === 'i3');
+    expect(p1?.kind === 'implicit' && p1.gpuShader).toContain('dFdx(g0)');
+    expect(p2?.kind === 'implicit' && p2.gpuShader).toContain('smoothstep');
+    expect(p3?.kind === 'implicit' && p3.gpuShader).toBeNull();
+  });
 });

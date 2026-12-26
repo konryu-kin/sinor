@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { Program } from '../engine/program';
-import type { RenderMode, RenderStats, View } from '../engine/renderer';
+import type { RenderStats, View } from '../engine/renderer';
 import { DEFAULT_GRAPH_STYLE, type GraphStyle } from '../engine/style';
 import { compact, sci, timeOrder, type Throughput } from '../timeOrder';
 
@@ -11,14 +11,12 @@ interface Props {
   onViewChange: (v: View) => void;
   canvasSize: { w: number; h: number };
   step: number;
-  mode: RenderMode;
   onStepChange: (step: number) => void;
   maxDepth: number;
   onMaxDepthChange: (depth: number) => void;
   // 許容誤差の指数（10^tolExp）。null は 0
   tolExp: number | null;
   onTolExpChange: (exp: number | null) => void;
-  onModeChange: (mode: RenderMode) => void;
   graph: GraphStyle;
   onGraphChange: (g: GraphStyle) => void;
   onExportImage: () => void;
@@ -92,13 +90,6 @@ export function MetaPanel(p: Props) {
       <section className="meta-section">
         <div className="meta-heading">描画設定</div>
         <div className="meta-controls">
-          <label title="色マッピングの描き方（線や陰関数は常に CPU）">
-            モード
-            <select value={p.mode} onChange={(e) => p.onModeChange(e.target.value as RenderMode)}>
-              <option value="gpu">GPU · シェーダー</option>
-              <option value="cpu">CPU · Canvas 2D</option>
-            </select>
-          </label>
           <label>
             解像度
             <select value={p.step} onChange={(e) => p.onStepChange(Number(e.target.value))}>

@@ -13,7 +13,7 @@ import { Timelapse } from './components/Timelapse';
 import { ToneEngine } from './engine/audio';
 import { clock, DEFAULT_MAX_DEPTH } from './engine/compiler';
 import { buildProgram, folderOf, PRELUDE, type Row, type SourceFile } from './engine/program';
-import { DEFAULT_VIEW, type RenderMode, type RenderStats, type View } from './engine/renderer';
+import { DEFAULT_VIEW, type RenderStats, type View } from './engine/renderer';
 import { DEFAULT_GRAPH_STYLE, type GraphStyle, type RowStyle } from './engine/style';
 import type { SnapshotFn } from './renderProtocol';
 import { sampleFile } from './samples';
@@ -55,7 +55,6 @@ export function App() {
   // 許容誤差の指数（10 のべき）。null は 0（丸め誤差だけ）
   const [tolExp, setTolExp] = useState<number | null>(null);
   const tolerance = tolExp === null ? 0 : Math.pow(10, tolExp);
-  const [mode, setMode] = useState<RenderMode>('gpu');
   const [playing, setPlaying] = useState(false);
   const [t, setT] = useState(0);
   const [tMax, setTMax] = useState(initial.tMax);
@@ -781,7 +780,7 @@ export function App() {
           source={source}
           step={step}
           dark={dark}
-          mode={mode}
+          mode="gpu"
           t={t}
           graph={graph}
           canvasRef={canvasRef}
@@ -850,13 +849,11 @@ export function App() {
           onViewChange={setView}
           canvasSize={canvasSize}
           step={step}
-          mode={mode}
           onStepChange={setStep}
           maxDepth={maxDepth}
           onMaxDepthChange={setMaxDepth}
           tolExp={tolExp}
           onTolExpChange={setTolExp}
-          onModeChange={setMode}
           graph={graph}
           onGraphChange={setGraph}
           onExportImage={() => setExporting('image')}
@@ -1042,7 +1039,7 @@ export function App() {
           canvasSize={canvasSize}
           step={step}
           dark={dark}
-          mode={mode}
+          mode="gpu"
           graph={graph}
           t={t}
           speed={layout.speed}
@@ -1059,7 +1056,7 @@ export function App() {
       stats={stats}
       program={program}
       throughput={throughput.current}
-      mode={mode}
+      mode="gpu"
       step={step}
       tolExp={tolExp}
       graph={graph}

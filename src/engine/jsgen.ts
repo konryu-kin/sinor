@@ -20,6 +20,7 @@ import {
   type Recurrence,
 } from './compiler';
 import { cadd, cdiv, cmul, COMPLEX_FNS, cpow, csub } from './complex';
+import { extractCse, optimizeAst } from './optimize';
 
 class JsUnsupported extends Error {}
 
@@ -94,16 +95,28 @@ class JsGenerator {
   private done = new Set<string>();
   private active = new Set<string>();
   private varCache = new Map<string, JExpr>();
+  private cseVars = new Set<string>();
   private tmpSeq = 0;
 
   constructor(private c: Compiler) {}
 
   compile(node: Node, params: Param[]): Evaluator[] {
-    const out = this.expr(node, params);
+    const opt = optimizeAst(node, this.c.fns, this.c.vars);
+    const { lets, roots } = extractCse([opt], (n) => this.c.shape(n, params) === 1);
+    const prevCse = new Set(this.cseVars);
+    const cseLines: string[] = [];
+    for (const b of lets) {
+      const e = this.scalar(b.node, params);
+      cseLines.push(`const ${b.name} = ${e};`);
+      this.cseVars.add(b.name);
+    }
+    const out = this.expr(roots[0], params);
+    this.cseVars = prevCse;
     if (out.complex) throw new JsUnsupported('複素数のトップレベル出力');
     const totalArgs = paramsSize(params);
     const unpack = totalArgs > 0 ? Array.from({ length: totalArgs }, (_, i) => `const a${i} = _a[${i}];`).join(' ') : '';
-    const fns = out.map((expr) => `(x, y, _a) => { ${unpack} return ${expr}; }`).join(',\n  ');
+    const preamble = [unpack, ...cseLines].filter(Boolean).join(' ');
+    const fns = out.map((expr) => `(x, y, _a) => { ${preamble} return ${expr}; }`).join(',\n  ');
     const code = `${this.defs.join('\n')}\nreturn [\n  ${fns}\n];`;
     let factory: (clk: typeof clock, h: typeof HELPERS) => Evaluator[];
     try {
@@ -260,6 +273,7 @@ class JsGenerator {
       case 'num':
         return [lit(node.v)];
       case 'var': {
+        if (this.cseVars.has(node.name)) return [node.name];
         const p = findParam(params, node.name);
         if (p?.complex) return cx(`[a${p.offset}, a${p.offset + 1}]`);
         if (p) return Array.from({ length: p.dim }, (_, i) => `a${p.offset + i}`);

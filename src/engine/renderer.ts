@@ -3,7 +3,7 @@
 import { proofImage } from './color';
 import { domainColor } from './complex';
 import { counters, RecursionError } from './compiler';
-import { ShaderRenderer } from './gpu';
+import { ShaderRenderer, VectorGpuRenderer } from './gpu';
 import { range, type Iv } from './interval';
 import { hexToRgb, type ColorField, type ColorSpace, type ImplicitRel, type Plot, type Program } from './program';
 import { dashPattern, DEFAULT_GRAPH_STYLE, type BlendMode, type GraphStyle, type Style } from './style';
@@ -115,6 +115,164 @@ export interface RowCost {
 export const DEFAULT_VIEW: View = { cx: 0, cy: 0, scale: 50 };
 
 let gpu: ShaderRenderer | null = null;
+let vecGpu: VectorGpuRenderer | null = null;
+let vecBuf = new Float32Array(4096);
+
+function ensureVecBuf(needed: number): Float32Array {
+  if (vecBuf.length < needed) {
+    let cap = vecBuf.length;
+    while (cap < needed) cap *= 2;
+    const next = new Float32Array(cap);
+    next.set(vecBuf);
+    vecBuf = next;
+  }
+  return vecBuf;
+}
+
+// t に依存しない静的レイヤー（背景・静的色マッピング・グリッド・先頭の静的プロット群）のキャッシュ。
+// 再生中に t だけが変わるフレームでは、ここを 1 回の drawImage で再利用して動く式だけ描き直す。
+interface StaticLayerCache {
+  canvas: AnyCanvas;
+  program: Program;
+  key: string;
+  fieldMode: RenderMode | null;
+  fieldNote: string | null;
+  warnings: Map<string, string>;
+}
+let staticCache: StaticLayerCache | null = null;
+
+function drawPlots(
+  ctx: Ctx2D,
+  width: number,
+  height: number,
+  view: View,
+  plots: Plot[],
+  start: number,
+  end: number,
+  opts: RenderOptions,
+  tolerance: number,
+  stats: RenderStats,
+  guard: Guard,
+) {
+  const step = opts.step;
+  for (let i = start; i < end; i++) {
+    const plot = plots[i];
+
+    // 同じ見た目の点が連続するとき（for で生成した大量の点など）は 1 バッチで GPU / Canvas 2D 描画する
+    if (plot.kind === 'point') {
+      let j = i + 1;
+      while (
+        j < end &&
+        plots[j].kind === 'point' &&
+        plots[j].color === plot.color &&
+        plots[j].style.blend === plot.style.blend &&
+        plots[j].style.opacity === plot.style.opacity &&
+        plots[j].style.pointSize === plot.style.pointSize &&
+        plots[j].style.pointShape === plot.style.pointShape
+      ) {
+        j++;
+      }
+      if (j - i >= 2) {
+        drawPointBatch(ctx, width, height, view, plots as PointPlot[], i, j, opts, stats, guard);
+        i = j - 1;
+        continue;
+      }
+    }
+
+    // 同じ見た目の実線媒介変数曲線が連続するとき（for で生成した大量の曲線など）は GPU インスタンス描画で 1 パスにまとめる
+    if (
+      plot.kind === 'parametric' &&
+      opts.mode === 'gpu' &&
+      plot.style.dash === 'solid' &&
+      !plot.style.lineHidden &&
+      plot.style.width > 0 &&
+      plot.style.opacity > 0 &&
+      typeof ctx.drawImage === 'function'
+    ) {
+      let j = i + 1;
+      while (
+        j < end &&
+        plots[j].kind === 'parametric' &&
+        plots[j].color === plot.color &&
+        plots[j].style.blend === plot.style.blend &&
+        plots[j].style.opacity === plot.style.opacity &&
+        plots[j].style.width === plot.style.width &&
+        plots[j].style.dash === 'solid' &&
+        !plots[j].style.lineHidden
+      ) {
+        j++;
+      }
+      if (j - i >= 2) {
+        vecGpu ??= new VectorGpuRenderer();
+        if (vecGpu.available) {
+          drawParametricBatchGpu(ctx, width, height, view, plots as ParametricPlot[], i, j, opts, stats, guard);
+          i = j - 1;
+          continue;
+        }
+      }
+    }
+
+    guard(plot.rowId, plot.runtime, () => {
+      let n = 0;
+      let factor = 1;
+      let usedGpu = false;
+      const comp = CANVAS_BLEND[plot.style.blend];
+      if (comp !== 'source-over') ctx.globalCompositeOperation = comp;
+      try {
+        switch (plot.kind) {
+          case 'implicit': {
+            if (opts.mode === 'gpu' && plot.gpuShader && typeof ctx.drawImage === 'function') {
+              try {
+                gpu ??= new ShaderRenderer();
+                if (gpu.available) {
+                  const dw = Math.max(1, Math.round(width * opts.dpr));
+                  const dh = Math.max(1, Math.round(height * opts.dpr));
+                  const canvas = gpu.draw(plot.gpuShader, {
+                    width: dw,
+                    height: dh,
+                    cx: view.cx,
+                    cy: view.cy,
+                    scale: view.scale * opts.dpr,
+                    t: opts.t,
+                    bg: [0, 0, 0],
+                    dpr: opts.dpr,
+                  });
+                  ctx.drawImage(canvas, 0, 0, width, height);
+                  n = dw * dh;
+                  usedGpu = true;
+                  break;
+                }
+              } catch {
+                // WebGL2 が失敗した式だけ CPU 区間演算へフォールバックする
+              }
+            }
+            const r = drawImplicit(ctx, width, height, view, plot, step, tolerance);
+            n = r.evals;
+            // 区間演算は1演算あたり通常の数倍重いので、目安として4倍で数える
+            factor = 4;
+            if (r.truncated) stats.warnings.set(plot.rowId, '計算が多すぎるため、途中までしか描けませんでした（解像度を粗くすると最後まで描けます）');
+            break;
+          }
+          case 'explicit-y':
+            n = drawExplicitY(ctx, width, height, view, plot, step);
+            break;
+          case 'explicit-x':
+            n = drawExplicitX(ctx, width, height, view, plot, step);
+            break;
+          case 'parametric':
+            n = drawParametric(ctx, width, height, view, plot, step);
+            break;
+          case 'point':
+            n = drawPoint(ctx, width, height, view, plot);
+            break;
+        }
+      } finally {
+        if (comp !== 'source-over') ctx.globalCompositeOperation = 'source-over';
+      }
+      addCost(stats, plot.rowId, n, n * Math.max(1, plot.cost) * factor, usedGpu);
+    });
+  }
+}
 
 export function render(
   ctx: Ctx2D,
@@ -152,47 +310,66 @@ export function render(
     }
   };
 
-  ctx.fillStyle = theme.bg;
-  ctx.fillRect(0, 0, width, height);
+  // 先頭の t 非依存レイヤー（背景 + 静的色マッピング + グリッド + 最初の動く式より前の静的プロット）をキャッシュ可能か判定
+  const fieldsStatic = program.fields.every((f) => !f.animated);
+  let staticPlotCount = 0;
+  if (fieldsStatic) {
+    while (staticPlotCount < program.plots.length && !program.plots[staticPlotCount].animated) staticPlotCount++;
+  }
+  const canCacheStatic =
+    program.animated &&
+    fieldsStatic &&
+    (staticPlotCount > 0 || program.fields.length > 0) &&
+    typeof ctx.drawImage === 'function' &&
+    (typeof OffscreenCanvas !== 'undefined' || typeof document !== 'undefined');
 
-  if (program.fields.length > 0) drawFields(ctx, width, height, view, program, opts, theme.bg, stats, guard);
-
-  drawGrid(ctx, width, height, view, theme, graph);
-
-  for (const plot of program.plots) {
-    guard(plot.rowId, plot.runtime, () => {
-      let n = 0;
-      let factor = 1;
-      const comp = CANVAS_BLEND[plot.style.blend];
-      if (comp !== 'source-over') ctx.globalCompositeOperation = comp;
-      try {
-        switch (plot.kind) {
-          case 'implicit': {
-            const r = drawImplicit(ctx, width, height, view, plot, opts.step, program.tolerance);
-            n = r.evals;
-            // 区間演算は1演算あたり通常の数倍重いので、目安として4倍で数える
-            factor = 4;
-            if (r.truncated) stats.warnings.set(plot.rowId, '計算が多すぎるため、途中までしか描けませんでした（解像度を粗くすると最後まで描けます）');
-            break;
-          }
-          case 'explicit-y':
-            n = drawExplicitY(ctx, width, height, view, plot, opts.step);
-            break;
-          case 'explicit-x':
-            n = drawExplicitX(ctx, width, height, view, plot, opts.step);
-            break;
-          case 'parametric':
-            n = drawParametric(ctx, width, height, view, plot, opts.step);
-            break;
-          case 'point':
-            n = drawPoint(ctx, width, height, view, plot);
-            break;
-        }
-      } finally {
-        if (comp !== 'source-over') ctx.globalCompositeOperation = 'source-over';
+  if (canCacheStatic) {
+    const key = `${width}x${height}@${opts.dpr}|${view.cx},${view.cy},${view.scale}|${opts.step}|${opts.mode}|${theme.bg}|${graph.grid ? 1 : 0}${graph.minorGrid ? 1 : 0}${graph.axes ? 1 : 0}${graph.labels ? 1 : 0}`;
+    if (staticCache && staticCache.program === program && staticCache.key === key) {
+      ctx.drawImage(staticCache.canvas, 0, 0, width, height);
+      stats.fieldMode = staticCache.fieldMode;
+      stats.fieldNote = staticCache.fieldNote;
+      for (const [k, v] of staticCache.warnings) stats.warnings.set(k, v);
+    } else {
+      const cw = Math.max(1, Math.round(width * opts.dpr));
+      const ch = Math.max(1, Math.round(height * opts.dpr));
+      const cacheCanvas = staticCache?.canvas ?? makeCanvas(cw, ch);
+      if (cacheCanvas.width !== cw || cacheCanvas.height !== ch) {
+        cacheCanvas.width = cw;
+        cacheCanvas.height = ch;
       }
-      addCost(stats, plot.rowId, n, n * Math.max(1, plot.cost) * factor, false);
-    });
+      const cctx = cacheCanvas.getContext('2d') as Ctx2D | null;
+      if (cctx) {
+        if (typeof cctx.setTransform === 'function') cctx.setTransform(opts.dpr, 0, 0, opts.dpr, 0, 0);
+        cctx.fillStyle = theme.bg;
+        cctx.fillRect(0, 0, width, height);
+        if (program.fields.length > 0) drawFields(cctx, width, height, view, program, opts, theme.bg, stats, guard);
+        drawGrid(cctx, width, height, view, theme, graph);
+        drawPlots(cctx, width, height, view, program.plots, 0, staticPlotCount, opts, program.tolerance, stats, guard);
+        staticCache = {
+          canvas: cacheCanvas,
+          program,
+          key,
+          fieldMode: stats.fieldMode,
+          fieldNote: stats.fieldNote,
+          warnings: new Map(stats.warnings),
+        };
+        ctx.drawImage(cacheCanvas, 0, 0, width, height);
+      } else {
+        ctx.fillStyle = theme.bg;
+        ctx.fillRect(0, 0, width, height);
+        if (program.fields.length > 0) drawFields(ctx, width, height, view, program, opts, theme.bg, stats, guard);
+        drawGrid(ctx, width, height, view, theme, graph);
+        drawPlots(ctx, width, height, view, program.plots, 0, staticPlotCount, opts, program.tolerance, stats, guard);
+      }
+    }
+    drawPlots(ctx, width, height, view, program.plots, staticPlotCount, program.plots.length, opts, program.tolerance, stats, guard);
+  } else {
+    ctx.fillStyle = theme.bg;
+    ctx.fillRect(0, 0, width, height);
+    if (program.fields.length > 0) drawFields(ctx, width, height, view, program, opts, theme.bg, stats, guard);
+    drawGrid(ctx, width, height, view, theme, graph);
+    drawPlots(ctx, width, height, view, program.plots, 0, program.plots.length, opts, program.tolerance, stats, guard);
   }
 
   // CMYK モード: 描き終わった画面全体を、インクで刷ったときの色に置き換える
@@ -627,6 +804,270 @@ function drawExplicitX(ctx: Ctx2D, w: number, h: number, view: View, plot: Expli
 
 // ---- 媒介変数表示と点 ----
 
+// 連続する同スタイルの点群をまとめて描く（WebGL2 なら 1 ドローコール、CPU でも 1 パス）
+function drawPointBatch(
+  ctx: Ctx2D,
+  w: number,
+  h: number,
+  view: View,
+  plots: PointPlot[],
+  start: number,
+  end: number,
+  opts: RenderOptions,
+  stats: RenderStats,
+  guard: Guard,
+) {
+  const first = plots[start];
+  const { pointSize: r, pointShape, opacity, blend } = first.style;
+  if (r <= 0 || opacity <= 0) return;
+
+  let count = 0;
+  const noArgs: number[] = [];
+  for (let i = start; i < end; i++) {
+    const pl = plots[i];
+    guard(pl.rowId, pl.runtime, () => {
+      const fx = pl.fns[0];
+      const fy = pl.fns[1];
+      if (!fx || !fy) return;
+      const x = fx(NaN, NaN, noArgs);
+      const y = fy(NaN, NaN, noArgs);
+      addCost(stats, pl.rowId, 2, 2 * Math.max(1, pl.cost), false);
+      if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+      const buf = ensureVecBuf((count + 1) * 2);
+      buf[count * 2] = w / 2 + (x - view.cx) * view.scale;
+      buf[count * 2 + 1] = h / 2 - (y - view.cy) * view.scale;
+      count++;
+    });
+  }
+  if (count === 0) return;
+
+  const comp = CANVAS_BLEND[blend];
+  if (comp !== 'source-over') ctx.globalCompositeOperation = comp;
+  try {
+    if (opts.mode === 'gpu' && count >= 4 && typeof ctx.drawImage === 'function') {
+      vecGpu ??= new VectorGpuRenderer();
+      if (vecGpu.available) {
+        const dw = Math.max(1, Math.round(w * opts.dpr));
+        const dh = Math.max(1, Math.round(h * opts.dpr));
+        const canvas = vecGpu.drawPoints(dw, dh, opts.dpr, vecBuf, count, hexToRgb(first.color), opacity, r, pointShape, blend === 'add');
+        ctx.drawImage(canvas, 0, 0, w, h);
+        return;
+      }
+    }
+    ctx.globalAlpha = opacity;
+    ctx.fillStyle = first.color;
+    ctx.strokeStyle = first.color;
+    ctx.lineWidth = Math.max(1.5, r / 2.5);
+    ctx.beginPath();
+    for (let k = 0; k < count; k++) {
+      const px = vecBuf[k * 2];
+      const py = vecBuf[k * 2 + 1];
+      switch (pointShape) {
+        case 'circle':
+        case 'ring':
+          ctx.moveTo(px + r, py);
+          ctx.arc(px, py, r, 0, Math.PI * 2);
+          break;
+        case 'square':
+          ctx.rect(px - r, py - r, r * 2, r * 2);
+          break;
+        case 'cross':
+          ctx.moveTo(px - r, py - r);
+          ctx.lineTo(px + r, py + r);
+          ctx.moveTo(px + r, py - r);
+          ctx.lineTo(px - r, py + r);
+          break;
+      }
+    }
+    if (pointShape === 'circle' || pointShape === 'square') ctx.fill();
+    else ctx.stroke();
+    ctx.globalAlpha = 1;
+  } finally {
+    if (comp !== 'source-over') ctx.globalCompositeOperation = 'source-over';
+  }
+}
+
+// 連続する同スタイルの媒介変数曲線をまとめてサンプリングし、1 回の WebGL2 インスタンス描画で描く
+function drawParametricBatchGpu(
+  ctx: Ctx2D,
+  w: number,
+  h: number,
+  view: View,
+  plots: ParametricPlot[],
+  start: number,
+  end: number,
+  opts: RenderOptions,
+  stats: RenderStats,
+  guard: Guard,
+) {
+  const first = plots[start];
+  let segCount = 0;
+  const emitSeg = (x0: number, y0: number, x1: number, y1: number) => {
+    const buf = ensureVecBuf((segCount + 1) * 4);
+    const o = segCount * 4;
+    buf[o] = x0;
+    buf[o + 1] = y0;
+    buf[o + 2] = x1;
+    buf[o + 3] = y1;
+    segCount++;
+  };
+  for (let i = start; i < end; i++) {
+    const pl = plots[i];
+    guard(pl.rowId, pl.runtime, () => {
+      const n = sampleParametricSegments(w, h, view, pl, opts.step, emitSeg);
+      addCost(stats, pl.rowId, n, n * Math.max(1, pl.cost), false);
+    });
+  }
+  if (segCount === 0) return;
+
+  const comp = CANVAS_BLEND[first.style.blend];
+  if (comp !== 'source-over') ctx.globalCompositeOperation = comp;
+  try {
+    const dw = Math.max(1, Math.round(w * opts.dpr));
+    const dh = Math.max(1, Math.round(h * opts.dpr));
+    const canvas = vecGpu!.drawSegments(
+      dw,
+      dh,
+      opts.dpr,
+      vecBuf,
+      segCount,
+      hexToRgb(first.color),
+      first.style.opacity,
+      first.style.width,
+      first.style.blend === 'add',
+    );
+    ctx.drawImage(canvas, 0, 0, w, h);
+  } finally {
+    if (comp !== 'source-over') ctx.globalCompositeOperation = 'source-over';
+  }
+}
+
+function sampleParametricSegments(
+  w: number,
+  h: number,
+  view: View,
+  plot: ParametricPlot,
+  step: number,
+  onSeg: (x0: number, y0: number, x1: number, y1: number) => void,
+): number {
+  const fx = plot.fns[0];
+  const fy = plot.fns[1];
+  if (!fx || !fy) return 0;
+  const tMin = plot.tMinFn ? plot.tMinFn(NaN, NaN, []) : plot.tMin;
+  const tMax = plot.tMaxFn ? plot.tMaxFn(NaN, NaN, []) : plot.tMax;
+  if (!Number.isFinite(tMin) || !Number.isFinite(tMax) || tMin >= tMax) return 0;
+
+  const args = [0];
+  const jumpMax = Math.max(w, h);
+  const tol = Math.max(step, 0.5) * 0.45;
+  const minSeg = Math.max(step, 1);
+  const maxDepth = step > 1.5 ? 4 : 6;
+  let evals = 0;
+
+  let sx = NaN;
+  let sy = NaN;
+  let sok = false;
+  const sample = (t: number) => {
+    args[0] = t;
+    const x = fx(NaN, NaN, args);
+    const y = fy(NaN, NaN, args);
+    evals += 2;
+    if (!Number.isFinite(x) || !Number.isFinite(y)) {
+      sx = NaN;
+      sy = NaN;
+      sok = false;
+    } else {
+      sx = clampPx(w / 2 + (x - view.cx) * view.scale, w);
+      sy = clampPx(h / 2 - (y - view.cy) * view.scale, h);
+      sok = true;
+    }
+  };
+
+  let lastX = NaN;
+  let lastY = NaN;
+  let hasLast = false;
+  const emitPt = (px: number, py: number, ok: boolean) => {
+    if (!ok) {
+      hasLast = false;
+      return;
+    }
+    if (hasLast && Math.hypot(px - lastX, py - lastY) <= jumpMax) onSeg(lastX, lastY, px, py);
+    lastX = px;
+    lastY = py;
+    hasLast = true;
+  };
+
+  const m = 64;
+  const subdivide = (at: number, ax: number, ay: number, aok: boolean, bt: number, bx: number, by: number, bok: boolean, depth: number) => {
+    if (
+      depth >= maxDepth ||
+      (aok && bok && ((ax < -m && bx < -m) || (ax > w + m && bx > w + m) || (ay < -m && by < -m) || (ay > h + m && by > h + m)))
+    ) {
+      emitPt(bx, by, bok);
+      return;
+    }
+    if (!aok && !bok) {
+      if (depth >= 2) {
+        emitPt(bx, by, bok);
+        return;
+      }
+      const mt = (at + bt) * 0.5;
+      sample(mt);
+      if (sok) {
+        const mx = sx, my = sy;
+        subdivide(at, ax, ay, false, mt, mx, my, true, depth + 1);
+        subdivide(mt, mx, my, true, bt, bx, by, false, depth + 1);
+      } else {
+        emitPt(bx, by, false);
+      }
+      return;
+    }
+    const dx = bx - ax;
+    const dy = by - ay;
+    const dist = aok && bok ? Math.hypot(dx, dy) : Infinity;
+    if (dist <= minSeg) {
+      emitPt(bx, by, bok);
+      return;
+    }
+    const mt = (at + bt) * 0.5;
+    sample(mt);
+    const mx = sx, my = sy, mok = sok;
+    let needMore = !aok || !bok || !mok;
+    if (!needMore) {
+      if (dist > jumpMax) {
+        needMore = true;
+      } else {
+        const cross = Math.abs((mx - ax) * dy - (my - ay) * dx) / dist;
+        const off = Math.hypot(mx - (ax + bx) * 0.5, my - (ay + by) * 0.5);
+        needMore = cross > tol || off > tol * 4 || dist > 80;
+      }
+    }
+    if (needMore) {
+      subdivide(at, ax, ay, aok, mt, mx, my, mok, depth + 1);
+      subdivide(mt, mx, my, mok, bt, bx, by, bok, depth + 1);
+    } else {
+      emitPt(mx, my, mok);
+      emitPt(bx, by, bok);
+    }
+  };
+
+  const n0 = 64;
+  sample(tMin);
+  let pt = tMin, px = sx, py = sy, pok = sok;
+  emitPt(px, py, pok);
+  for (let i = 1; i <= n0; i++) {
+    const ct = tMin + ((tMax - tMin) * i) / n0;
+    sample(ct);
+    const cx = sx, cy = sy, cok = sok;
+    subdivide(pt, px, py, pok, ct, cx, cy, cok, 0);
+    pt = ct;
+    px = cx;
+    py = cy;
+    pok = cok;
+  }
+  return evals;
+}
+
 function drawParametric(
   ctx: Ctx2D,
   w: number,
@@ -636,109 +1077,16 @@ function drawParametric(
   step: number,
 ): number {
   if (plot.style.lineHidden || plot.style.width <= 0 || plot.style.opacity <= 0) return 0;
-  const fx = plot.fns[0];
-  const fy = plot.fns[1];
-  if (!fx || !fy) return 0;
-  const tMin = plot.tMinFn ? plot.tMinFn(NaN, NaN, []) : plot.tMin;
-  const tMax = plot.tMaxFn ? plot.tMaxFn(NaN, NaN, []) : plot.tMax;
-  if (!Number.isFinite(tMin) || !Number.isFinite(tMax) || tMin >= tMax) return 0;
-
-  // 適応的分割: まずは粗く 64 分割し、曲がりが大きい区間や定義域の境界だけ再帰的に細分化する
-  const args = [0];
-  const jumpMax = Math.max(w, h);
-  const tol = Math.max(step, 0.5) * 0.45;
-  const minSeg = Math.max(step, 1);
-  const maxDepth = step > 1.5 ? 4 : 6;
-  let evals = 0;
-
-  type Pt = { t: number; px: number; py: number; ok: boolean };
-  const sample = (t: number): Pt => {
-    args[0] = t;
-    const x = fx(NaN, NaN, args);
-    const y = fy(NaN, NaN, args);
-    evals += 2;
-    if (!Number.isFinite(x) || !Number.isFinite(y)) return { t, px: NaN, py: NaN, ok: false };
-    return { t, px: clampPx(w / 2 + (x - view.cx) * view.scale, w), py: clampPx(h / 2 - (y - view.cy) * view.scale, h), ok: true };
-  };
-
-  // 両端とも画面の同じ側の外に大きく外れていれば細分化しない
-  const offscreen = (a: Pt, b: Pt) => {
-    if (!a.ok || !b.ok) return false;
-    const m = 64;
-    return (a.px < -m && b.px < -m) || (a.px > w + m && b.px > w + m) || (a.py < -m && b.py < -m) || (a.py > h + m && b.py > h + m);
-  };
-
-  const pts: Pt[] = [];
-  const subdivide = (a: Pt, b: Pt, depth: number) => {
-    if (depth >= maxDepth || offscreen(a, b)) {
-      pts.push(b);
-      return;
-    }
-    if (!a.ok && !b.ok) {
-      // 未定義区間でも狭い定義域を見落とさないよう浅い段だけ中点を確認する
-      if (depth >= 2) {
-        pts.push(b);
-        return;
-      }
-      const mid = sample((a.t + b.t) * 0.5);
-      if (mid.ok) {
-        subdivide(a, mid, depth + 1);
-        subdivide(mid, b, depth + 1);
-      } else {
-        pts.push(b);
-      }
-      return;
-    }
-    const dx = b.px - a.px;
-    const dy = b.py - a.py;
-    const dist = a.ok && b.ok ? Math.hypot(dx, dy) : Infinity;
-    if (dist <= minSeg) {
-      pts.push(b);
-      return;
-    }
-    const mid = sample((a.t + b.t) * 0.5);
-    let needMore = !a.ok || !b.ok || !mid.ok;
-    if (!needMore) {
-      if (dist > jumpMax) {
-        needMore = true;
-      } else {
-        // 中点と線分 AB の距離（曲率の目安）と、中点が AB の真ん中からどれだけずれているか
-        const cross = Math.abs((mid.px - a.px) * dy - (mid.py - a.py) * dx) / dist;
-        const mx = (a.px + b.px) * 0.5;
-        const my = (a.py + b.py) * 0.5;
-        const off = Math.hypot(mid.px - mx, mid.py - my);
-        needMore = cross > tol || off > tol * 4 || dist > 80;
-      }
-    }
-    if (needMore) {
-      subdivide(a, mid, depth + 1);
-      subdivide(mid, b, depth + 1);
-    } else {
-      pts.push(mid, b);
-    }
-  };
-
-  const n0 = 64;
-  let prev = sample(tMin);
-  pts.push(prev);
-  for (let i = 1; i <= n0; i++) {
-    const cur = sample(tMin + ((tMax - tMin) * i) / n0);
-    subdivide(prev, cur, 0);
-    prev = cur;
-  }
-
   beginLine(ctx, plot.color, plot.style);
   ctx.beginPath();
-  let last: Pt | null = null;
-  for (const p of pts) {
-    if (!p.ok) {
-      last = null;
-      continue;
-    }
-    if (last === null || Math.hypot(p.px - last.px, p.py - last.py) > jumpMax) ctx.moveTo(p.px, p.py);
-    else ctx.lineTo(p.px, p.py);
-    last = p;
-  }
+  let lastX = NaN;
+  let lastY = NaN;
+  const evals = sampleParametricSegments(w, h, view, plot, step, (x0, y0, x1, y1) => {
+    if (x0 !== lastX || y0 !== lastY) ctx.moveTo(x0, y0);
+    ctx.lineTo(x1, y1);
+    lastX = x1;
+    lastY = y1;
+  });
   ctx.stroke();
   endLine(ctx);
   return evals;

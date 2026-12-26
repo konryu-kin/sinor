@@ -8,8 +8,9 @@
 import { fnKey, type Cond, type Node } from './ast';
 import { CONSTANTS } from './builtins';
 import { COMPLEX, findParam, findRecurrence, layout, paramsSize, PREV, slots, type Compiler, type Param, type Recurrence } from './compiler';
-import type { ColorSpace } from './program';
-import type { BlendMode } from './style';
+import { extractCse, optimizeAst } from './optimize';
+import type { ColorSpace, ImplicitRel } from './program';
+import type { BlendMode, Style } from './style';
 
 export class GlslUnsupported extends Error {}
 
@@ -23,6 +24,11 @@ export interface GlslField {
   blend: BlendMode;
 }
 
+export interface GlslImplicitCond {
+  node: Node;
+  rel: ImplicitRel;
+}
+
 const HEADER = `#version 300 es
 precision highp float;
 uniform vec2 u_center;
@@ -30,6 +36,7 @@ uniform float u_scale;
 uniform vec2 u_size;
 uniform float u_t;
 uniform vec3 u_bg;
+uniform float u_dpr;
 out vec4 outColor;
 #define P_NAN uintBitsToFloat(0x7fc00000u)
 #define P_INF uintBitsToFloat(0x7f800000u)
@@ -163,30 +170,51 @@ export function generateShader(compiler: Compiler, fields: GlslField[]): string 
   return new Generator(compiler).shader(fields);
 }
 
+// 陰関数・不等式を 1 枚のフラグメントシェーダーにする（dFdx/dFdy の勾配でアンチエイリアス付きの線と塗りを描く）
+export function generateImplicitShader(
+  compiler: Compiler,
+  conds: GlslImplicitCond[],
+  style: Style,
+  rgb: [number, number, number],
+  eps: number,
+): string {
+  return new Generator(compiler).implicitShader(conds, style, rgb, eps);
+}
+
 class Generator {
   private names = new Map<string, string>();
   private defs: string[] = [];
   private protos: string[] = [];
   private done = new Set<string>();
   private emitting = new Set<string>();
+  private cseVars = new Set<string>();
 
   constructor(private c: Compiler) {}
 
   shader(fields: GlslField[]): string {
     const body = fields
       .map((f, i) => {
-        const vs = this.expr(f.node, []);
+        const opt = optimizeAst(f.node, this.c.fns, this.c.vars);
+        const { lets, roots } = extractCse([opt], (n) => this.c.shape(n, []) === 1, `__cse${i}_`);
+        const cseLines: string[] = [];
+        for (const b of lets) {
+          const e = this.scalar(b.node, []);
+          cseLines.push(`float ${b.name} = ${e};`);
+          this.cseVars.add(b.name);
+        }
+        const vs = this.expr(roots[0], []);
+        for (const b of lets) this.cseVars.delete(b.name);
         let decl: string;
         let nan: string;
         let color: string;
         if (vs.complex) {
           // 複素数は領域彩色
-          decl = `vec2 v${i} = ${vs[0]};`;
+          decl = `${cseLines.join(' ')} vec2 v${i} = ${vs[0]};`;
           nan = `isnan(v${i}.x) || isnan(v${i}.y)`;
           color = `vec4(p_domain(v${i}), 1.0)`;
         } else {
           if (vs.length > 4) throw new GlslUnsupported('色マッピングの成分は 4 つまでです');
-          decl = vs.map((v, k) => `float v${i}_${k} = ${v};`).join(' ');
+          decl = `${cseLines.join(' ')} ${vs.map((v, k) => `float v${i}_${k} = ${v};`).join(' ')}`;
           nan = vs.map((_, k) => `isnan(v${i}_${k})`).join(' || ');
           const a = vs.length >= 4 ? `clamp(v${i}_3, 0.0, 1.0)` : '1.0';
           switch (f.space) {
@@ -351,6 +379,7 @@ ${body}
       case 'num':
         return [lit(node.v)];
       case 'var': {
+        if (this.cseVars.has(node.name)) return [node.name];
         const p = findParam(params, node.name);
         if (p?.complex) return cx(`vec2(a${p.offset}, a${p.offset + 1})`);
         if (p) return Array.from({ length: p.dim }, (_, i) => `a${p.offset + i}`);
@@ -586,6 +615,96 @@ ${body}
     this.protos.push(sig + ';');
     this.defs.push(`${sig} { return ${body}; }`);
     return name;
+  }
+
+  implicitShader(conds: GlslImplicitCond[], style: Style, rgb: [number, number, number], eps: number): string {
+    const isCurve = (c: GlslImplicitCond) => c.rel === '=' && eps === 0;
+    const allRegion = !conds.some(isCurve);
+    const onlyEquations = conds.every((c) => c.rel === '=');
+    const optNodes = conds.map((c) => optimizeAst(c.node, this.c.fns, this.c.vars));
+    const { lets, roots } = extractCse(optNodes, (n) => this.c.shape(n, []) === 1);
+    const cseLines: string[] = [];
+    for (const b of lets) {
+      const e = this.scalar(b.node, []);
+      cseLines.push(`  float ${b.name} = ${e};`);
+      this.cseVars.add(b.name);
+    }
+    const exprs = roots.map((n) => this.scalar(n, []));
+    this.cseVars.clear();
+    const halfW = `max(0.5, ${lit(style.width)} * u_dpr * 0.5)`;
+    const lines: string[] = [
+      'void main() {',
+      '  float x = u_center.x + (gl_FragCoord.x - u_size.x * 0.5) / u_scale;',
+      '  float y = u_center.y + (gl_FragCoord.y - u_size.y * 0.5) / u_scale;',
+      `  float halfW = ${halfW};`,
+      ...cseLines,
+    ];
+
+    // 各条件の g(x, y) と勾配から「内側カバレッジ (fill_i)」と「境界線カバレッジ (line_i)」を求める
+    exprs.forEach((expr, i) => {
+      const rel = conds[i].rel;
+      lines.push(`  float g${i} = ${expr};`);
+      lines.push(`  float gr${i} = length(vec2(dFdx(g${i}), dFdy(g${i})));`);
+      lines.push(`  bool okGr${i} = !isnan(gr${i}) && !isinf(gr${i}) && gr${i} > 1e-12;`);
+      lines.push(`  float fill${i} = 0.0;`);
+      lines.push(`  float line${i} = 0.0;`);
+      lines.push(`  if (!isnan(g${i})) {`);
+      if (rel === '=' && eps === 0) {
+        lines.push(`    if (!isinf(g${i}) && okGr${i}) {`);
+        lines.push(`      float d = abs(g${i}) / gr${i};`);
+        lines.push(`      line${i} = smoothstep(halfW + 0.65, max(0.0, halfW - 0.65), d);`);
+        lines.push(`    } else if (g${i} == 0.0) { line${i} = 1.0; }`);
+        lines.push(`    fill${i} = 1.0;`);
+      } else if (rel === '=') {
+        // 許容誤差つき等式: |g| <= eps の帯
+        lines.push(`    float v = ${lit(eps)} - abs(g${i});`);
+        lines.push(`    if (isinf(g${i})) { fill${i} = 0.0; }`);
+        lines.push(`    else if (okGr${i}) { fill${i} = smoothstep(-0.65, 0.65, v / gr${i}); }`);
+        lines.push(`    else { fill${i} = v >= 0.0 ? 1.0 : 0.0; }`);
+      } else {
+        // 不等式: g + eps >= 0（または > 0）
+        lines.push(`    float v = g${i} + ${lit(eps)};`);
+        lines.push(`    if (isinf(g${i})) { fill${i} = g${i} > 0.0 ? 1.0 : 0.0; }`);
+        lines.push(`    else if (okGr${i}) {`);
+        lines.push(`      fill${i} = smoothstep(-0.65, 0.65, v / gr${i});`);
+        // '>'（厳密不等式）は破線なので境界線は描かず塗りだけ、'>=' は境界線も描く
+        if (rel === '>=') {
+          lines.push(`      line${i} = smoothstep(halfW + 0.65, max(0.0, halfW - 0.65), abs(v) / gr${i});`);
+        }
+        lines.push(`    } else {`);
+        lines.push(`      fill${i} = ${rel === '>' ? 'v > 0.0' : 'v >= 0.0'} ? 1.0 : 0.0;`);
+        if (rel === '>=') lines.push(`      if (v == 0.0) line${i} = 1.0;`);
+        lines.push(`    }`);
+      }
+      lines.push(`  }`);
+    });
+
+    // 全条件の論理積（塗り）と、他条件を満たす範囲での境界線（線）を合成する
+    lines.push('  float fillCov = 1.0;');
+    for (let i = 0; i < exprs.length; i++) lines.push(`  fillCov = min(fillCov, fill${i});`);
+
+    lines.push('  float lineCov = 0.0;');
+    for (let i = 0; i < exprs.length; i++) {
+      const others = exprs.map((_, j) => j).filter((j) => j !== i);
+      if (others.length === 0) {
+        lines.push(`  lineCov = max(lineCov, line${i});`);
+      } else {
+        const mask = others.map((j) => `fill${j}`).reduce((a, b) => `min(${a}, ${b})`);
+        lines.push(`  lineCov = max(lineCov, line${i} * ${mask});`);
+      }
+    }
+
+    const fillAlpha = allRegion && !style.fillHidden ? (onlyEquations ? style.opacity : style.fillOpacity) : 0;
+    const lineAlpha = !style.lineHidden && style.width > 0 ? style.opacity : 0;
+    lines.push(`  float aFill = fillCov * ${lit(fillAlpha)};`);
+    lines.push(`  float aLine = lineCov * ${lit(lineAlpha)};`);
+    lines.push('  float a = aLine + aFill * (1.0 - aLine);');
+    lines.push('  if (a <= 0.001) discard;');
+    lines.push(`  vec3 col = vec3(${lit(rgb[0])}, ${lit(rgb[1])}, ${lit(rgb[2])});`);
+    lines.push('  outColor = vec4(col * a, a);');
+    lines.push('}');
+
+    return [HEADER, ...this.protos, ...this.defs, ...lines].join('\n');
   }
 
   private cond(c: Cond, params: Param[]): string {

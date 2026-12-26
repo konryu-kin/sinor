@@ -22,7 +22,7 @@ import {
   type Param,
   type VarDef,
 } from './compiler';
-import { generateShader, GlslUnsupported } from './glsl';
+import { generateImplicitShader, generateShader, GlslUnsupported } from './glsl';
 import { compileFast } from './jsgen';
 import { resolveStyle, type BlendMode, type RowStyle, type Style } from './style';
 import { definedWords, parseRowStatements, ParseError } from './parser';
@@ -135,6 +135,8 @@ interface PlotBase {
   // 1回評価するのにかかる演算数の概算
   cost: number;
   runtime: Runtime;
+  // 時間 t に依存するか（false なら静的キャッシュに乗る）
+  animated?: boolean;
 }
 
 export type ImplicitRel = '=' | '>' | '>=';
@@ -150,6 +152,8 @@ export type Plot =
       kind: 'implicit';
       // g: 区間版（見落とさないための判定）、fn: 数値版（線を細く引く位置の計算）
       conds: { g: IvEvaluator; fn: Evaluator; rel: ImplicitRel }[];
+      // GPU で並列描画できるときのフラグメントシェーダー（未対応や破線のときは null で CPU フォールバック）
+      gpuShader?: string | null;
     })
   | (PlotBase & {
       // 媒介変数表示。各成分は t を引数 a[0] として受け取る
@@ -179,6 +183,7 @@ export interface ColorField {
   blend: BlendMode;
   cost: number;
   runtime: Runtime;
+  animated?: boolean;
 }
 
 export interface Tone {
@@ -433,13 +438,15 @@ export function buildProgram(sourceFiles: SourceFile[], activeName: string, opti
           if (row && !row.hidden) {
             for (let k = 1; k <= def.length; k++) {
               const term = compiler.compile({ k: 'apply', name: def.name, sub: [num(k)], args: null }, []);
-              if (compiler.dependencies({ k: 'apply', name: def.name, sub: [num(k)], args: null }).has('t')) program.animated = true;
+              const isAnim = compiler.dependencies({ k: 'apply', name: def.name, sub: [num(k)], args: null }).has('t');
+              if (isAnim) program.animated = true;
               program.plots.push({
                 rowId: row.id,
                 color: row.color,
                 style: resolveStyle(row.style),
                 cost: term.cost,
                 runtime: { error: null },
+                animated: isAnim,
                 kind: 'point',
                 fns: term.fns,
               });
@@ -469,7 +476,8 @@ export function buildProgram(sourceFiles: SourceFile[], activeName: string, opti
       // 点の定義 P = (1, 2) は、その点も描く（複素数は点ではないので描かない）
       const row = rowsById.get(def.rowId)!;
       if (dim >= 2 && !compiled.pair) {
-        if (deps.has('t')) program.animated = true;
+        const isAnim = deps.has('t');
+        if (isAnim) program.animated = true;
         if (!row.hidden) {
           program.plots.push({
             rowId: row.id,
@@ -477,6 +485,7 @@ export function buildProgram(sourceFiles: SourceFile[], activeName: string, opti
             style: resolveStyle(row.style),
             cost: compiled.cost,
             runtime: { error: null },
+            animated: isAnim,
             kind: 'point',
             fns: compiled.fns,
           });
@@ -1337,8 +1346,9 @@ function compileRow(
   const style = resolveStyle(row.style);
   const base = (cost: number): PlotBase => ({ rowId: row.id, color: row.color, style, cost, runtime: { error: null } });
   const push = (p: Plot, deps: Set<string>) => {
-    if (deps.has('t')) program.animated = true;
-    if (!row.hidden) program.plots.push(p);
+    const isAnim = deps.has('t');
+    if (isAnim) program.animated = true;
+    if (!row.hidden) program.plots.push(isAnim ? { ...p, animated: true } : p);
   };
   if (program.space) {
     return compileRow3d(items, ops, range, row, key, c, base, push, program);
@@ -1427,6 +1437,7 @@ function compileRow(
 
   // 陰関数・不等式: 隣り合う2項ごとに「g rel 0」の形にそろえる（< は左右を入れ替える）
   let cost = 0;
+  const glslConds: { node: Node; rel: ImplicitRel }[] = [];
   const conds = ops.map((op, i) => {
     const [a, b] = [items[i], items[i + 1]];
     const flip = op === '<' || op === '<=';
@@ -1435,9 +1446,19 @@ function compileRow(
     const fast = !row.hidden ? compileFast(c, body, [])?.[0] : null;
     cost += numeric.cost;
     const rel: ImplicitRel = op === '=' ? '=' : op === '<' || op === '>' ? '>' : '>=';
+    glslConds.push({ node: body, rel });
     return { g: c.compileIntervalScalar(body, []), fn: fast ?? numeric.fn, rel };
   });
-  push({ ...base(cost), kind: 'implicit', conds }, deps);
+  const plotBase = base(cost);
+  let gpuShader: string | null = null;
+  if (!row.hidden && plotBase.style.dash === 'solid') {
+    try {
+      gpuShader = generateImplicitShader(c, glslConds, plotBase.style, hexToRgb(row.color), program.tolerance);
+    } catch (e) {
+      if (!(e instanceof GlslUnsupported)) throw e;
+    }
+  }
+  push({ ...plotBase, kind: 'implicit', conds, gpuShader }, deps);
   const isEq = ops.every((o) => o === '=');
   return { kind: 'plot', message: isEq ? '陰関数' : '不等式', visual: isEq ? 'line' : 'ineq' };
 }
@@ -1521,7 +1542,8 @@ function compileRow3d(
 }
 
 function addField(program: Program, row: Row, compiled: Compiled, node: Node, deps: Set<string>, space: ColorSpace) {
-  if (deps.has('t')) program.animated = true;
+  const isAnim = deps.has('t');
+  if (isAnim) program.animated = true;
   if (row.hidden) return;
   const field: ColorField & { node: Node } = {
     rowId: row.id,
@@ -1534,6 +1556,7 @@ function addField(program: Program, row: Row, compiled: Compiled, node: Node, de
     blend: resolveStyle(row.style).blend,
     cost: compiled.cost,
     runtime: { error: null },
+    animated: isAnim,
     node,
   };
   program.fields.push(field);
