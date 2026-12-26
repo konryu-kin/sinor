@@ -71,6 +71,12 @@ export const ROW_INTERPRETS: readonly RowInterpret[] = [
   'equation',
 ];
 
+export interface RowSlider {
+  min: number;
+  max: number;
+  step?: number;
+}
+
 export interface Row {
   id: string;
   // 式。コメントの行は本文、フォルダーの行は名前
@@ -78,6 +84,8 @@ export interface Row {
   color: string;
   hidden?: boolean;
   style?: RowStyle;
+  // 定数定義の行（a = 1.5 等）に付けるスライダーの範囲・刻み
+  slider?: RowSlider;
   // この行の出力をどう解釈するか（未指定・'auto' は自動）
   interpret?: RowInterpret;
   // 行の種類。なければ式。note はコメント（計算しない）、folder は式をまとめるフォルダー

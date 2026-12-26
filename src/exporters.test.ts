@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { encodeCmykTiff, estimateExportSize, formatBytes, rgbToCmyk } from './exporters';
+import { buildProgram } from './engine/program';
+import { renderSvg } from './engine/renderer';
+import { buildZip, encodeCmykTiff, estimateExportSize, formatBytes, rgbToCmyk } from './exporters';
 
 describe('CMYK 書き出し', () => {
   it('RGB → CMYK', () => {
@@ -65,5 +67,44 @@ describe('書き出しサイズ概算', () => {
     const gif = estimateExportSize({ format: 'gif', width: 640, height: 480, frameCount: 30 });
     expect(gif.minBytes).toBeLessThan(gif.maxBytes);
     expect(gif.label).toContain('〜');
+
+    const seq = estimateExportSize({ format: 'png-seq', width: 640, height: 480, frameCount: 10 });
+    expect(seq.minBytes).toBeGreaterThan(png.minBytes);
+  });
+
+  it('SVG ベクター出力と ZIP 組み立てが正しく動く', async () => {
+    const p = buildProgram(
+      [
+        {
+          name: 'main',
+          rows: [
+            { id: 'r1', latex: 'y=\\sin x', color: '#399ee6' },
+            { id: 'r2', latex: '(1, 2)', color: '#e8833a' },
+            { id: 'r3', latex: 'x^{2}+y^{2}=4', color: '#2e9e7c' },
+          ],
+        },
+      ],
+      'main',
+    );
+    const svg = renderSvg(400, 300, { cx: 0, cy: 0, scale: 50 }, p, { step: 2, dark: false, t: 0, transparent: true });
+    expect(svg).toContain('<svg ');
+    expect(svg).not.toContain('<rect width="100%"');
+    expect(svg).toContain('stroke="#399ee6"');
+    expect(svg).toContain('<circle ');
+    expect(svg).toContain('stroke="#2e9e7c"');
+
+    const zip = buildZip([
+      { name: '日本語_0001.png', data: new TextEncoder().encode('hello') },
+      { name: 'b.txt', data: new TextEncoder().encode('world') },
+    ]);
+    const bytes = new Uint8Array(await zip.arrayBuffer());
+    // UTF-8 フラグ（bit 11 = 0x0800）が Local Header に立っていること
+    expect(new DataView(bytes.buffer).getUint16(6, true) & 0x0800).toBe(0x0800);
+    // ZIP ローカルヘッダー署名 PK\x03\x04 と EOCD 署名 PK\x05\x06
+    expect(bytes[0]).toBe(0x50);
+    expect(bytes[1]).toBe(0x4b);
+    expect(bytes[2]).toBe(0x03);
+    expect(bytes[3]).toBe(0x04);
+    expect(bytes.length).toBeGreaterThan(100);
   });
 });

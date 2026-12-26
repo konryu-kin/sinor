@@ -510,6 +510,7 @@ y = \sin(x + t)              波が流れる
 | --- | --- |
 | `atan_2(y, x)` | 2 引数の逆正接（`\arg(x + iy)`） |
 | `fract(x)` | 小数部分（`x - floor(x)`） |
+| `hash(x)` / `hash_2(x, y)` | 決定論的擬似乱数（`[0, 1)` を返す。ノイズや粒子配置に使える） |
 | `sech(x)` / `csch(x)` / `coth(x)` | 双曲線関数の逆数 |
 | `arcsec(x)` / `arccsc(x)` / `arccot(x)` | 逆三角関数（sec / csc / cot の逆関数） |
 

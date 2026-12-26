@@ -125,6 +125,14 @@ describe('プロジェクトの名前', () => {
     };
     expect(evalOne('\\operatorname{atan}_{2}(1,0)')).toBeCloseTo(Math.PI / 2, 10);
     expect(evalOne('\\operatorname{fract}(2.75)')).toBeCloseTo(0.75, 10);
+    const h1 = evalOne('\\operatorname{hash}(1)');
+    expect(h1).toBeGreaterThanOrEqual(0);
+    expect(h1).toBeLessThan(1);
+    expect(evalOne('\\operatorname{hash}(1)')).toBe(h1);
+    const h2 = evalOne('\\operatorname{hash}_{2}(3,5)');
+    expect(h2).toBeGreaterThanOrEqual(0);
+    expect(h2).toBeLessThan(1);
+    expect(evalOne('\\operatorname{hash}_{2}(3,5)')).toBe(h2);
     expect(evalOne('\\operatorname{sech}(0)')).toBeCloseTo(1, 10);
     expect(evalOne('\\operatorname{csch}(1)')).toBeCloseTo(1 / Math.sinh(1), 10);
     expect(evalOne('\\operatorname{coth}(1)')).toBeCloseTo(1 / Math.tanh(1), 10);

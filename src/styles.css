@@ -254,6 +254,244 @@ input {
   box-shadow: inset 2px 0 0 var(--accent);
 }
 
+.expr-row.search-hit {
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+}
+
+.subbar-text {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.subbar-text > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.subbar-tools {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.subbar .subbar-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--muted);
+  opacity: 0.65;
+  cursor: pointer;
+  transition: opacity 0.12s, background 0.12s, color 0.12s;
+}
+
+.subbar .subbar-icon-btn:hover {
+  opacity: 1;
+  background: color-mix(in srgb, var(--strong) 7%, transparent);
+  color: var(--strong);
+}
+
+.subbar .subbar-icon-btn.active {
+  opacity: 1;
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  color: var(--accent-text);
+}
+
+.subbar .subbar-icon-btn.err {
+  color: var(--err);
+  opacity: 0.75;
+}
+
+.subbar .subbar-icon-btn.err:hover {
+  opacity: 1;
+  background: color-mix(in srgb, var(--err) 12%, transparent);
+  color: var(--err);
+}
+
+.expr-search-box {
+  position: sticky;
+  top: 0;
+  z-index: 6;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 6px 12px;
+  background: var(--bg);
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
+}
+
+.expr-search {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.expr-replace {
+  padding-left: 26px;
+}
+
+.compact-math-wrap {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  min-height: 28px;
+  display: flex;
+  align-items: center;
+  padding: 2px 6px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--bg);
+  transition: border-color 0.12s;
+}
+
+.compact-math-wrap:focus-within {
+  border-color: var(--accent);
+}
+
+.compact-math-wrap > div {
+  flex: 1;
+  min-width: 0;
+}
+
+.compact-math-wrap math-field {
+  display: block;
+  width: 100%;
+  font-size: 14px;
+  line-height: 1.2;
+  background: transparent;
+  color: var(--strong);
+  border: 0;
+  padding: 0;
+  --caret-color: var(--accent);
+  --selection-background-color: color-mix(in srgb, var(--accent) 22%, transparent);
+  --contains-highlight-background-color: transparent;
+}
+
+.compact-math-wrap math-field::part(menu-toggle),
+.compact-math-wrap math-field::part(virtual-keyboard-toggle) {
+  display: none;
+}
+
+.compact-math-ph {
+  position: absolute;
+  left: 8px;
+  top: 50%;
+  transform: translateY(-50%);
+  font-size: 11px;
+  color: var(--muted);
+  opacity: 0.7;
+  pointer-events: none;
+  user-select: none;
+}
+
+.expr-search-count {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+}
+
+.expr-search button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 22px;
+  height: 24px;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--panel);
+  color: var(--muted);
+  font-size: 11px;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.expr-search button:hover:not(:disabled) {
+  border-color: var(--accent);
+  color: var(--strong);
+}
+
+.expr-search button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.expr-search .expr-search-toggle {
+  border-color: transparent;
+  background: transparent;
+}
+
+.expr-search .expr-replace-btn {
+  padding: 0 8px;
+}
+
+.math-line {
+  position: relative;
+}
+
+.math-ac {
+  position: absolute;
+  left: 0;
+  top: 100%;
+  z-index: 40;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 170px;
+  max-width: 260px;
+  padding: 3px;
+  margin-top: 2px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.16);
+}
+
+.math-ac-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  height: 25px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text);
+  font-family: var(--mono);
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.math-ac-item:hover,
+.math-ac-item.active {
+  background: color-mix(in srgb, var(--strong) 8%, transparent);
+  color: var(--strong);
+}
+
+.math-ac-hint {
+  font-family: var(--sans);
+  font-size: 10px;
+  color: var(--muted);
+  opacity: 0.85;
+}
+
 /* 左側のドラッグハンドル（行番号 + アイコンをまとめて掴める） */
 .expr-handle {
   display: flex;
@@ -420,6 +658,49 @@ math-field:focus-within::part(virtual-keyboard-toggle) {
   font-size: 12px;
   color: var(--muted);
   padding: 2px 0;
+}
+
+.const-slider {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: -4px;
+  padding: 0 8px 8px 0;
+}
+
+.const-range {
+  flex: 1;
+}
+
+.const-bound {
+  width: 44px;
+  height: 22px;
+  padding: 0 4px;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+  outline: none;
+  transition: border-color 0.12s, background 0.12s, color 0.12s;
+}
+
+.const-bound:hover,
+.const-bound:focus {
+  border-color: var(--border);
+  background: var(--panel);
+  color: var(--strong);
+}
+
+.const-bound:focus {
+  border-color: var(--accent);
+}
+
+.const-step {
+  width: 40px;
 }
 
 .expr-note-row {

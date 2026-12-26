@@ -2,10 +2,10 @@
 // どれも画面の録画ではなく、1枚ずつ決まった範囲・大きさ・t で描いてから保存する。
 
 import { useMemo, useRef, useState } from 'react';
-import type { BuildOptions, Row, SourceFile, Tone } from '../engine/program';
-import type { RenderMode, View } from '../engine/renderer';
+import { buildProgram, type BuildOptions, type Program, type Row, type SourceFile, type Tone } from '../engine/program';
+import { renderSvg, type RenderMode, type View } from '../engine/renderer';
 import type { GraphStyle } from '../engine/style';
-import { estimateExportSize, formatBytes, saveImage } from '../exporters';
+import { buildZip, encodePng, estimateExportSize, formatBytes, saveImage, saveSvg } from '../exporters';
 import { download, type Snapshot } from '../project';
 import type { SnapshotFn } from '../renderProtocol';
 import { Cancelled, encodeGif, encodeMp4, synthesizeTones, type Progress, type VideoFrameSpec } from '../video';
@@ -27,6 +27,8 @@ interface Props {
   tones: Tone[];
   history: Snapshot[];
   files: SourceFile[];
+  active: string;
+  program: Program;
   options: BuildOptions;
   // 書き出すファイルの名前（拡張子なし）。プロジェクトの名前から作る
   fileName: string;
@@ -82,7 +84,9 @@ export function ExportDialog(p: Props) {
     ymax: +fmt(p.view.cy + half.h),
     width: Math.round(p.canvasSize.w * (window.devicePixelRatio || 1)),
   });
-  const [videoFormat, setVideoFormat] = useState<'mp4' | 'gif'>('mp4');
+  const [imageFormat, setImageFormat] = useState<'png' | 'svg'>('png');
+  const [transparent, setTransparent] = useState(false);
+  const [videoFormat, setVideoFormat] = useState<'mp4' | 'gif' | 'png-seq'>('mp4');
   const [t0, setT0] = useState(+fmt(p.t));
   const [duration, setDuration] = useState(5);
   const [fps, setFps] = useState(30);
@@ -103,7 +107,8 @@ export function ExportDialog(p: Props) {
   const sizeEstimate = useMemo(() => {
     if (!frame.ok) return null;
     if (tab === 'image') {
-      return estimateExportSize({ format: cmyk ? 'tiff-cmyk' : 'png', width: frame.w, height: frame.h });
+      const fmt = cmyk ? 'tiff-cmyk' : imageFormat;
+      return estimateExportSize({ format: fmt, width: frame.w, height: frame.h });
     }
     if (tab === 'timelapse' && p.history.length === 0) return null;
     if (videoFormat === 'mp4') {
@@ -121,8 +126,24 @@ export function ExportDialog(p: Props) {
       });
     }
     const frameCount = tab === 'video' ? Math.max(1, Math.round(duration * fps)) : p.history.length;
-    return estimateExportSize({ format: 'gif', width: frame.w, height: frame.h, frameCount });
-  }, [frame.ok, frame.w, frame.h, tab, cmyk, videoFormat, duration, fps, withAudio, p.tones.length, p.history.length, frameMs, holdSec]);
+    return estimateExportSize({ format: videoFormat, width: frame.w, height: frame.h, frameCount });
+  }, [frame.ok, frame.w, frame.h, tab, cmyk, imageFormat, videoFormat, duration, fps, withAudio, p.tones.length, p.history.length, frameMs, holdSec]);
+
+  // 解像度プリセットを適用（アスペクト比に合わせて y 範囲を対称に調整する）
+  const applyPreset = (pw: number, ph: number) => {
+    const curXmin = range.mode === 'view' ? p.view.cx - half.w : range.xmin;
+    const curXmax = range.mode === 'view' ? p.view.cx + half.w : range.xmax;
+    const curCy = range.mode === 'view' ? p.view.cy : (range.ymin + range.ymax) / 2;
+    const halfY = ((curXmax - curXmin) * ph) / (2 * pw);
+    setRange({
+      mode: 'custom',
+      xmin: +fmt(curXmin),
+      xmax: +fmt(curXmax),
+      ymin: +fmt(curCy - halfY),
+      ymax: +fmt(curCy + halfY),
+      width: pw,
+    });
+  };
 
   // 1枚描く。CMYK の TIFF は分版を自分でするので、表示用の色の制限（ソフトプルーフ）をかけずに描く
   const shoot = (
@@ -130,12 +151,20 @@ export function ExportDialog(p: Props) {
     rawRgb = false,
     source?: { files: SourceFile[]; active: string; options: BuildOptions },
     view: View = frame.view,
+    bgTransparent = false,
   ) =>
     p.snapshot({
       view,
       w: frame.w,
       h: frame.h,
-      opts: { step: p.step, dark: p.dark, mode: p.mode, t, graph: rawRgb ? { ...p.graph, colorMode: 'rgb' } : p.graph },
+      opts: {
+        step: p.step,
+        dark: p.dark,
+        mode: p.mode,
+        t,
+        graph: rawRgb ? { ...p.graph, colorMode: 'rgb' } : p.graph,
+        ...(bgTransparent ? { transparent: true } : {}),
+      },
       source,
     });
 
@@ -158,12 +187,24 @@ export function ExportDialog(p: Props) {
   const exportImage = () =>
     run(async () => {
       setProgress({ done: 0, total: 1, phase: '描いています' });
-      const img = await shoot(p.t, cmyk);
+      if (!cmyk && imageFormat === 'svg') {
+        const prog = p.program ?? buildProgram(p.files, p.active, p.options);
+        const svg = renderSvg(frame.w, frame.h, frame.view, prog, {
+          step: p.step,
+          dark: p.dark,
+          t: p.t,
+          graph: p.graph,
+          transparent,
+        });
+        const bytes = saveSvg(svg, p.fileName);
+        return `SVG で書き出しました（${formatBytes(bytes)}）`;
+      }
+      const img = await shoot(p.t, cmyk, undefined, frame.view, !cmyk && transparent);
       const bytes = await saveImage(img, p.graph.colorMode, p.fileName);
       return `${cmyk ? 'CMYK の TIFF' : 'PNG'} で書き出しました（${formatBytes(bytes)}）`;
     });
 
-  // 動画・タイムラプス共通: コマの並びを MP4 か GIF にする
+  // 動画・タイムラプス共通: コマの並びを MP4 / GIF / 連番 PNG（ZIP）にする
   const encode = async (frames: number, getFrame: (i: number) => Promise<VideoFrameSpec>, audio: Float32Array | null, signal: AbortSignal, name: string) => {
     if (videoFormat === 'mp4') {
       const { blob, note } = await encodeMp4({
@@ -178,6 +219,21 @@ export function ExportDialog(p: Props) {
       });
       download(blob, `${name}.mp4`);
       return note ? `${note}（${formatBytes(blob.size)}）` : `MP4 で書き出しました（${formatBytes(blob.size)}）`;
+    }
+    if (videoFormat === 'png-seq') {
+      const entries: { name: string; data: Uint8Array }[] = [];
+      const pad = Math.max(4, String(frames).length);
+      for (let i = 0; i < frames; i++) {
+        if (signal.aborted) throw new Cancelled();
+        setProgress({ done: i, total: frames, phase: 'PNG を書き出しています' });
+        const { image } = await getFrame(i);
+        const pngBlob = await encodePng(image);
+        const data = new Uint8Array(await pngBlob.arrayBuffer());
+        entries.push({ name: `${name}-${String(i + 1).padStart(pad, '0')}.png`, data });
+      }
+      const zip = buildZip(entries);
+      download(zip, `${name}-frames.zip`);
+      return `連番 PNG（${frames} 枚・ZIP）で書き出しました（${formatBytes(zip.size)}）`;
     }
     const blob = await encodeGif({ width: frame.w, height: frame.h, frameCount: frames, getFrame, onProgress: setProgress, signal });
     download(blob, `${name}.gif`);
@@ -194,7 +250,11 @@ export function ExportDialog(p: Props) {
         audio = synthesizeTones(p.tones, { t0, speed: p.speed, duration: frames / fps, sampleRate: 48000 });
       }
       // コマ i の t。再生の速さも反映する
-      const getFrame = async (i: number) => ({ image: await shoot(t0 + (i / fps) * p.speed), durationUs: us });
+      const bgTransparent = videoFormat === 'png-seq' && transparent;
+      const getFrame = async (i: number) => ({
+        image: await shoot(t0 + (i / fps) * p.speed, false, undefined, frame.view, bgTransparent),
+        durationUs: us,
+      });
       return encode(frames, getFrame, audio, signal, p.fileName);
     });
 
@@ -275,6 +335,20 @@ export function ExportDialog(p: Props) {
                 </button>
               ))}
             </div>
+            <div className="dialog-row">
+              {(
+                [
+                  ['1080p', 1920, 1080],
+                  ['4K', 3840, 2160],
+                  ['正方形 1080', 1080, 1080],
+                  ['正方形 2048', 2048, 2048],
+                ] as const
+              ).map(([label, pw, ph]) => (
+                <button key={label} onClick={() => applyPreset(pw, ph)}>
+                  {label}
+                </button>
+              ))}
+            </div>
             <div className={frame.ok ? 'meta-hint' : 'meta-err'}>
               {frame.w} × {frame.h} px
               {!frame.ok && `（範囲が正しくないか、大きすぎます。1辺 ${MAX_SIDE}px、全体 ${MAX_PIXELS / 1e6}M 画素まで）`}
@@ -284,10 +358,27 @@ export function ExportDialog(p: Props) {
           {tab === 'image' && (
             <fieldset disabled={busy}>
               <legend>形式</legend>
-              <div>
-                {cmyk ? 'CMYK の TIFF（印刷用。RGB からの単純な変換で、ICC プロファイルは使っていません）' : 'PNG（RGB）'}
-              </div>
-              <div className="meta-hint">画面の色モード（メタ情報の「色」）に合わせて変わります。</div>
+              {cmyk ? (
+                <div>CMYK の TIFF（印刷用。RGB からの単純な変換で、ICC プロファイルは使っていません）</div>
+              ) : (
+                <>
+                  <div className="dialog-row">
+                    <label>
+                      <input type="radio" checked={imageFormat === 'png'} onChange={() => setImageFormat('png')} /> PNG（ラスタ）
+                    </label>
+                    <label>
+                      <input type="radio" checked={imageFormat === 'svg'} onChange={() => setImageFormat('svg')} /> SVG（ベクター）
+                    </label>
+                  </div>
+                  <label>
+                    <input type="checkbox" checked={transparent} onChange={(e) => setTransparent(e.target.checked)} /> 背景を透過する
+                  </label>
+                  {imageFormat === 'svg' && (
+                    <div className="meta-hint">陽関数・媒介変数・点・陰関数の線とグリッドをベクター出力します（色マッピングは含まれません）。</div>
+                  )}
+                </>
+              )}
+              <div className="meta-hint">画面の色モード（メタ情報の「色」）に合わせて TIFF / PNG が切り替わります。</div>
             </fieldset>
           )}
 
@@ -317,7 +408,23 @@ export function ExportDialog(p: Props) {
                   />{' '}
                   GIF（音なし、256 色）
                 </label>
+                <label>
+                  <input
+                    type="radio"
+                    checked={videoFormat === 'png-seq'}
+                    onChange={() => {
+                      setVideoFormat('png-seq');
+                      setFps(30);
+                    }}
+                  />{' '}
+                  連番 PNG（ZIP）
+                </label>
               </div>
+              {videoFormat === 'png-seq' && (
+                <label>
+                  <input type="checkbox" checked={transparent} onChange={(e) => setTransparent(e.target.checked)} /> 背景を透過する
+                </label>
+              )}
               {cmyk && <div className="meta-hint">色モードが CMYK なので、インクで刷ったときの色に制限して書き出します。</div>}
             </fieldset>
           )}

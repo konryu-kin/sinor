@@ -118,6 +118,7 @@ const ITEMS: Item[] = [
   { folder: '12. 標準ライブラリと import' },
   { note: '標準ライブラリ（＋ メニュー → 標準ライブラリ）の関数は最初からすべてのファイルで使えます。別ファイルに分けた定義は、式リスト先頭の「import: +」から読み込めます。' },
   { expr: 'y=\\operatorname{fract}\\left(x\\right)' },
+  { expr: '\\operatorname{hash}_{2}\\left(\\operatorname{floor}\\left(x\\right),\\operatorname{floor}\\left(y\\right)\\right)', hidden: true, interpret: 'color-gray' },
   { expr: 'y=\\operatorname{sech}\\left(x\\right)' },
   { expr: '\\operatorname{atan}_{2}\\left(1,\\sqrt{3}\\right)' },
 

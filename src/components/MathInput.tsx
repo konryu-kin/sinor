@@ -315,12 +315,63 @@ interface LineProps {
   onFocus: () => void;
 }
 
+// 補完候補に出す組み込み・標準ライブラリ関数
+const AC_BUILTINS = [
+  'sin', 'cos', 'tan', 'asin', 'acos', 'atan', 'atan2',
+  'sinh', 'cosh', 'tanh', 'asinh', 'acosh', 'atanh',
+  'sqrt', 'cbrt', 'exp', 'ln', 'log', 'abs', 'sign',
+  'floor', 'ceil', 'round', 'trunc', 'mod', 'min', 'max', 'hypot',
+  'clamp', 'lerp', 'mix', 'smoothstep', 'step', 'fract',
+  'hash', 'hash_2',
+  'arg', 'conj', 're', 'im',
+  'rgb', 'hsl', 'hsv', 'oklch',
+  'where', 'for', 'otherwise', 'cases', 'tone',
+];
+
+const TEX_CMDS = new Set([
+  'sin', 'cos', 'tan', 'ln', 'log', 'exp', 'min', 'max', 'arg',
+  'arcsin', 'arccos', 'arctan', 'sinh', 'cosh', 'tanh',
+]);
+
+// カーソル直前の連続した英小文字（2文字以上）を返す。LaTeX 命令 (\sin など) の途中は無視する
+function trailingAsciiWord(mf: MathfieldElement): string | null {
+  if (!mf.selectionIsCollapsed || mf.mode !== 'math' || mf.readOnly) return null;
+  const before = mf.getValue(0, mf.position, 'latex');
+  const m = before.match(/(^|[^\\a-zA-Z])([a-zA-Z][a-zA-Z0-9_]{1,15})$/);
+  return m ? m[2] : null;
+}
+
+function formatAcInsert(name: string): string {
+  if (name === 'sqrt') return '\\sqrt{#?}';
+  if (name === 'cases') return '\\begin{cases}#?&#?\\\\#?&#?\\end{cases}';
+  if (TEX_CMDS.has(name)) return `\\${name}`;
+  if (name.includes('_')) {
+    const [base, sub] = name.split('_');
+    return base.length === 1 ? `${base}_{${sub}}` : `\\operatorname{${base}}_{${sub}}`;
+  }
+  return `\\operatorname{${name}}`;
+}
+
 function MathLine(props: LineProps) {
   const host = useRef<HTMLDivElement>(null);
   const field = useRef<MathfieldElement | null>(null);
+  const [ac, setAc] = useState<{ prefix: string; items: string[]; idx: number } | null>(null);
+  const acRef = useRef(ac);
+  acRef.current = ac;
   // イベントリスナーは1回しか登録しないので、最新の props は ref 経由で読む
   const latest = useRef(props);
   latest.current = props;
+
+  const applyAc = (choice: string) => {
+    const mf = field.current;
+    const cur = acRef.current;
+    if (!mf || !cur) return;
+    for (let i = 0; i < cur.prefix.length; i++) mf.executeCommand('deleteBackward');
+    mf.insert(formatAcInsert(choice), { selectionMode: 'after' });
+    setAc(null);
+    latest.current.onChange(mf.value);
+    mf.focus();
+  };
 
   useEffect(() => {
     const mf = new MathfieldElement();
@@ -335,9 +386,21 @@ function MathLine(props: LineProps) {
         const delta = mf.lastOffset - prevLast;
         mf.position = Math.max(0, Math.min(prevPos + delta, mf.lastOffset));
       }
+      const prefix = trailingAsciiWord(mf);
+      if (prefix) {
+        const low = prefix.toLowerCase();
+        const pool = Array.from(new Set([...latest.current.words, ...AC_BUILTINS]));
+        const items = pool
+          .filter((w) => w.toLowerCase().startsWith(low) && w !== prefix)
+          .slice(0, 6);
+        setAc(items.length > 0 ? { prefix, items, idx: 0 } : null);
+      } else {
+        setAc(null);
+      }
       latest.current.onChange(mf.value);
     });
     mf.addEventListener('focus', () => latest.current.onFocus());
+    mf.addEventListener('blur', () => setAc(null));
     // MathLive 内で上下に移動できる場所（分数の分子/分母、指数・添字、積分の区間、cases など）が
     // もうないときだけ move-out が発火するので、そのタイミングで隣の段・行へ移る
     mf.addEventListener('move-out', (e) => {
@@ -354,6 +417,28 @@ function MathLine(props: LineProps) {
     mf.addEventListener(
       'keydown',
       (e) => {
+        const curAc = acRef.current;
+        if (curAc && curAc.items.length > 0) {
+          if (e.key === 'Tab') {
+            e.preventDefault();
+            e.stopPropagation();
+            applyAc(curAc.items[curAc.idx % curAc.items.length]);
+            return;
+          }
+          if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+            e.preventDefault();
+            e.stopPropagation();
+            const delta = e.key === 'ArrowDown' ? 1 : -1;
+            setAc({ ...curAc, idx: (curAc.idx + delta + curAc.items.length) % curAc.items.length });
+            return;
+          }
+          if (e.key === 'Escape') {
+            e.preventDefault();
+            e.stopPropagation();
+            setAc(null);
+            return;
+          }
+        }
         if (e.key === 'Enter') {
           e.preventDefault();
           e.stopPropagation();
@@ -488,7 +573,232 @@ function MathLine(props: LineProps) {
     <div
       className={'math-line' + (props.indent > 0 ? ' indented' : '')}
       style={props.indent > 0 ? ({ '--indent': props.indent } as React.CSSProperties) : undefined}
-      ref={host}
-    />
+    >
+      <div ref={host} />
+      {ac && ac.items.length > 0 && (
+        <div className="math-ac" role="listbox" aria-label="入力補完">
+          {ac.items.map((item, idx) => (
+            <button
+              key={item}
+              type="button"
+              role="option"
+              aria-selected={idx === ac.idx}
+              className={'math-ac-item' + (idx === ac.idx ? ' active' : '')}
+              onMouseDown={(e) => {
+                e.preventDefault();
+                applyAc(item);
+              }}
+            >
+              <span>{item}</span>
+              {idx === ac.idx && <span className="math-ac-hint">Tab</span>}
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+// 検索・置換バー用のコンパクトな1行数式エディタ（補完・"によるローマン体入力にも対応）
+export function CompactMathField(props: {
+  value: string;
+  placeholder?: string;
+  ariaLabel: string;
+  words: string[];
+  focusTick?: number;
+  disabled?: boolean;
+  onChange: (latex: string) => void;
+  onEnter?: (shiftKey: boolean) => void;
+  onEscape?: () => void;
+}) {
+  const host = useRef<HTMLDivElement>(null);
+  const field = useRef<MathfieldElement | null>(null);
+  const [ac, setAc] = useState<{ prefix: string; items: string[]; idx: number } | null>(null);
+  const acRef = useRef(ac);
+  acRef.current = ac;
+  const latest = useRef(props);
+  latest.current = props;
+
+  const applyAc = (choice: string) => {
+    const mf = field.current;
+    const cur = acRef.current;
+    if (!mf || !cur) return;
+    for (let i = 0; i < cur.prefix.length; i++) mf.executeCommand('deleteBackward');
+    mf.insert(formatAcInsert(choice), { selectionMode: 'after' });
+    setAc(null);
+    latest.current.onChange(mf.value);
+    mf.focus();
+  };
+
+  useEffect(() => {
+    const mf = new MathfieldElement();
+    mf.value = latest.current.value;
+    mf.mathVirtualKeyboardPolicy = 'manual';
+    mf.setAttribute('aria-label', latest.current.ariaLabel);
+    const quote = () => {
+      if (!mf.readOnly) onQuote(mf);
+    };
+    mf.addEventListener('input', () => {
+      const normalized = normalizeDifferentialD(mf.value);
+      if (normalized !== mf.value) {
+        const prevPos = mf.position;
+        const prevLast = mf.lastOffset;
+        mf.value = normalized;
+        const delta = mf.lastOffset - prevLast;
+        mf.position = Math.max(0, Math.min(prevPos + delta, mf.lastOffset));
+      }
+      const prefix = trailingAsciiWord(mf);
+      if (prefix) {
+        const low = prefix.toLowerCase();
+        const pool = Array.from(new Set([...latest.current.words, ...AC_BUILTINS]));
+        const items = pool
+          .filter((w) => w.toLowerCase().startsWith(low) && w !== prefix)
+          .slice(0, 6);
+        setAc(items.length > 0 ? { prefix, items, idx: 0 } : null);
+      } else {
+        setAc(null);
+      }
+      latest.current.onChange(mf.value);
+    });
+    mf.addEventListener('blur', () => setAc(null));
+    mf.addEventListener(
+      'keydown',
+      (e) => {
+        const curAc = acRef.current;
+        if (curAc && curAc.items.length > 0) {
+          if (e.key === 'Tab') {
+            e.preventDefault();
+            e.stopPropagation();
+            applyAc(curAc.items[curAc.idx % curAc.items.length]);
+            return;
+          }
+          if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+            e.preventDefault();
+            e.stopPropagation();
+            const delta = e.key === 'ArrowDown' ? 1 : -1;
+            setAc({ ...curAc, idx: (curAc.idx + delta + curAc.items.length) % curAc.items.length });
+            return;
+          }
+          if (e.key === 'Escape') {
+            e.preventDefault();
+            e.stopPropagation();
+            setAc(null);
+            return;
+          }
+        }
+        if (e.key === 'Enter' && mf.mode !== 'latex') {
+          e.preventDefault();
+          e.stopPropagation();
+          latest.current.onEnter?.(e.shiftKey);
+        } else if (e.key === 'Escape' && mf.mode !== 'latex') {
+          e.preventDefault();
+          e.stopPropagation();
+          latest.current.onEscape?.();
+        } else if (e.key === '"' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+          e.preventDefault();
+          e.stopPropagation();
+          quote();
+        } else if (
+          /^[0-9]$/.test(e.key) &&
+          !e.ctrlKey &&
+          !e.metaKey &&
+          !e.altKey &&
+          !e.isComposing &&
+          mf.mode === 'math' &&
+          mf.selectionIsCollapsed &&
+          !mf.readOnly
+        ) {
+          const mode = autoSubscriptMode(mf);
+          if (mode === 'new') {
+            e.preventDefault();
+            e.stopPropagation();
+            mf.insert(`_{${e.key}}`, { selectionMode: 'after' });
+            latest.current.onChange(mf.value);
+          } else if (mode === 'append') {
+            e.preventDefault();
+            e.stopPropagation();
+            mf.executeCommand('moveToPreviousChar');
+            mf.insert(e.key, { selectionMode: 'after' });
+            mf.executeCommand('moveToNextChar');
+            latest.current.onChange(mf.value);
+          }
+        }
+      },
+      { capture: true },
+    );
+    mf.addEventListener(
+      'beforeinput',
+      (e) => {
+        if (e.inputType === 'insertText' && (e.data === '"' || e.data === '”')) {
+          e.preventDefault();
+          e.stopPropagation();
+          quote();
+        }
+      },
+      { capture: true },
+    );
+    host.current!.appendChild(mf);
+    field.current = mf;
+    return () => {
+      mf.remove();
+      field.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
+    const mf = field.current;
+    if (mf && mf.value !== props.value) mf.value = props.value;
+  }, [props.value]);
+
+  useEffect(() => {
+    const mf = field.current;
+    if (mf) mf.readOnly = !!props.disabled;
+  }, [props.disabled]);
+
+  const lastTick = useRef(0);
+  useEffect(() => {
+    const mf = field.current;
+    if (!mf || !props.focusTick || props.focusTick === lastTick.current) return;
+    lastTick.current = props.focusTick;
+    mf.focus();
+    mf.executeCommand('selectAll');
+  }, [props.focusTick]);
+
+  const wordsKey = props.words.join(',');
+  useEffect(() => {
+    const mf = field.current;
+    if (!mf) return;
+    const next = { ...mf.inlineShortcuts, ...BASE_SHORTCUTS };
+    delete next.th;
+    for (const w of props.words) next[w] = `\\operatorname{${w}}`;
+    mf.inlineShortcuts = next;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [wordsKey]);
+
+  return (
+    <div className="compact-math-wrap">
+      <div ref={host} />
+      {props.placeholder && !props.value && <span className="compact-math-ph">{props.placeholder}</span>}
+      {ac && ac.items.length > 0 && (
+        <div className="math-ac" role="listbox" aria-label="入力補完">
+          {ac.items.map((item, idx) => (
+            <button
+              key={item}
+              type="button"
+              role="option"
+              aria-selected={idx === ac.idx}
+              className={'math-ac-item' + (idx === ac.idx ? ' active' : '')}
+              onMouseDown={(e) => {
+                e.preventDefault();
+                applyAc(item);
+              }}
+            >
+              <span>{item}</span>
+              {idx === ac.idx && <span className="math-ac-hint">Tab</span>}
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
   );
 }

@@ -2,7 +2,7 @@
 
 import { proofImage } from './color';
 import { domainColor } from './complex';
-import { counters, RecursionError } from './compiler';
+import { clock, counters, RecursionError } from './compiler';
 import { ShaderRenderer, VectorGpuRenderer } from './gpu';
 import { range, type Iv } from './interval';
 import { hexToRgb, type ColorField, type ColorSpace, type ImplicitRel, type Plot, type Program } from './program';
@@ -601,6 +601,8 @@ export interface RenderOptions {
   dpr: number;
   t: number;
   graph?: GraphStyle;
+  // 背景を塗らず透過にする（PNG / SVG 書き出し用）
+  transparent?: boolean;
 }
 
 // 背景が暗いか明るいかで、格子・軸の色を変える
@@ -856,6 +858,7 @@ export function render(
     while (staticPlotCount < program.plots.length && !program.plots[staticPlotCount].animated) staticPlotCount++;
   }
   const canCacheStatic =
+    !opts.transparent &&
     program.animated &&
     fieldsStatic &&
     (staticPlotCount > 0 || program.fields.length > 0) &&
@@ -904,8 +907,12 @@ export function render(
     }
     drawPlots(ctx, width, height, view, program.plots, staticPlotCount, program.plots.length, opts, program.tolerance, stats, guard);
   } else {
-    ctx.fillStyle = theme.bg;
-    ctx.fillRect(0, 0, width, height);
+    if (opts.transparent) {
+      ctx.clearRect(0, 0, width, height);
+    } else {
+      ctx.fillStyle = theme.bg;
+      ctx.fillRect(0, 0, width, height);
+    }
     if (program.fields.length > 0) drawFields(ctx, width, height, view, program, opts, theme.bg, stats, guard);
     drawGrid(ctx, width, height, view, theme, graph);
     drawPlots(ctx, width, height, view, program.plots, 0, program.plots.length, opts, program.tolerance, stats, guard);
@@ -922,6 +929,310 @@ export function render(
   stats.calls = counters.calls;
   stats.ms = performance.now() - t0;
   return stats;
+}
+
+const SVG_BLEND: Record<BlendMode, string> = {
+  normal: '',
+  add: 'plus-lighter',
+  multiply: 'multiply',
+  screen: 'screen',
+  difference: 'difference',
+};
+
+const r2 = (v: number) => Math.round(v * 100) / 100;
+
+// ベクター図形（陽関数・媒介変数・点・陰関数の線と領域・グリッド）を SVG 文字列として書き出す
+export function renderSvg(
+  width: number,
+  height: number,
+  view: View,
+  program: Program,
+  opts: { step: number; dark: boolean; t: number; graph?: GraphStyle; transparent?: boolean },
+): string {
+  const savedT = clock.t;
+  clock.t = opts.t;
+  try {
+    const graph = opts.graph ?? DEFAULT_GRAPH_STYLE;
+    const theme = graphTheme(graph.background === 'auto' ? opts.dark : graph.background === 'dark');
+    const out: string[] = [
+      `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">`,
+    ];
+    if (!opts.transparent) {
+      out.push(`  <rect width="100%" height="100%" fill="${theme.bg}" />`);
+    }
+
+    // グリッド・軸
+    const xMin = view.cx - width / 2 / view.scale;
+    const xMax = view.cx + width / 2 / view.scale;
+    const yMin = view.cy - height / 2 / view.scale;
+    const yMax = view.cy + height / 2 / view.scale;
+    const toPxX = (x: number) => width / 2 + (x - view.cx) * view.scale;
+    const toPxY = (y: number) => height / 2 - (y - view.cy) * view.scale;
+    const major = gridStep(view.scale);
+    if (graph.grid) {
+      const gridLines: string[] = [];
+      for (let x = Math.ceil(xMin / major) * major; x <= xMax; x += major) {
+        const px = r2(toPxX(x));
+        gridLines.push(`M${px} 0V${height}`);
+      }
+      for (let y = Math.ceil(yMin / major) * major; y <= yMax; y += major) {
+        const py = r2(toPxY(y));
+        gridLines.push(`M0 ${py}H${width}`);
+      }
+      if (gridLines.length > 0) {
+        out.push(`  <path d="${gridLines.join('')}" stroke="${theme.major}" stroke-width="1" fill="none" />`);
+      }
+    }
+    if (graph.axes) {
+      const ax: string[] = [];
+      const x0 = toPxX(0);
+      const y0 = toPxY(0);
+      if (x0 >= 0 && x0 <= width) ax.push(`M${r2(x0)} 0V${height}`);
+      if (y0 >= 0 && y0 <= height) ax.push(`M0 ${r2(y0)}H${width}`);
+      if (ax.length > 0) out.push(`  <path d="${ax.join('')}" stroke="${theme.axis}" stroke-width="1.5" fill="none" />`);
+    }
+
+    const step = Math.max(opts.step, 1);
+    const jumpY = height * 1.5;
+    const jumpX = width * 1.5;
+    const jumpMax = Math.max(width, height);
+    const noArgs: number[] = [];
+
+    const strokeAttrs = (color: string, style: Style) => {
+      const dash = dashPattern(style.dash, style.width);
+      const blend = SVG_BLEND[style.blend];
+      return (
+        `stroke="${color}" stroke-width="${r2(style.width)}" stroke-linecap="round" stroke-linejoin="round" fill="none"` +
+        (style.opacity < 1 ? ` stroke-opacity="${r2(style.opacity)}"` : '') +
+        (dash.length ? ` stroke-dasharray="${dash.map(r2).join(' ')}"` : '') +
+        (blend ? ` style="mix-blend-mode:${blend}"` : '')
+      );
+    };
+
+    const emitPath = (d: string, color: string, style: Style) => {
+      if (d) out.push(`  <path d="${d}" ${strokeAttrs(color, style)} />`);
+    };
+
+    const emitPoint = (px: number, py: number, color: string, style: Style) => {
+      const r = style.pointSize;
+      const blend = SVG_BLEND[style.blend];
+      const op = style.opacity < 1 ? ` opacity="${r2(style.opacity)}"` : '';
+      const st = blend ? ` style="mix-blend-mode:${blend}"` : '';
+      const lw = r2(Math.max(1.5, r / 2.5));
+      switch (style.pointShape) {
+        case 'circle':
+          out.push(`  <circle cx="${r2(px)}" cy="${r2(py)}" r="${r2(r)}" fill="${color}"${op}${st} />`);
+          break;
+        case 'ring':
+          out.push(`  <circle cx="${r2(px)}" cy="${r2(py)}" r="${r2(r)}" fill="none" stroke="${color}" stroke-width="${lw}"${op}${st} />`);
+          break;
+        case 'square':
+          out.push(`  <rect x="${r2(px - r)}" y="${r2(py - r)}" width="${r2(r * 2)}" height="${r2(r * 2)}" fill="${color}"${op}${st} />`);
+          break;
+        case 'cross':
+          out.push(
+            `  <path d="M${r2(px - r)} ${r2(py - r)}L${r2(px + r)} ${r2(py + r)}M${r2(px + r)} ${r2(py - r)}L${r2(px - r)} ${r2(py + r)}" stroke="${color}" stroke-width="${lw}" fill="none"${op}${st} />`,
+          );
+          break;
+      }
+    };
+
+    for (const plot of program.plots) {
+      try {
+        switch (plot.kind) {
+          case 'explicit-y':
+          case 'explicit-x': {
+            if (plot.style.lineHidden || plot.style.width <= 0 || plot.style.opacity <= 0) break;
+            const isY = plot.kind === 'explicit-y';
+            const primary = isY ? width : height;
+            const jump = isY ? jumpY : jumpX;
+            const parts: string[] = [];
+            let hasPrev = false;
+            let prev = 0;
+            for (let p = 0; p <= primary; p += step) {
+              const v = isY
+                ? toPxY(plot.fn(view.cx + (p - width / 2) / view.scale, NaN, noArgs))
+                : toPxX(plot.fn(NaN, view.cy - (p - height / 2) / view.scale, noArgs));
+              if (!Number.isFinite(v)) {
+                hasPrev = false;
+                continue;
+              }
+              const q = clampPx(v, isY ? height : width);
+              const x = isY ? p : q;
+              const y = isY ? q : p;
+              parts.push(!hasPrev || Math.abs(q - prev) > jump ? `M${r2(x)} ${r2(y)}` : `L${r2(x)} ${r2(y)}`);
+              prev = q;
+              hasPrev = true;
+            }
+            emitPath(parts.join(''), plot.color, plot.style);
+            break;
+          }
+          case 'explicit-batch': {
+            if (plot.style.lineHidden || plot.style.width <= 0 || plot.style.opacity <= 0) break;
+            const isY = plot.axis === 'y';
+            const primary = isY ? width : height;
+            const jump = isY ? jumpY : jumpX;
+            const parts: string[] = [];
+            const args = new Array<number>(plot.forStride);
+            for (let i = 0; i < plot.count; i++) {
+              for (let k = 0; k < plot.forStride; k++) args[k] = plot.forValues[i * plot.forStride + k];
+              let hasPrev = false;
+              let prev = 0;
+              for (let p = 0; p <= primary; p += step) {
+                const v = isY
+                  ? toPxY(plot.fn(view.cx + (p - width / 2) / view.scale, NaN, args))
+                  : toPxX(plot.fn(NaN, view.cy - (p - height / 2) / view.scale, args));
+                if (!Number.isFinite(v)) {
+                  hasPrev = false;
+                  continue;
+                }
+                const q = clampPx(v, isY ? height : width);
+                const x = isY ? p : q;
+                const y = isY ? q : p;
+                parts.push(!hasPrev || Math.abs(q - prev) > jump ? `M${r2(x)} ${r2(y)}` : `L${r2(x)} ${r2(y)}`);
+                prev = q;
+                hasPrev = true;
+              }
+            }
+            emitPath(parts.join(''), plot.color, plot.style);
+            break;
+          }
+          case 'parametric': {
+            if (plot.style.lineHidden || plot.style.width <= 0 || plot.style.opacity <= 0) break;
+            const parts: string[] = [];
+            let lx = NaN;
+            let ly = NaN;
+            sampleParametricSegments(width, height, view, plot, step, (x0, y0, x1, y1) => {
+              if (x0 !== lx || y0 !== ly) parts.push(`M${r2(x0)} ${r2(y0)}`);
+              parts.push(`L${r2(x1)} ${r2(y1)}`);
+              lx = x1;
+              ly = y1;
+            });
+            emitPath(parts.join(''), plot.color, plot.style);
+            break;
+          }
+          case 'parametric-batch': {
+            if (plot.style.lineHidden || plot.style.width <= 0 || plot.style.opacity <= 0) break;
+            const parts: string[] = [];
+            const rArgs = new Array<number>(plot.forStride);
+            const fArgs = new Array<number>(plot.forStride + 1);
+            const segs = 96;
+            for (let i = 0; i < plot.count; i++) {
+              for (let k = 0; k < plot.forStride; k++) {
+                const v = plot.forValues[i * plot.forStride + k];
+                rArgs[k] = v;
+                fArgs[k + 1] = v;
+              }
+              const lo = plot.loFn(NaN, NaN, rArgs);
+              const hi = plot.hiFn(NaN, NaN, rArgs);
+              if (!Number.isFinite(lo) || !Number.isFinite(hi) || lo >= hi) continue;
+              let hasPrev = false;
+              let px = 0;
+              let py = 0;
+              for (let s = 0; s <= segs; s++) {
+                fArgs[0] = lo + ((hi - lo) * s) / segs;
+                const x = plot.fns[0](NaN, NaN, fArgs);
+                const y = plot.fns[1](NaN, NaN, fArgs);
+                if (!Number.isFinite(x) || !Number.isFinite(y)) {
+                  hasPrev = false;
+                  continue;
+                }
+                const cx = clampPx(toPxX(x), width);
+                const cy = clampPx(toPxY(y), height);
+                parts.push(!hasPrev || Math.hypot(cx - px, cy - py) > jumpMax ? `M${r2(cx)} ${r2(cy)}` : `L${r2(cx)} ${r2(cy)}`);
+                px = cx;
+                py = cy;
+                hasPrev = true;
+              }
+            }
+            emitPath(parts.join(''), plot.color, plot.style);
+            break;
+          }
+          case 'point': {
+            if (plot.style.pointSize <= 0 || plot.style.opacity <= 0) break;
+            const x = plot.fns[0]?.(NaN, NaN, noArgs);
+            const y = plot.fns[1]?.(NaN, NaN, noArgs);
+            if (Number.isFinite(x) && Number.isFinite(y)) emitPoint(toPxX(x), toPxY(y), plot.color, plot.style);
+            break;
+          }
+          case 'point-cloud': {
+            if (plot.style.pointSize <= 0 || plot.style.opacity <= 0) break;
+            const args = new Array<number>(plot.forStride);
+            const cap = Math.min(plot.count, 50_000);
+            for (let i = 0; i < cap; i++) {
+              for (let k = 0; k < plot.forStride; k++) args[k] = plot.forValues[i * plot.forStride + k];
+              const x = plot.fns[0](NaN, NaN, args);
+              const y = plot.fns[1](NaN, NaN, args);
+              if (Number.isFinite(x) && Number.isFinite(y)) emitPoint(toPxX(x), toPxY(y), plot.color, plot.style);
+            }
+            break;
+          }
+          case 'implicit': {
+            // 陰関数・不等式の境界をマーチングスクエアで SVG パス化
+            if (plot.style.lineHidden || plot.style.width <= 0 || plot.style.opacity <= 0) break;
+            const cell = Math.max(step * 2, 4);
+            const nx = Math.ceil(width / cell);
+            const ny = Math.ceil(height / cell);
+            const segs: number[] = [];
+            let sx = 0;
+            let sy = 0;
+            const collector = {
+              moveTo(x: number, y: number) {
+                sx = x;
+                sy = y;
+              },
+              lineTo(x: number, y: number) {
+                segs.push(sx, sy, x, y);
+              },
+            };
+            for (const c of plot.conds) {
+              if (c.rel === '>') continue;
+              const vals = new Float64Array((nx + 1) * (ny + 1));
+              for (let j = 0; j <= ny; j++) {
+                const y = view.cy - (j * cell - height / 2) / view.scale;
+                for (let i = 0; i <= nx; i++) {
+                  const x = view.cx + (i * cell - width / 2) / view.scale;
+                  vals[j * (nx + 1) + i] = c.fn(x, y, noArgs);
+                }
+              }
+              for (let j = 0; j < ny; j++) {
+                for (let i = 0; i < nx; i++) {
+                  const tl = vals[j * (nx + 1) + i];
+                  const tr = vals[j * (nx + 1) + i + 1];
+                  const br = vals[(j + 1) * (nx + 1) + i + 1];
+                  const bl = vals[(j + 1) * (nx + 1) + i];
+                  if (!Number.isFinite(tl) || !Number.isFinite(tr) || !Number.isFinite(br) || !Number.isFinite(bl)) continue;
+                  const xm = view.cx + ((i + 0.5) * cell - width / 2) / view.scale;
+                  const ym = view.cy - ((j + 0.5) * cell - height / 2) / view.scale;
+                  const mid = c.fn(xm, ym, noArgs);
+                  marchingSquares(collector, i * cell, j * cell, cell, tl, tr, br, bl, mid);
+                }
+              }
+            }
+            const chains = stitch(segs);
+            const d = chains
+              .map((ch) => {
+                let s = '';
+                for (let k = 0; k < ch.length; k += 2) {
+                  s += `${k === 0 ? 'M' : 'L'}${r2(ch[k])} ${r2(ch[k + 1])}`;
+                }
+                return s;
+              })
+              .join('');
+            emitPath(d, plot.color, plot.style);
+            break;
+          }
+        }
+      } catch {
+        // 1 行のエラーで SVG 全体を止めない
+      }
+    }
+
+    out.push('</svg>');
+    return out.join('\n');
+  } finally {
+    clock.t = savedT;
+  }
 }
 
 // 演算数を合計と行ごとの内訳に足す。for で1行から複数描くときは同じ行にまとめる

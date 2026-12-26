@@ -332,8 +332,11 @@ export function App() {
       const k = e.key.toLowerCase();
       const dir = k === 'z' ? (e.shiftKey ? 'redo' : 'undo') : k === 'y' && !e.shiftKey ? 'redo' : null;
       if (!dir) return;
-      const tag = (e.target as HTMLElement | null)?.tagName ?? '';
-      if (['INPUT', 'TEXTAREA', 'SELECT'].includes(tag)) return;
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName ?? '';
+      // t や数値入力欄はブラウザの元に戻すに任せるが、コメント・フォルダー行は全体の履歴で戻す
+      const isRowPlain = target?.classList.contains('note-text') || target?.classList.contains('folder-title');
+      if (['INPUT', 'TEXTAREA', 'SELECT'].includes(tag) && !isRowPlain) return;
       e.preventDefault();
       e.stopPropagation();
       if (!blockUndo.current) undoRedoRef.current(dir);
@@ -544,6 +547,8 @@ export function App() {
 
   const toggleCollapsed = (id: string) =>
     updateRows((rs) => rs.map((r) => (r.id === id ? { ...r, collapsed: !r.collapsed } : r)));
+  const foldAllFolders = (collapsed: boolean) =>
+    updateRows((rs) => rs.map((r) => (r.kind === 'folder' ? { ...r, collapsed } : r)));
 
   // 行をすぐ上のフォルダーに入れる。入っていれば、フォルダーの後ろに出す
   const toggleInFolder = (id: string) =>
@@ -911,7 +916,7 @@ export function App() {
             onDelete={deleteFile}
           />
         </header>
-        {timelapse !== null ? (
+        {timelapse !== null && (
           <Timelapse
             history={history}
             index={timelapse}
@@ -920,17 +925,6 @@ export function App() {
             onIndexChange={setTimelapse}
             onClose={() => setTimelapse(null)}
           />
-        ) : (
-          <div className="subbar">
-            {activeFile.name === PRELUDE ? (
-              <>
-                <span>どのファイルからも使える定義です。自由に書き換えられます。</span>
-                <button onClick={resetPrelude}>初期状態に戻す</button>
-              </>
-            ) : (
-              <span>Enter で次の式 / Shift+Enter で式内改行 / 空の行で Backspace で削除</span>
-            )}
-          </div>
         )}
         <ExpressionList
           key={shownActive + (snap ? ':snap' : '')}
@@ -941,6 +935,18 @@ export function App() {
           copiedId={snap ? null : copiedRowId}
           words={program.words}
           readOnly={snap !== null}
+          subbar={
+            timelapse === null ? (
+              activeFile.name === PRELUDE ? (
+                <>
+                  <span>どのファイルからも使える定義です。自由に書き換えられます。</span>
+                  <button onClick={resetPrelude}>初期状態に戻す</button>
+                </>
+              ) : (
+                <span>Enter で次の式 / Shift+Enter で式内改行 / 空の行で Backspace で削除</span>
+              )
+            ) : undefined
+          }
           header={
             activeFile.name !== PRELUDE ? (
               <ImportBar
@@ -956,6 +962,9 @@ export function App() {
             ) : undefined
           }
           onChange={(id, latex) => updateRows((rs) => rs.map((r) => (r.id === id ? { ...r, latex } : r)))}
+          onReplaceAll={(updates) =>
+            updateRows((rs) => rs.map((r) => (updates.has(r.id) ? { ...r, latex: updates.get(r.id)! } : r)))
+          }
           onInsertAfter={insertAfter}
           onDelete={deleteRow}
           onCopy={copyRow}
@@ -964,6 +973,7 @@ export function App() {
           onStyleChange={(id, color: string, style: RowStyle | undefined) =>
             updateRows((rs) => rs.map((r) => (r.id === id ? { ...r, color, style } : r)))
           }
+          onSliderChange={(id, slider) => updateRows((rs) => rs.map((r) => (r.id === id ? { ...r, slider } : r)))}
           onInterpretChange={(id, interpret) =>
             updateRows((rs) => rs.map((r) => (r.id === id ? { ...r, interpret } : r)))
           }
@@ -971,6 +981,7 @@ export function App() {
           onFocus={setFocusId}
           onAdd={addRow}
           onToggleCollapsed={toggleCollapsed}
+          onFoldAll={foldAllFolders}
           onToggleInFolder={toggleInFolder}
         />
         {toast && (
@@ -1046,6 +1057,8 @@ export function App() {
           tones={program.tones}
           history={history}
           files={files}
+          active={activeFile.name}
+          program={program}
           options={source.options}
           fileName={name ? fileBase(name) : 'photon'}
           onClose={() => setExporting(null)}

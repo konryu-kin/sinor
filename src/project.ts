@@ -1,7 +1,7 @@
 // プロジェクト（ファイルの一覧・表示範囲・作業履歴）の保存・読み込み。
 // ブラウザの localStorage に自動保存し、.photon.json として書き出し・読み込みもできる。
 
-import { PRELUDE, ROW_INTERPRETS, type Row, type RowInterpret, type SourceFile } from './engine/program';
+import { PRELUDE, ROW_INTERPRETS, type Row, type RowInterpret, type RowSlider, type SourceFile } from './engine/program';
 import { DEFAULT_VIEW, type View } from './engine/renderer';
 import { DEFAULT_GRAPH_STYLE, sanitizeGraphStyle, sanitizeStyle, type GraphStyle } from './engine/style';
 
@@ -56,6 +56,7 @@ function compactRow(r: StoredRow): StoredRow {
   const out: StoredRow = { latex: r.latex, color: r.color };
   if (r.hidden) out.hidden = true;
   if (r.style) out.style = r.style;
+  if (r.slider) out.slider = r.slider;
   if (r.interpret && r.interpret !== 'auto') out.interpret = r.interpret;
   if (r.kind === 'note' || r.kind === 'folder') out.kind = r.kind;
   if (r.inFolder) out.inFolder = true;
@@ -206,6 +207,8 @@ export const PRELUDE_ROWS = (): Row[] =>
   toRows([
     '\\operatorname{atan}_{2}\\left(y,x\\right)=\\arg\\left(x+iy\\right)',
     '\\operatorname{fract}\\left(x\\right)=x-\\operatorname{floor}\\left(x\\right)',
+    '\\operatorname{hash}\\left(x\\right)=\\operatorname{fract}\\left(\\sin\\left(127.1x\\right)\\cdot43758.5453123\\right)',
+    '\\operatorname{hash}_{2}\\left(x,y\\right)=\\operatorname{fract}\\left(\\sin\\left(12.9898x+78.233y\\right)\\cdot43758.5453123\\right)',
     '\\operatorname{sech}\\left(x\\right)=\\frac{1}{\\cosh x}',
     '\\operatorname{csch}\\left(x\\right)=\\frac{1}{\\sinh x}',
     '\\operatorname{coth}\\left(x\\right)=\\frac{1}{\\tanh x}',
@@ -271,6 +274,16 @@ export function saveProject(p: Project) {
 const sanitizeInterpret = (v: unknown): RowInterpret | undefined =>
   typeof v === 'string' && v !== 'auto' && (ROW_INTERPRETS as readonly string[]).includes(v) ? (v as RowInterpret) : undefined;
 
+const sanitizeSlider = (v: unknown): RowSlider | undefined => {
+  if (!v || typeof v !== 'object') return undefined;
+  const o = v as Partial<RowSlider>;
+  if (typeof o.min !== 'number' || typeof o.max !== 'number' || !Number.isFinite(o.min) || !Number.isFinite(o.max) || o.min >= o.max) {
+    return undefined;
+  }
+  const step = typeof o.step === 'number' && Number.isFinite(o.step) && o.step > 0 ? o.step : undefined;
+  return step !== undefined ? { min: o.min, max: o.max, step } : { min: o.min, max: o.max };
+};
+
 const HEX_COLOR = /^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/;
 const sanitizeColor = (v: unknown, fallback: string): string =>
   typeof v === 'string' && HEX_COLOR.test(v.trim()) ? v.trim() : fallback;
@@ -279,12 +292,14 @@ const sanitizeColor = (v: unknown, fallback: string): string =>
 export const parseRows = (rows: unknown): Row[] =>
   (Array.isArray(rows) ? rows : []).map((r: Partial<Row>, i: number) => {
     const interpret = sanitizeInterpret(r.interpret);
+    const slider = sanitizeSlider(r.slider);
     return {
       id: newId(),
       latex: String(r.latex ?? ''),
       color: sanitizeColor(r.color, PALETTE[i % PALETTE.length]),
       hidden: Boolean(r.hidden),
       style: sanitizeStyle(r.style),
+      ...(slider ? { slider } : {}),
       ...(interpret ? { interpret } : {}),
       // コメント・フォルダーの行と、フォルダーに入っているかどうか（古いファイルにはない）
       ...(r.kind === 'note' || r.kind === 'folder' ? { kind: r.kind } : {}),

@@ -19,9 +19,11 @@ export function formatBytes(bytes: number): string {
 
 export type ExportSizeSpec =
   | { format: 'png'; width: number; height: number }
+  | { format: 'svg'; width: number; height: number }
   | { format: 'tiff-cmyk'; width: number; height: number }
   | { format: 'mp4'; width: number; height: number; fps: number; durationSec: number; withAudio: boolean }
-  | { format: 'gif'; width: number; height: number; frameCount: number };
+  | { format: 'gif'; width: number; height: number; frameCount: number }
+  | { format: 'png-seq'; width: number; height: number; frameCount: number };
 
 export interface SizeEstimate {
   minBytes: number;
@@ -44,6 +46,15 @@ export function estimateExportSize(spec: ExportSizeSpec): SizeEstimate {
     case 'png': {
       const minBytes = Math.max(1024, px * 0.08);
       const maxBytes = Math.max(4096, px * 1.5);
+      return { minBytes, maxBytes, label: `約 ${formatBytes(minBytes)} 〜 ${formatBytes(maxBytes)}` };
+    }
+    case 'svg': {
+      return { minBytes: 4096, maxBytes: 512 * 1024, label: '約 数 KB 〜 数百 KB（式の複雑さによる）' };
+    }
+    case 'png-seq': {
+      const n = Math.max(1, spec.frameCount);
+      const minBytes = Math.max(1024, px * 0.08 * n);
+      const maxBytes = Math.max(4096, px * 1.5 * n);
       return { minBytes, maxBytes, label: `約 ${formatBytes(minBytes)} 〜 ${formatBytes(maxBytes)}` };
     }
     case 'mp4': {
@@ -150,4 +161,81 @@ export async function saveImage(img: ImageData, colorMode: 'rgb' | 'cmyk', name 
   const blob = await encodePng(img);
   download(blob, `${name}.png`);
   return blob.size;
+}
+
+export function saveSvg(svg: string, name = 'photon'): number {
+  const blob = new Blob([svg], { type: 'image/svg+xml;charset=utf-8' });
+  download(blob, `${name}.svg`);
+  return blob.size;
+}
+
+// 非圧縮（STORE）の標準 ZIP アーカイブを組み立てる（連番 PNG の書き出し用・外部依存なし）
+const CRC_TABLE = (() => {
+  const t = new Uint32Array(256);
+  for (let i = 0; i < 256; i++) {
+    let c = i;
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    t[i] = c >>> 0;
+  }
+  return t;
+})();
+
+function crc32(data: Uint8Array): number {
+  let c = 0xffffffff;
+  for (let i = 0; i < data.length; i++) c = CRC_TABLE[(c ^ data[i]) & 0xff] ^ (c >>> 8);
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+export function buildZip(entries: { name: string; data: Uint8Array }[]): Blob {
+  const enc = new TextEncoder();
+  const locals: Uint8Array[] = [];
+  const centrals: Uint8Array[] = [];
+  let offset = 0;
+  for (const e of entries) {
+    const nameBytes = enc.encode(e.name);
+    const crc = crc32(e.data);
+    const size = e.data.length;
+
+    const local = new Uint8Array(30 + nameBytes.length + size);
+    const ldv = new DataView(local.buffer);
+    ldv.setUint32(0, 0x04034b50, true);
+    ldv.setUint16(4, 20, true);
+    ldv.setUint16(6, 0x0800, true); // UTF-8 ファイル名
+    ldv.setUint16(8, 0, true); // STORE
+    ldv.setUint32(14, crc, true);
+    ldv.setUint32(18, size, true);
+    ldv.setUint32(22, size, true);
+    ldv.setUint16(26, nameBytes.length, true);
+    local.set(nameBytes, 30);
+    local.set(e.data, 30 + nameBytes.length);
+    locals.push(local);
+
+    const central = new Uint8Array(46 + nameBytes.length);
+    const cdv = new DataView(central.buffer);
+    cdv.setUint32(0, 0x02014b50, true);
+    cdv.setUint16(4, 20, true);
+    cdv.setUint16(6, 20, true);
+    cdv.setUint16(8, 0x0800, true); // UTF-8 ファイル名
+    cdv.setUint16(10, 0, true);
+    cdv.setUint32(16, crc, true);
+    cdv.setUint32(20, size, true);
+    cdv.setUint32(24, size, true);
+    cdv.setUint16(28, nameBytes.length, true);
+    cdv.setUint32(42, offset, true);
+    central.set(nameBytes, 46);
+    centrals.push(central);
+
+    offset += local.length;
+  }
+
+  const centralSize = centrals.reduce((s, c) => s + c.length, 0);
+  const eocd = new Uint8Array(22);
+  const edv = new DataView(eocd.buffer);
+  edv.setUint32(0, 0x06054b50, true);
+  edv.setUint16(8, entries.length, true);
+  edv.setUint16(10, entries.length, true);
+  edv.setUint32(12, centralSize, true);
+  edv.setUint32(16, offset, true);
+
+  return new Blob([...locals, ...centrals, eocd] as BlobPart[], { type: 'application/zip' });
 }

@@ -1,8 +1,9 @@
-import { useEffect, useRef, useState } from 'react';
-import { folderOf, type Row, type RowInterpret, type RowResult, type RowVisual, type Value } from '../engine/program';
+import { useEffect, useRef, useState, type CSSProperties } from 'react';
+import { folderOf, type Row, type RowInterpret, type RowResult, type RowSlider, type RowVisual, type Value } from '../engine/program';
 import { resolveStyle, type RowStyle } from '../engine/style';
 import { formatComplex } from '../engine/complex';
-import { MathInput } from './MathInput';
+import { matchesLatex, matchesPlain, replaceLatex, replacePlain } from '../engine/latexSearch';
+import { CompactMathField, MathInput } from './MathInput';
 import { StylePopover } from './StylePopover';
 
 export type RowKind = 'expr' | 'note' | 'folder';
@@ -16,21 +17,28 @@ interface Props {
   copiedId?: string | null;
   words: string[];
   readOnly?: boolean;
+  // 式リスト上部に重ねるヒントバー（右端に検索・エラー・開閉アイコンを並べる）
+  subbar?: React.ReactNode;
   // 1行目の直前に置く要素（import バーなど。式と一緒にスクロールする）
   header?: React.ReactNode;
   onChange: (id: string, latex: string) => void;
+  // 検索・置換で複数行をまとめて書き換える（Undo 1回で戻せる）
+  onReplaceAll?: (updates: Map<string, string>) => void;
   onInsertAfter: (id: string) => void;
   onDelete: (id: string) => void;
   onCopy?: (id: string) => void;
   onPaste?: () => void;
   onToggleHidden: (id: string) => void;
   onStyleChange: (id: string, color: string, style: RowStyle | undefined) => void;
+  onSliderChange?: (id: string, slider: RowSlider) => void;
   onInterpretChange?: (id: string, interpret: RowInterpret) => void;
   onMoveRow?: (fromId: string, toId: string, position: 'before' | 'after') => void;
   onFocus: (id: string) => void;
   onAdd: (kind: RowKind) => void;
   // フォルダーを開く / 閉じる
   onToggleCollapsed: (id: string) => void;
+  // すべてのフォルダーをまとめて開く / 閉じる
+  onFoldAll?: (collapsed: boolean) => void;
   // 行をすぐ上のフォルダーに入れる / フォルダーから出す
   onToggleInFolder: (id: string) => void;
 }
@@ -44,10 +52,104 @@ export function ExpressionList(props: Props) {
   const [dropAt, setDropAt] = useState<{ id: string; pos: 'before' | 'after' } | null>(null);
   // ↑ / ↓ で行を移ったときのカーソル位置（対象行の id と向き・通し番号）
   const [nav, setNav] = useState<{ id: string; edge: 'top' | 'bottom'; tick: number } | null>(null);
+  // 検索・置換バー・エラー行ジャンプ
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [replaceOpen, setReplaceOpen] = useState(false);
+  const [query, setQuery] = useState('');
+  const [replaceVal, setReplaceVal] = useState('');
+  const [searchFocusTick, setSearchFocusTick] = useState(0);
+  const [replaceFocusTick, setReplaceFocusTick] = useState(0);
+  const [matchIdx, setMatchIdx] = useState(0);
+  const [errIdx, setErrIdx] = useState(0);
+  const rowRefs = useRef<Map<string, HTMLDivElement>>(new Map());
   const folders = folderOf(props.rows);
   // フォルダーごとの中身の数
   const counts = new Map<string, number>();
   for (const f of folders) if (f) counts.set(f.id, (counts.get(f.id) ?? 0) + 1);
+  const hasFolders = props.rows.some((r) => r.kind === 'folder');
+  const allCollapsed = hasFolders && props.rows.filter((r) => r.kind === 'folder').every((r) => r.collapsed);
+  // エラーまたは警告のある行
+  const errorIds = props.rows
+    .filter((r) => props.results.get(r.id)?.status === 'error' || props.warnings.has(r.id))
+    .map((r) => r.id);
+  // 検索一致行（定義行を優先）
+  const trimmedQuery = query.trim();
+  const matchIds = (() => {
+    if (!trimmedQuery) return [] as string[];
+    const defs: string[] = [];
+    const others: string[] = [];
+    for (const r of props.rows) {
+      const res = props.results.get(r.id);
+      const isPlain = r.kind === 'note' || r.kind === 'folder';
+      const hit = isPlain
+        ? matchesPlain(r.latex, trimmedQuery)
+        : matchesLatex(r.latex, trimmedQuery) || (res?.status === 'definition' && matchesPlain(res.message, trimmedQuery));
+      if (!hit) continue;
+      if (res?.status === 'definition') defs.push(r.id);
+      else others.push(r.id);
+    }
+    return [...defs, ...others];
+  })();
+  const activeMatchId = searchOpen && matchIds.length > 0 ? matchIds[matchIdx % matchIds.length] : null;
+  const replaceRow = (row: Row) =>
+    row.kind === 'note' || row.kind === 'folder'
+      ? replacePlain(row.latex, trimmedQuery, replaceVal)
+      : replaceLatex(row.latex, trimmedQuery, replaceVal);
+  const handleReplaceOne = () => {
+    if (props.readOnly || !trimmedQuery || !activeMatchId) return;
+    const row = props.rows.find((r) => r.id === activeMatchId);
+    if (!row) return;
+    const next = replaceRow(row);
+    if (next !== row.latex) props.onChange(row.id, next);
+    if (matchIds.length > 1) {
+      const nextIdx = (matchIdx + 1) % matchIds.length;
+      setMatchIdx(nextIdx);
+      jumpToRow(matchIds[nextIdx], false);
+    }
+  };
+  const handleReplaceAll = () => {
+    if (props.readOnly || !trimmedQuery || matchIds.length === 0) return;
+    const updates = new Map<string, string>();
+    for (const id of matchIds) {
+      const row = props.rows.find((r) => r.id === id);
+      if (!row) continue;
+      const next = replaceRow(row);
+      if (next !== row.latex) updates.set(row.id, next);
+    }
+    if (updates.size === 0) return;
+    if (props.onReplaceAll) {
+      props.onReplaceAll(updates);
+    } else {
+      for (const [id, latex] of updates) props.onChange(id, latex);
+    }
+  };
+  const jumpToRow = (id: string, focus = true) => {
+    const idx = props.rows.findIndex((r) => r.id === id);
+    if (idx < 0) return;
+    const owner = folders[idx];
+    if (owner?.collapsed) props.onToggleCollapsed(owner.id);
+    if (focus) props.onFocus(id);
+    requestAnimationFrame(() => {
+      rowRefs.current.get(id)?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    });
+  };
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const key = e.key.toLowerCase();
+      if ((e.ctrlKey || e.metaKey) && key === 'f') {
+        e.preventDefault();
+        setSearchOpen(true);
+        setSearchFocusTick((n) => n + 1);
+      } else if ((e.ctrlKey || e.metaKey) && key === 'h') {
+        e.preventDefault();
+        setSearchOpen(true);
+        setReplaceOpen(true);
+        setReplaceFocusTick((n) => n + 1);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
   // 画面に見えている行の並び（閉じたフォルダーの中身は除く）
   const visible = props.rows.filter((_, i) => !folders[i]?.collapsed);
   const moveRow = (id: string, delta: -1 | 1) => {
@@ -63,8 +165,195 @@ export function ExpressionList(props: Props) {
   };
 
   return (
-    <div className="expr-list">
-      {props.header}
+    <>
+      {props.subbar && (
+        <div className="subbar">
+          <div className="subbar-text">{props.subbar}</div>
+          <div className="subbar-tools">
+            <button
+              type="button"
+              className={'subbar-icon-btn' + (searchOpen ? ' active' : '')}
+              title="式・定義を検索 (Ctrl+F)"
+              aria-label="式・定義を検索"
+              onClick={() => {
+                setSearchOpen((v) => !v);
+                if (!searchOpen) setSearchFocusTick((n) => n + 1);
+              }}
+            >
+              <svg width="13" height="13" viewBox="0 0 14 14" aria-hidden="true">
+                <circle cx="6.2" cy="6.2" r="4.1" fill="none" stroke="currentColor" strokeWidth="1.4" />
+                <path d="M9.4 9.4 L12.4 12.4" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+              </svg>
+            </button>
+            {errorIds.length > 0 && (
+              <button
+                type="button"
+                className="subbar-icon-btn err"
+                title={`次のエラー行へ移動 (${errorIds.length} 件)`}
+                aria-label={`次のエラー行へ移動 (${errorIds.length} 件)`}
+                onClick={() => {
+                  const idx = errIdx % errorIds.length;
+                  jumpToRow(errorIds[idx]);
+                  setErrIdx((idx + 1) % errorIds.length);
+                }}
+              >
+                <svg width="13" height="13" viewBox="0 0 14 14" aria-hidden="true">
+                  <circle cx="7" cy="7" r="5.3" fill="none" stroke="currentColor" strokeWidth="1.35" />
+                  <path d="M7 4.2 V7.6" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+                  <circle cx="7" cy="9.9" r="0.8" fill="currentColor" />
+                </svg>
+              </button>
+            )}
+            {hasFolders && props.onFoldAll && (
+              <button
+                type="button"
+                className="subbar-icon-btn"
+                title={allCollapsed ? 'すべてのフォルダーを開く' : 'すべてのフォルダーを閉じる'}
+                aria-label={allCollapsed ? 'すべてのフォルダーを開く' : 'すべてのフォルダーを閉じる'}
+                onClick={() => props.onFoldAll!(!allCollapsed)}
+              >
+                <svg width="13" height="13" viewBox="0 0 14 14" aria-hidden="true">
+                  {allCollapsed ? (
+                    <path
+                      d="M4 5.3 L7 2.5 L10 5.3 M4 8.7 L7 11.5 L10 8.7"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="1.4"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    />
+                  ) : (
+                    <path
+                      d="M4 2.8 L7 5.6 L10 2.8 M4 11.2 L7 8.4 L10 11.2"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="1.4"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    />
+                  )}
+                </svg>
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+      <div className="expr-list">
+        {searchOpen && (
+          <div className="expr-search-box">
+            <div className="expr-search">
+              {!props.readOnly && (
+                <button
+                  type="button"
+                  className="expr-search-toggle"
+                  title={replaceOpen ? '置換を隠す' : '置換を開く (Ctrl+H)'}
+                  aria-label={replaceOpen ? '置換を隠す' : '置換を開く'}
+                  aria-expanded={replaceOpen}
+                  onClick={() => {
+                    setReplaceOpen((v) => !v);
+                    if (!replaceOpen) setReplaceFocusTick((n) => n + 1);
+                  }}
+                >
+                  <svg
+                    width="11"
+                    height="11"
+                    viewBox="0 0 12 12"
+                    aria-hidden="true"
+                    style={{ transform: replaceOpen ? undefined : 'rotate(-90deg)' }}
+                  >
+                    <path d="M2.5 4 L6 7.5 L9.5 4" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+                  </svg>
+                </button>
+              )}
+              <CompactMathField
+                value={query}
+                placeholder="検索（数式入力）"
+                ariaLabel="数式を検索"
+                words={props.words}
+                focusTick={searchFocusTick}
+                onChange={(v) => {
+                  setQuery(v);
+                  setMatchIdx(0);
+                }}
+                onEnter={(shiftKey) => {
+                  if (matchIds.length === 0) return;
+                  const delta = shiftKey ? -1 : 1;
+                  const next = (matchIdx + delta + matchIds.length) % matchIds.length;
+                  setMatchIdx(next);
+                  jumpToRow(matchIds[next]);
+                }}
+                onEscape={() => setSearchOpen(false)}
+              />
+              <span className="expr-search-count">
+                {matchIds.length > 0 ? `${(matchIdx % matchIds.length) + 1}/${matchIds.length}` : '0'}
+              </span>
+              <button
+                type="button"
+                disabled={matchIds.length === 0}
+                title="前の一致 (Shift+Enter)"
+                onClick={() => {
+                  const next = (matchIdx - 1 + matchIds.length) % matchIds.length;
+                  setMatchIdx(next);
+                  jumpToRow(matchIds[next]);
+                }}
+              >
+                ↑
+              </button>
+              <button
+                type="button"
+                disabled={matchIds.length === 0}
+                title="次の一致 (Enter)"
+                onClick={() => {
+                  const next = (matchIdx + 1) % matchIds.length;
+                  setMatchIdx(next);
+                  jumpToRow(matchIds[next]);
+                }}
+              >
+                ↓
+              </button>
+              <button
+                type="button"
+                title="検索を閉じる (Esc)"
+                onClick={() => setSearchOpen(false)}
+              >
+                ×
+              </button>
+            </div>
+            {replaceOpen && !props.readOnly && (
+              <div className="expr-search expr-replace">
+                <CompactMathField
+                  value={replaceVal}
+                  placeholder="置換後（数式入力）"
+                  ariaLabel="置換後の数式"
+                  words={props.words}
+                  focusTick={replaceFocusTick}
+                  onChange={setReplaceVal}
+                  onEnter={() => handleReplaceOne()}
+                  onEscape={() => setSearchOpen(false)}
+                />
+                <button
+                  type="button"
+                  className="expr-replace-btn"
+                  disabled={matchIds.length === 0 || !trimmedQuery}
+                  title="現在の一致行を置換"
+                  onClick={handleReplaceOne}
+                >
+                  置換
+                </button>
+                <button
+                  type="button"
+                  className="expr-replace-btn"
+                  disabled={matchIds.length === 0 || !trimmedQuery}
+                  title="一致するすべての行を一括置換"
+                  onClick={handleReplaceAll}
+                >
+                  すべて置換
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+        {props.header}
       {props.rows.map((row, i) => {
         const folder = folders[i];
         // 閉じたフォルダーの中身は出さない（行番号は飛ぶ）
@@ -83,6 +372,7 @@ export function ExpressionList(props: Props) {
         const cls = [
           'expr-row',
           focused && 'focused',
+          activeMatchId === row.id && 'search-hit',
           copiedId === row.id && 'copied-flash',
           folder && 'in-folder',
           row.kind && `${row.kind}-row`,
@@ -96,6 +386,10 @@ export function ExpressionList(props: Props) {
         return (
           <div
             key={row.id}
+            ref={(el) => {
+              if (el) rowRefs.current.set(row.id, el);
+              else rowRefs.current.delete(row.id);
+            }}
             className={cls}
             onDragOver={(e) => {
               if (!dragId || dragId === row.id) return;
@@ -263,6 +557,19 @@ export function ExpressionList(props: Props) {
                   onMoveNextRow={() => moveRow(row.id, 1)}
                   onFocus={() => focusRow(row.id)}
                 />
+                {(result?.status === 'value' || result?.status === 'definition') && (() => {
+                  const assign = parseSimpleAssign(row.latex);
+                  if (!assign) return null;
+                  return (
+                    <ConstSlider
+                      value={assign.value}
+                      slider={row.slider}
+                      readOnly={props.readOnly}
+                      onValueChange={(v) => props.onChange(row.id, `${assign.lhs}=${formatSliderVal(v)}`)}
+                      onSliderChange={(s) => props.onSliderChange?.(row.id, s)}
+                    />
+                  );
+                })()}
                 <ResultLine
                   label={label}
                   result={props.results.get(row.id)}
@@ -324,7 +631,8 @@ export function ExpressionList(props: Props) {
           )}
         </div>
       )}
-    </div>
+      </div>
+    </>
   );
 }
 
@@ -682,5 +990,139 @@ function RowBadge(p: {
     >
       {inner}
     </button>
+  );
+}
+
+// 単純な定数代入（a = 1.5、\omega = 2.5、r_{1} = -2 等）を検出する
+function parseSimpleAssign(latex: string): { lhs: string; value: number } | null {
+  if (latex.includes('\n')) return null;
+  const eq = latex.indexOf('=');
+  if (eq <= 0 || latex.indexOf('=', eq + 1) !== -1) return null;
+  const lhs = latex.slice(0, eq).replace(/\\[,;: ]/g, '').trim();
+  const rhs = latex.slice(eq + 1).replace(/\\[,;: ]/g, '').trim();
+  if (!lhs || /[+\-*/()]/.test(lhs) || !/^[+-]?(?:\d+\.?\d*|\.\d+)$/.test(rhs)) return null;
+  const value = Number(rhs);
+  return Number.isFinite(value) ? { lhs, value } : null;
+}
+
+function formatSliderVal(v: number): string {
+  if (Math.abs(v) < 1e-12) return '0';
+  return String(parseFloat(v.toPrecision(7)));
+}
+
+// 定数定義の行に表示するインタラクティブ・スライダー（最小・最大・刻みを編集可能）
+function ConstSlider(p: {
+  value: number;
+  slider?: RowSlider;
+  readOnly?: boolean;
+  onValueChange: (v: number) => void;
+  onSliderChange: (s: RowSlider) => void;
+}) {
+  const defaultMin = Math.min(-10, Math.floor(p.value * 2));
+  const defaultMax = Math.max(10, Math.ceil(p.value * 2));
+  const min = p.slider ? p.slider.min : defaultMin;
+  const max = p.slider ? p.slider.max : defaultMax;
+  const step = p.slider?.step;
+  const span = Math.max(1e-9, max - min);
+  const clamped = Math.min(Math.max(p.value, min), max);
+  const pct = ((clamped - min) / span) * 100;
+
+  return (
+    <div className="const-slider">
+      <BoundInput
+        value={min}
+        disabled={p.readOnly}
+        title="スライダーの下限"
+        ariaLabel="スライダーの下限"
+        onCommit={(v) => {
+          if (v !== null && v < max) p.onSliderChange({ min: v, max, ...(step !== undefined ? { step } : {}) });
+        }}
+      />
+      <input
+        type="range"
+        className="sp-range const-range"
+        min={min}
+        max={max}
+        step={step ?? 'any'}
+        disabled={p.readOnly}
+        value={clamped}
+        style={{ '--pct': `${pct}%` } as CSSProperties}
+        onChange={(e) => {
+          const v = Number(e.target.value);
+          if (Number.isFinite(v)) p.onValueChange(step ? Math.round(v / step) * step : Math.round(v * 1000) / 1000);
+        }}
+      />
+      <BoundInput
+        value={max}
+        disabled={p.readOnly}
+        title="スライダーの上限"
+        ariaLabel="スライダーの上限"
+        onCommit={(v) => {
+          if (v !== null && v > min) p.onSliderChange({ min, max: v, ...(step !== undefined ? { step } : {}) });
+        }}
+      />
+      <BoundInput
+        value={step ?? null}
+        placeholder="刻み"
+        disabled={p.readOnly}
+        title="刻み幅（空なら連続）"
+        ariaLabel="スライダーの刻み幅"
+        className="const-step"
+        onCommit={(v) => {
+          if (v === null) p.onSliderChange({ min, max });
+          else if (v > 0) p.onSliderChange({ min, max, step: v });
+        }}
+      />
+    </div>
+  );
+}
+
+function BoundInput(p: {
+  value: number | null;
+  placeholder?: string;
+  disabled?: boolean;
+  title: string;
+  ariaLabel: string;
+  className?: string;
+  onCommit: (v: number | null) => void;
+}) {
+  const [draft, setDraft] = useState<string | null>(null);
+  const commit = () => {
+    if (draft !== null) {
+      if (draft.trim() === '') {
+        p.onCommit(null);
+      } else {
+        const v = Number(draft);
+        if (Number.isFinite(v)) p.onCommit(v);
+      }
+    }
+    setDraft(null);
+  };
+  return (
+    <input
+      type="text"
+      inputMode="decimal"
+      className={'const-bound' + (p.className ? ' ' + p.className : '')}
+      value={draft ?? (p.value === null ? '' : String(p.value))}
+      placeholder={p.placeholder}
+      disabled={p.disabled}
+      title={p.title}
+      aria-label={p.ariaLabel}
+      onFocus={(e) => {
+        setDraft(p.value === null ? '' : String(p.value));
+        e.target.select();
+      }}
+      onChange={(e) => setDraft(e.target.value)}
+      onBlur={commit}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter') {
+          commit();
+          (e.target as HTMLInputElement).blur();
+        } else if (e.key === 'Escape') {
+          setDraft(null);
+          (e.target as HTMLInputElement).blur();
+        }
+      }}
+    />
   );
 }
