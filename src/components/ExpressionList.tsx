@@ -461,13 +461,14 @@ function ResultLine({
       );
     }
     case 'value': {
+      const total = result.totalCount ?? result.values.length;
       const shown = result.values.slice(0, 20).map(formatValue).join(', ');
       const canSwitch = !readOnly && !!onInterpretChange && !!result.interpret && (result.options?.length ?? 0) > 1;
       return (
         <div className="expr-note value expr-note-row">
           <span>
             = {shown}
-            {result.values.length > 20 && ` …（全 ${result.values.length} 個）`}
+            {total > 20 && ` …（全 ${total.toLocaleString()} 個）`}
           </span>
           {canSwitch && (
             <select

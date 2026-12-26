@@ -43,6 +43,114 @@ type ImplicitPlot = Extract<Plot, { kind: 'implicit' }>;
 type ExplicitPlot = Extract<Plot, { kind: 'explicit-y' | 'explicit-x' }>;
 type ParametricPlot = Extract<Plot, { kind: 'parametric' }>;
 type PointPlot = Extract<Plot, { kind: 'point' }>;
+type PointCloudPlot = Extract<Plot, { kind: 'point-cloud' }>;
+
+// for で生成した大量の点群（最大 100 万点）を描く。GPU 頂点シェーダーが使えれば座標計算ごと GPU で並列実行する
+function drawPointCloud(
+  ctx: Ctx2D,
+  w: number,
+  h: number,
+  view: View,
+  plot: PointCloudPlot,
+  opts: RenderOptions,
+): { evals: number; gpu: boolean } {
+  const { pointSize: r, pointShape, opacity, blend } = plot.style;
+  if (r <= 0 || opacity <= 0 || plot.count === 0) return { evals: 0, gpu: false };
+
+  if (opts.mode === 'gpu' && plot.gpuPointShader && typeof ctx.drawImage === 'function') {
+    try {
+      vecGpu ??= new VectorGpuRenderer();
+      if (vecGpu.available) {
+        const dw = Math.max(1, Math.round(w * opts.dpr));
+        const dh = Math.max(1, Math.round(h * opts.dpr));
+        const canvas = vecGpu.drawPointCloud(
+          plot.gpuPointShader,
+          dw,
+          dh,
+          opts.dpr,
+          view.cx,
+          view.cy,
+          view.scale * opts.dpr,
+          opts.t,
+          plot.forValues,
+          plot.forStride,
+          plot.count,
+          hexToRgb(plot.color),
+          opacity,
+          r,
+          pointShape,
+          blend === 'add',
+        );
+        ctx.drawImage(canvas, 0, 0, w, h);
+        return { evals: plot.count * 2, gpu: true };
+      }
+    } catch {
+      // GPU 失敗時は CPU ループへフォールバック
+    }
+  }
+
+  // CPU 評価フォールバック（1 つのコンパイル済み関数をループで呼ぶ）
+  const fx = plot.fns[0];
+  const fy = plot.fns[1];
+  if (!fx || !fy) return { evals: 0, gpu: false };
+  const stride = plot.forStride;
+  const src = plot.forValues;
+  const args = new Array<number>(stride);
+  let visible = 0;
+  for (let i = 0; i < plot.count; i++) {
+    const o = i * stride;
+    for (let k = 0; k < stride; k++) args[k] = src[o + k];
+    const x = fx(NaN, NaN, args);
+    const y = fy(NaN, NaN, args);
+    if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
+    const buf = ensureVecBuf((visible + 1) * 2);
+    buf[visible * 2] = w / 2 + (x - view.cx) * view.scale;
+    buf[visible * 2 + 1] = h / 2 - (y - view.cy) * view.scale;
+    visible++;
+  }
+  if (visible === 0) return { evals: plot.count * 2, gpu: false };
+
+  if (opts.mode === 'gpu' && visible >= 4 && typeof ctx.drawImage === 'function') {
+    vecGpu ??= new VectorGpuRenderer();
+    if (vecGpu.available) {
+      const dw = Math.max(1, Math.round(w * opts.dpr));
+      const dh = Math.max(1, Math.round(h * opts.dpr));
+      const canvas = vecGpu.drawPoints(dw, dh, opts.dpr, vecBuf, visible, hexToRgb(plot.color), opacity, r, pointShape, blend === 'add');
+      ctx.drawImage(canvas, 0, 0, w, h);
+      return { evals: plot.count * 2, gpu: false };
+    }
+  }
+
+  ctx.globalAlpha = opacity;
+  ctx.fillStyle = plot.color;
+  ctx.strokeStyle = plot.color;
+  ctx.lineWidth = Math.max(1.5, r / 2.5);
+  ctx.beginPath();
+  for (let k = 0; k < visible; k++) {
+    const px = vecBuf[k * 2];
+    const py = vecBuf[k * 2 + 1];
+    switch (pointShape) {
+      case 'circle':
+      case 'ring':
+        ctx.moveTo(px + r, py);
+        ctx.arc(px, py, r, 0, Math.PI * 2);
+        break;
+      case 'square':
+        ctx.rect(px - r, py - r, r * 2, r * 2);
+        break;
+      case 'cross':
+        ctx.moveTo(px - r, py - r);
+        ctx.lineTo(px + r, py + r);
+        ctx.moveTo(px + r, py - r);
+        ctx.lineTo(px - r, py + r);
+        break;
+    }
+  }
+  if (pointShape === 'circle' || pointShape === 'square') ctx.fill();
+  else ctx.stroke();
+  ctx.globalAlpha = 1;
+  return { evals: plot.count * 2, gpu: false };
+}
 // メインスレッドの Canvas と、Web Worker の OffscreenCanvas の両方で描けるようにする
 export type Ctx2D = CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D;
 export type AnyCanvas = HTMLCanvasElement | OffscreenCanvas;
@@ -265,6 +373,12 @@ function drawPlots(
           case 'point':
             n = drawPoint(ctx, width, height, view, plot);
             break;
+          case 'point-cloud': {
+            const r = drawPointCloud(ctx, width, height, view, plot, opts);
+            n = r.evals;
+            usedGpu = r.gpu;
+            break;
+          }
         }
       } finally {
         if (comp !== 'source-over') ctx.globalCompositeOperation = 'source-over';

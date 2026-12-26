@@ -8,6 +8,7 @@
 import { bin, children, fnKey, num, substitute, type Clause, type CmpOp, type ListSpec, type Node, type Statement } from './ast';
 import { CONSTANTS } from './builtins';
 import {
+  COMPLEX,
   CompileError,
   Compiler,
   DEFAULT_MAX_DEPTH,
@@ -22,7 +23,7 @@ import {
   type Param,
   type VarDef,
 } from './compiler';
-import { generateImplicitShader, generateShader, GlslUnsupported } from './glsl';
+import { generateImplicitShader, generatePointCloudVertexShader, generateShader, GlslUnsupported } from './glsl';
 import { compileFast } from './jsgen';
 import { resolveStyle, type BlendMode, type RowStyle, type Style } from './style';
 import { definedWords, parseRowStatements, ParseError } from './parser';
@@ -166,6 +167,16 @@ export type Plot =
       tMaxFn?: Evaluator;
     })
   | (PlotBase & { kind: 'point'; fns: Evaluator[] })
+  | (PlotBase & {
+      // for で生成した大量の点群（1 つのコンパイル済み関数 + フラット配列、最大 100 万点）
+      kind: 'point-cloud';
+      fns: Evaluator[];
+      forStride: number;
+      forValues: Float32Array;
+      count: number;
+      // 座標計算ごと WebGL2 頂点シェーダーで並列実行できるときのシェーダー
+      gpuPointShader?: string | null;
+    })
   // 3次元の曲面 z = f(x, y)（photon3D だけ）
   | (PlotBase & { kind: 'surface'; fn: Evaluator });
 
@@ -228,7 +239,7 @@ export type RowResult =
   | { status: 'empty' }
   | { status: 'error'; message: string; quickFix?: QuickFix }
   | { status: 'definition'; message: string; visual?: RowVisual }
-  | { status: 'value'; values: Value[]; interpret?: ResolvedInterpret; options?: InterpretOption[] }
+  | { status: 'value'; values: Value[]; totalCount?: number; interpret?: ResolvedInterpret; options?: InterpretOption[] }
   | { status: 'plot'; message: string; visual?: RowVisual; interpret?: ResolvedInterpret; options?: InterpretOption[] }
   | { status: 'unsupported'; message: string };
 
@@ -259,6 +270,7 @@ const RESERVED_3D = new Set([...RESERVED, 'z']);
 // 添字の引数として無効にする名前（x, y, z, t と数学定数）
 const SUB_RESERVED = new Set(['x', 'y', 'z', 't', ...Object.keys(CONSTANTS)]);
 const MAX_INSTANCES = 2000;
+const MAX_LIST_LENGTH = 1_000_000;
 
 type ExprStatement = Extract<Statement, { kind: 'expr' }>;
 
@@ -506,6 +518,11 @@ export function buildProgram(sourceFiles: SourceFile[], activeName: string, opti
   // 4. 描画する行を分類してコンパイルする
   for (const p of others) {
     try {
+      const fastFor = tryCompileParameterizedFor(p.stmt, p.row, compiler, program);
+      if (fastFor) {
+        results.set(p.row.id, fastFor);
+        continue;
+      }
       const instances = expandLists(expandClauses(p.stmt, compiler), compiler);
       const values: Value[] = [];
       let message = '';
@@ -1261,6 +1278,245 @@ function listValues(list: { items: Node[]; dotsAt: number | null }, c: Compiler)
     if (out.length > MAX_INSTANCES) throw new CompileError(`リストが長すぎます（${MAX_INSTANCES} 個まで）`);
   }
   return [...out, ...vals.slice(list.dotsAt + 1)];
+}
+
+// for リストを AST 複製なしでフラットな Float64Array に展開し、点群・値の式を 1 回のコンパイルで最大 100 万個まで扱う
+function tryCompileParameterizedFor(
+  stmt: ExprStatement,
+  row: Row,
+  c: Compiler,
+  program: Program,
+): RowResult | null {
+  if (program.space || stmt.ops.length > 0 || stmt.clauses.length === 0) return null;
+  let hasListFor = false;
+  for (const cl of stmt.clauses) {
+    if (cl.kind !== 'for') continue;
+    for (const f of cl.items) {
+      if (f.kind === 'range') return null;
+      hasListFor = true;
+    }
+  }
+  if (!hasListFor) return null;
+
+  validateClauses(stmt.clauses);
+
+  // 下から上に where を記号展開しつつ、for 変数の組み合わせをフラットな Float64Array に積む
+  let whereEnv = new Map<string, Node>();
+  let varNames: string[] = [];
+  let count = 1;
+  let grid = new Float64Array(0);
+
+  for (let k = stmt.clauses.length - 1; k >= 0; k--) {
+    const cl = stmt.clauses[k];
+    if (cl.kind === 'where') {
+      const nextWhere = new Map(whereEnv);
+      for (const d of cl.defs) {
+        nextWhere.set(d.name, whereEnv.size > 0 ? substitute(d.value, whereEnv) : d.value);
+      }
+      whereEnv = nextWhere;
+      continue;
+    }
+
+    const listItems = cl.items.filter((f): f is Extract<typeof f, { kind: 'list' }> => f.kind === 'list');
+    if (listItems.length === 0) continue;
+
+    const prevParams: Param[] = varNames.map((name, idx) => ({ name, offset: idx, dim: 1 }));
+    const prevStride = varNames.length;
+    const itemFns = listItems.map((f) => {
+      const nodes = whereEnv.size > 0 ? f.list.items.map((n) => substitute(n, whereEnv)) : f.list.items;
+      const fns = nodes.map((n) => {
+        const deps = c.dependencies(n, varNames);
+        if (deps.has('x') || deps.has('y') || deps.has('t')) {
+          throw new CompileError('範囲やリストの値は x, y, t を含まない式にしてください');
+        }
+        return compileFast(c, n, prevParams)?.[0] ?? c.compileScalar(n, prevParams, '範囲やリストの値').fn;
+      });
+      return { name: f.name, dotsAt: f.list.dotsAt, fns };
+    });
+
+    const addCount = listItems.length;
+    const nextStride = prevStride + addCount;
+    let cap = Math.max(64, Math.min(MAX_LIST_LENGTH, count * 8));
+    let nextGrid = new Float64Array(cap * nextStride);
+    let nextCount = 0;
+    const argBuf = new Array<number>(prevStride);
+
+    const evalOneList = (item: (typeof itemFns)[number]): number[] => {
+      const vals = item.fns.map((fn) => fn(NaN, NaN, argBuf));
+      if (item.dotsAt === null) return vals;
+      const before = vals.slice(0, item.dotsAt);
+      const end = vals[item.dotsAt];
+      const start = before[before.length - 1];
+      const step = before.length >= 2 ? before[before.length - 1] - before[before.length - 2] : start <= end ? 1 : -1;
+      if (!Number.isFinite(start) || !Number.isFinite(end) || !Number.isFinite(step) || step === 0 || Math.sign(end - start) * Math.sign(step) < 0) {
+        return before;
+      }
+      const out = before.slice(0, -1);
+      for (let i = 0; ; i++) {
+        const v = start + step * i;
+        if ((step > 0 && v > end + 1e-9 * Math.abs(step)) || (step < 0 && v < end - 1e-9 * Math.abs(step))) break;
+        out.push(parseFloat(v.toPrecision(12)));
+        if (out.length > MAX_LIST_LENGTH) {
+          throw new CompileError(`リストが長すぎます（${MAX_LIST_LENGTH.toLocaleString()} 個まで）`);
+        }
+      }
+      return [...out, ...vals.slice(item.dotsAt + 1)];
+    };
+
+    const ensureCap = (need: number) => {
+      if (need <= cap) return;
+      let nc = cap;
+      while (nc < need) nc = Math.min(MAX_LIST_LENGTH, nc * 2);
+      const grown = new Float64Array(nc * nextStride);
+      grown.set(nextGrid.subarray(0, nextCount * nextStride));
+      nextGrid = grown;
+      cap = nc;
+    };
+
+    const curAdded = new Float64Array(addCount);
+    const emitCombos = (lists: number[][], depth: number, rowOffset: number) => {
+      if (depth === lists.length) {
+        if (nextCount >= MAX_LIST_LENGTH) {
+          throw new CompileError(`for の組み合わせが多すぎます（${MAX_LIST_LENGTH.toLocaleString()} 個まで）`);
+        }
+        ensureCap(nextCount + 1);
+        const dst = nextCount * nextStride;
+        for (let p = 0; p < prevStride; p++) nextGrid[dst + p] = grid[rowOffset + p];
+        for (let a = 0; a < addCount; a++) nextGrid[dst + prevStride + a] = curAdded[a];
+        nextCount++;
+        return;
+      }
+      for (const v of lists[depth]) {
+        curAdded[depth] = v;
+        emitCombos(lists, depth + 1, rowOffset);
+      }
+    };
+
+    for (let r = 0; r < count; r++) {
+      const rowOffset = r * prevStride;
+      for (let p = 0; p < prevStride; p++) argBuf[p] = grid[rowOffset + p];
+      const lists = itemFns.map(evalOneList);
+      emitCombos(lists, 0, rowOffset);
+    }
+
+    varNames = [...varNames, ...listItems.map((f) => f.name)];
+    grid = nextGrid;
+    count = nextCount;
+    if (count === 0) return { status: 'definition', message: 'for のリストが空です' };
+  }
+
+  const body = whereEnv.size > 0 ? substitute(stmt.items[0], whereEnv) : stmt.items[0];
+  const params: Param[] = varNames.map((name, idx) => ({ name, offset: idx, dim: 1 }));
+  // 数列の名前そのもの（リストブロードキャスト）を含む式は既存パスに任せる
+  const broadcastLists = new Map<string, number>();
+  collectBareLists(body, c, varNames, broadcastLists);
+  if (broadcastLists.size > 0) {
+    if (count > MAX_INSTANCES) {
+      throw new CompileError(`この式の種類の for は ${MAX_INSTANCES} 個までです（点・値のリストは ${MAX_LIST_LENGTH.toLocaleString()} 個まで対応）`);
+    }
+    return null;
+  }
+
+  let shape: number | null = null;
+  try {
+    shape = c.shape(body, params);
+  } catch {
+    if (count > MAX_INSTANCES) throw new CompileError(`for の組み合わせが多すぎます（${MAX_INSTANCES} 個まで）`);
+    return null;
+  }
+  if (shape === null) return null;
+
+  const complex = shape === COMPLEX;
+  const dim = complex ? 1 : shape;
+  const deps = c.dependencies(body, varNames);
+  const { chosen, options } = resolveInterpret(dim, complex, deps, row.interpret);
+  const label = options.find((o) => o.id === chosen)?.label ?? '点';
+
+  if (chosen === 'point' && !complex && dim >= 2 && count >= 16) {
+    let compiled: Compiled;
+    try {
+      compiled = c.compile(body, params);
+    } catch {
+      if (count > MAX_INSTANCES) throw new CompileError(`for の組み合わせが多すぎます（${MAX_INSTANCES} 個まで）`);
+      return null;
+    }
+    const fast = !row.hidden ? compileFast(c, body, params) : null;
+    const fns = fast ?? compiled.fns;
+    const isAnim = deps.has('t');
+    if (isAnim) program.animated = true;
+    const stride = varNames.length;
+    const forValues = new Float32Array(count * stride);
+    for (let i = 0; i < count * stride; i++) forValues[i] = grid[i];
+    let gpuPointShader: string | null = null;
+    if (!row.hidden && stride <= 4) {
+      try {
+        gpuPointShader = generatePointCloudVertexShader(c, body, varNames);
+      } catch (e) {
+        if (!(e instanceof GlslUnsupported)) throw e;
+      }
+    }
+    if (!row.hidden) {
+      program.plots.push({
+        rowId: row.id,
+        color: row.color,
+        style: resolveStyle(row.style),
+        cost: compiled.cost,
+        runtime: { error: null },
+        animated: isAnim,
+        kind: 'point-cloud',
+        fns,
+        forStride: stride,
+        forValues,
+        count,
+        gpuPointShader,
+      });
+    }
+    return {
+      status: 'plot',
+      message: count > 1 ? `${label} × ${count.toLocaleString()}` : label,
+      visual: 'point',
+      interpret: chosen,
+      options,
+    };
+  }
+
+  if (chosen === 'value') {
+    let compiled: Compiled;
+    try {
+      compiled = c.compile(body, params);
+    } catch {
+      if (count > MAX_INSTANCES) throw new CompileError(`for の組み合わせが多すぎます（${MAX_INSTANCES} 個まで）`);
+      return null;
+    }
+    const fast = compileFast(c, body, params);
+    const fns = fast ?? compiled.fns;
+    const stride = varNames.length;
+    const previewCount = Math.min(count, 20);
+    const values: Value[] = [];
+    const argBuf = new Array<number>(stride);
+    for (let i = 0; i < previewCount; i++) {
+      for (let p = 0; p < stride; p++) argBuf[p] = grid[i * stride + p];
+      if (compiled.pair) {
+        const [re, im] = compiled.pair(NaN, NaN, argBuf);
+        values.push({ re, im });
+      } else {
+        const vs = fns.map((f) => f(NaN, NaN, argBuf));
+        values.push(vs.length === 1 ? vs[0] : vs);
+      }
+    }
+    return {
+      status: 'value',
+      values,
+      ...(count > previewCount ? { totalCount: count } : {}),
+      interpret: chosen,
+      options,
+    };
+  }
+
+  if (count > MAX_INSTANCES) {
+    throw new CompileError(`この式の種類の for は ${MAX_INSTANCES} 個までです（点・値のリストは ${MAX_LIST_LENGTH.toLocaleString()} 個まで対応）`);
+  }
+  return null;
 }
 
 type RowOutcome =

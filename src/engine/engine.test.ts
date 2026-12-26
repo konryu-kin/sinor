@@ -1054,4 +1054,27 @@ describe('合成モード (blend)', () => {
     expect(p2?.kind === 'implicit' && p2.gpuShader).toContain('smoothstep');
     expect(p3?.kind === 'implicit' && p3.gpuShader).toBeNull();
   });
+
+  it('for の点群・値リストは 100 万個まで 1 回のコンパイルで生成できる', () => {
+    const pPts = build('\\left(\\cos k,\\sin k\\right)\\operatorname{for}k=\\left[1...100000\\right]');
+    expect(pPts.plots.length).toBe(1);
+    const pc = pPts.plots[0];
+    expect(pc.kind).toBe('point-cloud');
+    if (pc.kind === 'point-cloud') {
+      expect(pc.count).toBe(100000);
+      expect(pc.forValues.length).toBe(100000);
+      expect(pc.gpuPointShader).toContain('in vec4 a_p;');
+    }
+
+    const pVals = build('k^{2}\\operatorname{for}k=\\left[1...100000\\right]');
+    expect(pVals.results.get('0')).toMatchObject({
+      status: 'value',
+      totalCount: 100000,
+    });
+    const res = pVals.results.get('0');
+    if (res?.status === 'value') {
+      expect(res.values.length).toBe(20);
+      expect(res.values.slice(0, 4)).toEqual([1, 4, 9, 16]);
+    }
+  });
 });

@@ -230,6 +230,11 @@ export class VectorGpuRenderer {
   private segProg: WebGLProgram | null = null;
   private segVao: WebGLVertexArrayObject | null = null;
   private segBuf: WebGLBuffer | null = null;
+  // 点群頂点シェーダーのキャッシュと、forValues 配列ごとの VBO キャッシュ（毎フレームの再アップロードを防ぐ）
+  private cloudProgs = new Map<string, { prog: WebGLProgram; vao: WebGLVertexArrayObject; locP: number }>();
+  private cloudBuf: WebGLBuffer | null = null;
+  private cloudData: Float32Array | null = null;
+  private cloudStride = 0;
 
   constructor() {
     this.canvas = typeof OffscreenCanvas !== 'undefined' ? new OffscreenCanvas(1, 1) : document.createElement('canvas');
@@ -373,6 +378,74 @@ export class VectorGpuRenderer {
     gl.uniform3f(gl.getUniformLocation(p, 'u_color'), rgb[0], rgb[1], rgb[2]);
     gl.uniform1f(gl.getUniformLocation(p, 'u_alpha'), alpha);
     gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, segCount);
+    gl.bindVertexArray(null);
+    return this.canvas;
+  }
+
+  // 座標計算ごと GPU 頂点シェーダーで並列実行して最大 100 万点を 1 ドローコールで描く
+  drawPointCloud(
+    vsSrc: string,
+    dw: number,
+    dh: number,
+    dpr: number,
+    cx: number,
+    cy: number,
+    scale: number,
+    t: number,
+    forValues: Float32Array,
+    stride: number,
+    count: number,
+    rgb: [number, number, number],
+    alpha: number,
+    radius: number,
+    shape: keyof typeof POINT_SHAPE_ID,
+    additive: boolean,
+  ): HTMLCanvasElement | OffscreenCanvas {
+    const gl = this.prepare(dw, dh, additive);
+    let entry = this.cloudProgs.get(vsSrc);
+    if (!entry) {
+      const prog = this.buildProg(gl, vsSrc, PT_FS);
+      if (!prog) throw new Error('点群シェーダーのコンパイルに失敗しました');
+      const vao = gl.createVertexArray()!;
+      const locP = gl.getAttribLocation(prog, 'a_p');
+      entry = { prog, vao, locP };
+      this.cloudProgs.set(vsSrc, entry);
+      if (this.cloudProgs.size > 32) {
+        const oldest = this.cloudProgs.keys().next().value;
+        if (oldest !== undefined) {
+          const old = this.cloudProgs.get(oldest)!;
+          gl.deleteProgram(old.prog);
+          gl.deleteVertexArray(old.vao);
+          this.cloudProgs.delete(oldest);
+        }
+      }
+    }
+    this.cloudBuf ??= gl.createBuffer();
+    gl.bindVertexArray(entry.vao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.cloudBuf);
+    // 同じ Float32Array なら GPU メモリに載ったままなので再アップロードしない
+    if (this.cloudData !== forValues || this.cloudStride !== stride) {
+      gl.bufferData(gl.ARRAY_BUFFER, forValues, gl.STATIC_DRAW);
+      this.cloudData = forValues;
+      this.cloudStride = stride;
+    }
+    if (entry.locP >= 0) {
+      gl.enableVertexAttribArray(entry.locP);
+      gl.vertexAttribPointer(entry.locP, stride, gl.FLOAT, false, stride * 4, 0);
+    }
+    const p = entry.prog;
+    gl.useProgram(p);
+    const u = (name: string) => gl.getUniformLocation(p, name);
+    gl.uniform2f(u('u_center'), cx, cy);
+    gl.uniform1f(u('u_scale'), scale);
+    gl.uniform2f(u('u_size'), dw, dh);
+    gl.uniform1f(u('u_t'), t);
+    gl.uniform1f(u('u_dpr'), dpr);
+    gl.uniform1f(u('u_radius'), radius);
+    gl.uniform3f(u('u_color'), rgb[0], rgb[1], rgb[2]);
+    gl.uniform1f(u('u_alpha'), alpha);
+    gl.uniform1i(u('u_shape'), POINT_SHAPE_ID[shape]);
+    gl.drawArrays(gl.POINTS, 0, count);
     gl.bindVertexArray(null);
     return this.canvas;
   }

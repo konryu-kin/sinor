@@ -181,6 +181,15 @@ export function generateImplicitShader(
   return new Generator(compiler).implicitShader(conds, style, rgb, eps);
 }
 
+// for で生成した大量の点群 (fx, fy) の座標計算ごと GPU 頂点シェーダーで行うためのコードを生成する
+export function generatePointCloudVertexShader(
+  compiler: Compiler,
+  pointNode: Node,
+  varNames: string[],
+): string {
+  return new Generator(compiler).pointCloudVertexShader(pointNode, varNames);
+}
+
 class Generator {
   private names = new Map<string, string>();
   private defs: string[] = [];
@@ -711,6 +720,48 @@ ${body}
     lines.push('}');
 
     return [HEADER, ...this.protos, ...this.defs, ...lines].join('\n');
+  }
+
+  pointCloudVertexShader(pointNode: Node, varNames: string[]): string {
+    if (varNames.length === 0 || varNames.length > 4) {
+      throw new GlslUnsupported('GPU 点群シェーダーは for 変数 4 個まで対応しています');
+    }
+    const params: Param[] = varNames.map((name, i) => ({ name, offset: i, dim: 1 }));
+    const opt = optimizeAst(pointNode, this.c.fns, this.c.vars);
+    const { lets, roots } = extractCse([opt], (n) => this.c.shape(n, params) === 1);
+    const cseLines: string[] = [];
+    for (const b of lets) {
+      const e = this.scalar(b.node, params);
+      cseLines.push(`  float ${b.name} = ${e};`);
+      this.cseVars.add(b.name);
+    }
+    const out = this.expr(roots[0], params);
+    this.cseVars.clear();
+    if (out.complex || out.length < 2) throw new GlslUnsupported('2 次元以上の点が必要です');
+
+    const vsHeader = HEADER.replace('out vec4 outColor;\n', '') +
+      `in vec4 a_p;\nuniform float u_radius;\n`;
+    const unpack = varNames.map((_, i) => `  float a${i} = a_p.${'xyzw'[i]};`);
+    const main = [
+      'void main() {',
+      '  float x = 0.0;',
+      '  float y = 0.0;',
+      ...unpack,
+      ...cseLines,
+      `  float px = ${out[0]};`,
+      `  float py = ${out[1]};`,
+      '  if (isnan(px) || isnan(py) || isinf(px) || isinf(py)) {',
+      '    gl_Position = vec4(2.0, 2.0, 0.0, 1.0);',
+      '    gl_PointSize = 0.0;',
+      '    return;',
+      '  }',
+      '  vec2 screen = vec2(u_size.x * 0.5 + (px - u_center.x) * u_scale, u_size.y * 0.5 + (py - u_center.y) * u_scale);',
+      '  vec2 ndc = (screen / u_size) * 2.0 - 1.0;',
+      '  gl_Position = vec4(ndc, 0.0, 1.0);',
+      '  gl_PointSize = (u_radius * u_dpr + 1.5) * 2.0;',
+      '}',
+    ];
+    return [vsHeader, ...this.protos, ...this.defs, ...main].join('\n');
   }
 
   private cond(c: Cond, params: Param[]): string {
