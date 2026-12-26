@@ -34,7 +34,6 @@ npm run dev
 | [docs/usage.md](docs/usage.md) | 画面の見方と操作方法 |
 | [docs/grammar.md](docs/grammar.md) | 式の書き方（すべての文法） |
 | [docs/techniques.md](docs/techniques.md) | 計算の工夫（区間演算・四分木・漸化式のループ・GPU・Worker など）の一覧 |
-| [docs/photon3d.md](docs/photon3d.md) | photon3D（3 次元）で描けるもの・操作・しくみ |
 
 ## コマンド
 
