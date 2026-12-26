@@ -328,23 +328,39 @@ export function buildProgram(sourceFiles: SourceFile[], activeName: string, opti
   visit(activeName, false);
   program.imports = order.filter((n) => n !== activeName);
 
-  // 3. 定義を集める。後のファイル（優先度が高い）の定義は前のファイルの定義を上書きする
-  const fns = new Map<string, FnDef & { file: string }>();
-  const vars = new Map<string, VarDef & { file: string }>();
-  const subEntries: SubEntry[] = [];
-  const others: Parsed[] = [];
-  for (const name of order) {
-    const isActive = name === activeName;
-    const fnsHere = new Set<string>();
-    for (const p of parsedFiles.get(name)!) {
-      try {
-        const handled = collectDefinition(p, fns, vars, subEntries, fnsHere, reserved);
-        if (!handled && isActive) others.push(p);
-      } catch (e) {
-        if (isActive) results.set(p.row.id, { status: 'error', message: errorMessage(e) });
+  // 3. 定義を集める。後のファイル（優先度が高い）の定義は前のファイルの定義を上書きする。
+  //    右辺が別の添字つき関数（z_{lo} 等）を呼ぶときにラベルと引数を正しく区別するため、
+  //    先に添字パターンを収束させてから本登録する
+  const runCollect = (knownSubs: SubEntry[], reportErrors: boolean) => {
+    const fns = new Map<string, FnDef & { file: string }>();
+    const vars = new Map<string, VarDef & { file: string }>();
+    const subEntries: SubEntry[] = [];
+    const others: Parsed[] = [];
+    for (const name of order) {
+      const isActive = name === activeName;
+      const fnsHere = new Set<string>();
+      for (const p of parsedFiles.get(name)!) {
+        try {
+          const handled = collectDefinition(p, fns, vars, subEntries, knownSubs, fnsHere, reserved);
+          if (!handled && isActive) others.push(p);
+        } catch (e) {
+          if (reportErrors && isActive) results.set(p.row.id, { status: 'error', message: errorMessage(e) });
+        }
       }
     }
+    return { fns, vars, subEntries, others };
+  };
+
+  let knownSubs: SubEntry[] = [];
+  let prevSig = '';
+  for (let pass = 0; pass < 4; pass++) {
+    const probe = runCollect(knownSubs, false);
+    const sig = probe.subEntries.map((e) => `${e.base}:${e.canonical}`).join('|');
+    knownSubs = probe.subEntries;
+    if (sig === prevSig) break;
+    prevSig = sig;
   }
+  const { fns, vars, subEntries, others } = runCollect(knownSubs, true);
 
   // 集めた定義の添字パターンに合わせて、すべての式の添字（ラベルと引数）を解決する
   if (subEntries.length > 0) {
@@ -662,22 +678,50 @@ function registerSubEntry(entries: SubEntry[], base: string, pattern: (string | 
   else entries.push(entry);
 }
 
+// 添字つき呼び出しに最もよく一致する定義パターンを返す（ラベル数が多い方を優先）
+function matchSubEntry(n: Extract<Node, { k: 'apply' }>, entries: SubEntry[]): SubEntry | null {
+  if (!n.sub) return null;
+  let best: SubEntry | null = null;
+  for (const e of entries) {
+    if (e.base !== n.name || e.pattern.length !== n.sub.length) continue;
+    let ok = true;
+    for (let i = 0; i < e.pattern.length; i++) {
+      if (e.pattern[i] !== null && n.subRaw?.[i] !== e.pattern[i]) {
+        ok = false;
+        break;
+      }
+    }
+    if (ok && (!best || e.labelCount > best.labelCount)) best = e;
+  }
+  return best;
+}
+
 // 右辺で使われている変数名を集める。
-// 自分自身の再帰呼び出し（f_{p, n+1, m}）の同じ添字位置に単一の変数名としてそのまま書かれているだけ（p）は、
-// ラベルの引き継ぎなので「変数の使用」としては数えない（n+1 のような式の中の変数は数える）。
-function collectRhsVars(n: Node, selfName: string, selfSubLen: number, out: Set<string>) {
+// 自分自身の再帰呼び出し（f_{p, n+1, m}）の同じ添字位置に単一の変数名としてそのまま書かれているだけ（p）や、
+// 別関数の既知のラベル位置（z_{lo} の lo）は「変数の使用」としては数えない。
+function collectRhsVars(n: Node, selfName: string, selfSubLen: number, knownSubs: SubEntry[], out: Set<string>) {
   if (n.k === 'var') {
     out.add(n.name);
     return;
   }
-  if (n.k === 'apply' && n.name === selfName && n.sub?.length === selfSubLen) {
-    for (const s of n.sub) {
-      if (s.k !== 'var') collectRhsVars(s, selfName, selfSubLen, out);
+  if (n.k === 'apply' && n.sub && n.sub.length > 0) {
+    if (n.name === selfName && n.sub.length === selfSubLen) {
+      for (const s of n.sub) {
+        if (s.k !== 'var') collectRhsVars(s, selfName, selfSubLen, knownSubs, out);
+      }
+      for (const a of n.args ?? []) collectRhsVars(a, selfName, selfSubLen, knownSubs, out);
+      return;
     }
-    for (const a of n.args ?? []) collectRhsVars(a, selfName, selfSubLen, out);
-    return;
+    const match = matchSubEntry(n, knownSubs);
+    if (match) {
+      for (let i = 0; i < n.sub.length; i++) {
+        if (match.pattern[i] === null) collectRhsVars(n.sub[i], selfName, selfSubLen, knownSubs, out);
+      }
+      for (const a of n.args ?? []) collectRhsVars(a, selfName, selfSubLen, knownSubs, out);
+      return;
+    }
   }
-  for (const ch of children(n)) collectRhsVars(ch, selfName, selfSubLen, out);
+  for (const ch of children(n)) collectRhsVars(ch, selfName, selfSubLen, knownSubs, out);
 }
 
 // 定義の左辺の添字を「ラベル」と「引数」に分類する。
@@ -688,11 +732,12 @@ function classifySubscripts(
   rhs: Node,
   argParams: string[],
   isList: boolean,
+  knownSubs: SubEntry[],
 ): { pattern: (string | null)[]; subParams: string[] } {
   const sub = lhs.sub ?? [];
   const raw = lhs.subRaw ?? [];
   const rhsVars = new Set<string>();
-  collectRhsVars(rhs, lhs.name, sub.length, rhsVars);
+  collectRhsVars(rhs, lhs.name, sub.length, knownSubs, rhsVars);
   const argSet = new Set(argParams);
   const pattern: (string | null)[] = [];
   const subParams: string[] = [];
@@ -712,17 +757,22 @@ function classifySubscripts(
   return { pattern, subParams };
 }
 
+// x, y, z, t や定数そのもの（添字なし）は定義できないが、t_1, x_0 のように添字つきなら定義できる
+const canDefineApply = (lhs: Extract<Node, { k: 'apply' }>, reserved: Set<string>) =>
+  !reserved.has(lhs.name) || (lhs.sub !== null && lhs.sub.length > 0);
+
 // 定義の行（または1式枠内の複数定義グループ）なら fns / vars に登録して true を返す
 function collectDefinition(
   p: Parsed,
   fns: Map<string, FnDef & { file: string }>,
   vars: Map<string, VarDef & { file: string }>,
   subEntries: SubEntry[],
+  knownSubs: SubEntry[],
   fnsHere: Set<string>,
   reserved: Set<string>,
 ): boolean {
   if (p.group) {
-    collectDefinitionGroup(p.group, p.row, p.file, fns, vars, subEntries, fnsHere, reserved);
+    collectDefinitionGroup(p.group, p.row, p.file, fns, vars, subEntries, knownSubs, fnsHere, reserved);
     return true;
   }
   const { row, file } = p;
@@ -730,12 +780,15 @@ function collectDefinition(
   if (stmt.ops.length !== 1 || stmt.ops[0] !== '=') return false;
   const rawLhs = stmt.items[0];
   const hasFor = stmt.clauses.some((cl) => cl.kind === 'for');
-  if (hasFor && (rawLhs.k === 'var' || rawLhs.k === 'apply') && !reserved.has(rawLhs.name)) {
+  const canDef =
+    (rawLhs.k === 'var' && !reserved.has(rawLhs.name)) ||
+    (rawLhs.k === 'apply' && canDefineApply(rawLhs, reserved));
+  if (hasFor && canDef) {
     throw new CompileError('定義の行には for を使えません');
   }
   const isDefLhs =
     (rawLhs.k === 'var' && !reserved.has(rawLhs.name)) ||
-    (rawLhs.k === 'apply' && !reserved.has(rawLhs.name) && (rawLhs.args ?? []).every((a) => a.k === 'var'));
+    (rawLhs.k === 'apply' && canDefineApply(rawLhs, reserved) && (rawLhs.args ?? []).every((a) => a.k === 'var'));
   if (!isDefLhs) return false;
 
   stmt = applyWhere(stmt);
@@ -749,11 +802,11 @@ function collectDefinition(
     return true;
   }
 
-  if (lhs.k !== 'apply' || reserved.has(lhs.name)) return false;
+  if (lhs.k !== 'apply' || !canDefineApply(lhs, reserved)) return false;
   const args = lhs.args ?? [];
   if (!args.every((a) => a.k === 'var')) return false;
   const argParams = args.map((a) => (a as { name: string }).name);
-  const { pattern, subParams } = classifySubscripts(lhs, rhs, argParams, !!stmt.rhsList);
+  const { pattern, subParams } = classifySubscripts(lhs, rhs, argParams, !!stmt.rhsList, knownSubs);
   const canonical = canonicalName(lhs.name, pattern);
 
   // 添字の引数も括弧の引数もない（例: f_1 = 1、v_{\mathrm{max}} = 7）→ 普通の変数として定義
@@ -806,6 +859,7 @@ function collectDefinitionGroup(
   fns: Map<string, FnDef & { file: string }>,
   vars: Map<string, VarDef & { file: string }>,
   subEntries: SubEntry[],
+  knownSubs: SubEntry[],
   fnsHere: Set<string>,
   reserved: Set<string>,
 ) {
@@ -822,13 +876,13 @@ function collectDefinitionGroup(
     const stmt = applyWhere(rawStmt);
     if (stmt.rhsList) throw new CompileError('カンマで区切った列は、ベースケースと一緒には書けません');
     const [lhs, rhs] = stmt.items;
-    if (lhs.k !== 'apply' || reserved.has(lhs.name) || !lhs.sub || lhs.sub.length === 0) {
+    if (lhs.k !== 'apply' || !canDefineApply(lhs, reserved) || !lhs.sub || lhs.sub.length === 0) {
       throw new CompileError('複数段の定義は、同じ数列・関数列の初期値と一般項を並べて書いてください');
     }
     const args = lhs.args ?? [];
     if (!args.every((a) => a.k === 'var')) throw new CompileError('関数の引数は変数名にしてください');
     const argParams = args.map((a) => (a as { name: string }).name);
-    const { pattern, subParams } = classifySubscripts(lhs, rhs, argParams, false);
+    const { pattern, subParams } = classifySubscripts(lhs, rhs, argParams, false, knownSubs);
     items.push({ lhs, rhs, argParams, pattern, subParams });
   }
 
@@ -921,19 +975,7 @@ function resolveSubscripts(n: Node, entries: SubEntry[]): Node {
     case 'apply': {
       const args = n.args?.map(r) ?? null;
       if (!n.sub) return args ? { ...n, args } : n;
-      // ベース名と添字数が一致し、すべてのラベル位置が一致する定義を探す（ラベル数が多い方を優先）
-      let best: SubEntry | null = null;
-      for (const e of entries) {
-        if (e.base !== n.name || e.pattern.length !== n.sub.length) continue;
-        let ok = true;
-        for (let i = 0; i < e.pattern.length; i++) {
-          if (e.pattern[i] !== null && n.subRaw?.[i] !== e.pattern[i]) {
-            ok = false;
-            break;
-          }
-        }
-        if (ok && (!best || e.labelCount > best.labelCount)) best = e;
-      }
+      const best = matchSubEntry(n, entries);
       if (!best) {
         return { ...n, sub: n.sub.map(r), args };
       }

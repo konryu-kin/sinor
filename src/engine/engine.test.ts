@@ -100,6 +100,16 @@ describe('式の評価', () => {
     expect(value('a_{n}=n', 'a_{\\operatorname{floor}\\left(2.5\\right)}')).toBe(2);
     // 点 p の成分 p_1 より、直接定義された変数 p_1 を優先
     expect(value('p=(4,5,6)', 'p_{1}=10', 'p_{1}+p_{2}')).toBe(15);
+    // 同じ添字を別関数のラベルとして呼ぶときはラベルのまま（書く順番に関係なく）
+    expect(value('z_{\\mathrm{lo}}(x)=x+1', 'h_{\\mathrm{lo}}(x)=2z_{\\mathrm{lo}}(x)', 'h_{\\mathrm{lo}}(3)')).toBe(8);
+    expect(value('h_{\\mathrm{lo}}(x)=2z_{\\mathrm{lo}}(x)', 'z_{\\mathrm{lo}}(x)=x+1', 'h_{\\mathrm{lo}}(3)')).toBe(8);
+    // 別関数の添字引数として渡すときは引数になる（書く順番に関係なく）
+    expect(value('z_{n}(x)=x^{n}', 'h_{n}(x)=z_{n}(x)+1', 'h_{3}(2)')).toBe(9);
+    expect(value('h_{n}(x)=z_{n}(x)+1', 'z_{n}(x)=x^{n}', 'h_{3}(2)')).toBe(9);
+    // 予約語に添字を付けた名前（t_1, x_0 など）は定義できる
+    clock.t = 3;
+    expect(evalAt(0, 't_{1}=2t', 'x_{0}=5', 'y=t_{1}+x_{0}')).toBe(11);
+    clock.t = 0;
   });
 
   it('x = g(y) の判定', () => {
