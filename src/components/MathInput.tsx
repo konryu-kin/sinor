@@ -70,6 +70,35 @@ function normalizeDifferentialD(latex: string): string {
   return out;
 }
 
+// カーソル直前の LaTeX から、数字キーを自動で下付き添字にするか判定する
+//   'new':    x + 1 → x_{1}（変数1文字・ギリシャ文字・atan の直後）
+//   'append': x_{1} + 2 → x_{12}（既存の数字添字の直後）
+function inSubscript(before: string): boolean {
+  const stack: ('sub' | 'other')[] = [];
+  for (let i = 0; i < before.length; i++) {
+    const c = before[i];
+    if (c === '\\' && i + 1 < before.length) {
+      i++;
+      continue;
+    }
+    if (c === '{') stack.push(before[i - 1] === '_' ? 'sub' : 'other');
+    else if (c === '}') stack.pop();
+  }
+  return stack.includes('sub');
+}
+
+const GREEK_VAR_RE =
+  /\\(?:alpha|beta|gamma|delta|epsilon|zeta|eta|theta|iota|kappa|lambda|mu|nu|xi|rho|sigma|tau|upsilon|phi|chi|psi|omega)$/;
+
+function autoSubscriptMode(before: string): 'new' | 'append' | null {
+  if (!before || inSubscript(before)) return null;
+  if (/(?:_[0-9]|_\{[0-9]+\})$/.test(before)) return 'append';
+  if (/\\operatorname\{atan\}$/.test(before)) return 'new';
+  if (GREEK_VAR_RE.test(before)) return 'new';
+  if (/(?<!\\[a-zA-Z]*)[a-zA-Z]$/.test(before)) return 'new';
+  return null;
+}
+
 // 「"」を押したとき。
 //   1回目: 文章モードにする（打った文字は立体のまま、定義済みの名前への自動変換も起きない）
 //   2回目: 数式に戻り、1回目からあいだに打った文字をローマン体の名前 \operatorname{…} にする
@@ -335,6 +364,31 @@ function MathLine(props: LineProps) {
           e.preventDefault();
           e.stopPropagation();
           if (!mf.readOnly) mf.insert('\\;', { selectionMode: 'after' });
+        } else if (
+          /^[0-9]$/.test(e.key) &&
+          !e.ctrlKey &&
+          !e.metaKey &&
+          !e.altKey &&
+          !e.isComposing &&
+          mf.mode === 'math' &&
+          mf.selectionIsCollapsed &&
+          !mf.readOnly
+        ) {
+          const before = mf.getValue(0, mf.position, 'latex');
+          const mode = autoSubscriptMode(before);
+          if (mode === 'new') {
+            e.preventDefault();
+            e.stopPropagation();
+            mf.insert(`_{${e.key}}`, { selectionMode: 'after' });
+            latest.current.onChange(mf.value);
+          } else if (mode === 'append') {
+            e.preventDefault();
+            e.stopPropagation();
+            mf.executeCommand('moveToPreviousChar');
+            mf.insert(e.key, { selectionMode: 'after' });
+            mf.executeCommand('moveToNextChar');
+            latest.current.onChange(mf.value);
+          }
         } else if (e.key === 'Backspace' && mf.selectionIsCollapsed && mf.position === 0 && (mf.value === '' || latest.current.canMoveUp)) {
           e.preventDefault();
           e.stopPropagation();
