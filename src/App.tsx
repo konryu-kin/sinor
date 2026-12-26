@@ -478,12 +478,10 @@ export function App() {
 
   const deleteRow = (id: string) => {
     const i = rows.findIndex((r) => r.id === id);
-    let rest = rows.filter((r) => r.id !== id);
-    // フォルダーを消しても中の式は残す（フォルダーの外に出す）
-    if (rows[i]?.kind === 'folder') {
-      const owner = folderOf(rows);
-      rest = rest.map((r) => (owner[rows.indexOf(r)] === rows[i] ? { ...r, inFolder: false } : r));
-    }
+    if (i < 0) return;
+    // フォルダーを削除するときは中身もまとめて削除する（Ctrl+Z で元に戻せる）
+    const end = rows[i].kind === 'folder' ? folderEnd(rows, i) : i;
+    const rest = [...rows.slice(0, i), ...rows.slice(end + 1)];
     updateRows(() => rest);
     // 削除したら1つ上の行にフォーカスを移す
     setFocusId(rest[Math.max(0, i - 1)]?.id ?? null);

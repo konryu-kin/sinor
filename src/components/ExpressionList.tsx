@@ -274,7 +274,7 @@ export function ExpressionList(props: Props) {
                 )}
                 <button
                   className="expr-delete"
-                  title={row.kind === 'folder' ? 'フォルダーを削除（中の式は残ります）' : '削除'}
+                  title={row.kind === 'folder' ? 'フォルダーと中身を削除' : '削除'}
                   aria-label={`${label}を削除`}
                   onClick={() => props.onDelete(row.id)}
                 >
