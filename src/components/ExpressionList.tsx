@@ -398,7 +398,20 @@ function ResultLine({
   if (!result || result.status === 'empty') return null;
   switch (result.status) {
     case 'error':
-      return <div className="expr-note error">{result.message}</div>;
+      return (
+        <div className="expr-note error expr-note-row">
+          <span>{result.message}</span>
+          {!readOnly && result.quickFix && onInterpretChange && (
+            <button
+              type="button"
+              className="expr-quickfix"
+              onClick={() => onInterpretChange(result.quickFix!.interpret)}
+            >
+              → {result.quickFix.label}
+            </button>
+          )}
+        </div>
+      );
     case 'unsupported':
       return <div className="expr-note warn">{result.message}</div>;
     case 'definition':

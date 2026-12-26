@@ -42,7 +42,8 @@ export type RowInterpret =
   | 'color-hsl'
   | 'color-domain'
   | 'tone'
-  | 'value';
+  | 'value'
+  | 'equation';
 
 export type ResolvedInterpret = Exclude<RowInterpret, 'auto'>;
 
@@ -66,6 +67,7 @@ export const ROW_INTERPRETS: readonly RowInterpret[] = [
   'color-domain',
   'tone',
   'value',
+  'equation',
 ];
 
 export interface Row {
@@ -211,9 +213,14 @@ export type RowVisual =
   | 'color-multi'
   | 'tone';
 
+export interface QuickFix {
+  label: string;
+  interpret: RowInterpret;
+}
+
 export type RowResult =
   | { status: 'empty' }
-  | { status: 'error'; message: string }
+  | { status: 'error'; message: string; quickFix?: QuickFix }
   | { status: 'definition'; message: string; visual?: RowVisual }
   | { status: 'value'; values: Value[]; interpret?: ResolvedInterpret; options?: InterpretOption[] }
   | { status: 'plot'; message: string; visual?: RowVisual; interpret?: ResolvedInterpret; options?: InterpretOption[] }
@@ -345,7 +352,13 @@ export function buildProgram(sourceFiles: SourceFile[], activeName: string, opti
           const handled = collectDefinition(p, fns, vars, subEntries, knownSubs, fnsHere, reserved);
           if (!handled && isActive) others.push(p);
         } catch (e) {
-          if (reportErrors && isActive) results.set(p.row.id, { status: 'error', message: errorMessage(e) });
+          if (reportErrors && isActive) {
+            results.set(p.row.id, {
+              status: 'error',
+              message: errorMessage(e),
+              ...(e instanceof DuplicateDefError ? { quickFix: { label: '方程式として解釈する', interpret: 'equation' as const } } : {}),
+            });
+          }
         }
       }
     }
@@ -449,7 +462,7 @@ export function buildProgram(sourceFiles: SourceFile[], activeName: string, opti
       const compiled = compiler.compile(def.body, []);
       const dim = compiled.fns.length;
       if (deps.has('x') || deps.has('y')) {
-        results.set(def.rowId, { status: 'definition', message: `${[...deps].join(', ')} に依存する式` });
+        results.set(def.rowId, { status: 'definition', message: `定義（${[...deps].join(', ')} に依存する式）` });
         continue;
       }
       // 点の定義 P = (1, 2) は、その点も描く（複素数は点ではないので描かない）
@@ -472,7 +485,7 @@ export function buildProgram(sourceFiles: SourceFile[], activeName: string, opti
       else
         results.set(def.rowId, {
           status: 'definition',
-          message: compiled.pair ? 't で動く複素数' : dim >= 2 ? `t で動く ${dim} 次元の点` : 't に依存する式',
+          message: compiled.pair ? '定義（t で動く複素数）' : dim >= 2 ? `定義（t で動く ${dim} 次元の点）` : '定義（t に依存する式）',
           ...(!compiled.pair && dim >= 2 ? { visual: 'point' as const } : {}),
         });
     } catch (e) {
@@ -762,6 +775,9 @@ function classifySubscripts(
 const canDefineApply = (lhs: Extract<Node, { k: 'apply' }>, reserved: Set<string>) =>
   !reserved.has(lhs.name) || (lhs.sub !== null && lhs.sub.length > 0);
 
+// 既に定義された名前の再定義エラー（方程式として解釈するクイックフィックスを案内する）
+class DuplicateDefError extends CompileError {}
+
 // 定義の行（または1式枠内の複数定義グループ）なら fns / vars に登録して true を返す
 function collectDefinition(
   p: Parsed,
@@ -772,6 +788,7 @@ function collectDefinition(
   fnsHere: Set<string>,
   reserved: Set<string>,
 ): boolean {
+  if (p.row.interpret === 'equation') return false;
   if (p.group) {
     collectDefinitionGroup(p.group, p.row, p.file, fns, vars, subEntries, knownSubs, fnsHere, reserved);
     return true;
@@ -797,7 +814,7 @@ function collectDefinition(
 
   if (lhs.k === 'var' && !reserved.has(lhs.name)) {
     const prev = vars.get(lhs.name) ?? fns.get(lhs.name);
-    if (prev && prev.file === file) throw new CompileError(`"${lhs.name}" は既に定義されています`);
+    if (prev && prev.file === file) throw new DuplicateDefError(`"${lhs.name}" は既に定義されています`);
     fns.delete(lhs.name);
     vars.set(lhs.name, { name: lhs.name, body: rhs, rowId: row.id, file });
     return true;
@@ -813,7 +830,7 @@ function collectDefinition(
   // 添字の引数も括弧の引数もない（例: f_1 = 1、v_{\mathrm{max}} = 7）→ 普通の変数として定義
   if (subParams.length === 0 && argParams.length === 0 && !stmt.rhsList) {
     const prev = vars.get(canonical) ?? fns.get(canonical);
-    if (prev && prev.file === file) throw new CompileError(`"${canonical}" は既に定義されています`);
+    if (prev && prev.file === file) throw new DuplicateDefError(`"${canonical}" は既に定義されています`);
     fns.delete(canonical);
     vars.set(canonical, { name: canonical, body: rhs, rowId: row.id, file });
     registerSubEntry(subEntries, lhs.name, pattern, canonical);
@@ -823,7 +840,7 @@ function collectDefinition(
   const key = fnKey(canonical, subParams.length);
   const prev = fns.get(key);
   if (prev && prev.file === file && fnsHere.has(key)) {
-    throw new CompileError(`${displayName(prev)} は既に定義されています`);
+    throw new DuplicateDefError(`${displayName(prev)} は既に定義されています`);
   }
   const def: FnDef & { file: string } = {
     key,

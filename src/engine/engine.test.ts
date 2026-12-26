@@ -810,6 +810,35 @@ describe('時間・音・解釈の切り替え', () => {
     );
     expect(p.plots[0].kind).toBe('explicit-y');
   });
+
+  it('既に定義された変数の等式はクイックフィックスで方程式（陰関数）として解釈できる', () => {
+    const p1 = build('x_{1}=x+y', 'y_{1}=y-x', 'y_{1}=x_{1}');
+    expect(p1.results.get('2')).toMatchObject({
+      status: 'error',
+      quickFix: { label: '方程式として解釈する', interpret: 'equation' },
+    });
+
+    const p2 = buildProgram(
+      [
+        {
+          name: 'main',
+          rows: [
+            { id: 'r1', latex: 'x_{1}=x+y', color: '#000' },
+            { id: 'r2', latex: 'y_{1}=y-x', color: '#000' },
+            { id: 'r3', latex: 'y_{1}=x_{1}', color: '#000', interpret: 'equation' },
+          ],
+        },
+      ],
+      'main',
+    );
+    expect(p2.results.get('r3')).toMatchObject({ status: 'plot', message: '陰関数', visual: 'line' });
+    const plot = p2.plots.find((pl) => pl.rowId === 'r3');
+    expect(plot?.kind).toBe('implicit');
+    if (plot?.kind === 'implicit') {
+      // y_1 - x_1 = (y - x) - (x + y) = -2x
+      expect(plot.conds[0].fn(3, 5, [])).toBe(-6);
+    }
+  });
 });
 
 describe('ドキュメントの例', () => {

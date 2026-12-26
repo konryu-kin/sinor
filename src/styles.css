@@ -373,6 +373,25 @@ math-field:focus-within::part(virtual-keyboard-toggle) {
   gap: 6px;
 }
 
+.expr-quickfix {
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--panel);
+  color: var(--strong);
+  font-family: var(--sans);
+  font-size: 11.5px;
+  line-height: 1.3;
+  padding: 2px 9px;
+  cursor: pointer;
+  transition: border-color 0.12s, color 0.12s, background-color 0.12s;
+}
+
+.expr-quickfix:hover {
+  border-color: var(--accent);
+  color: var(--accent-text);
+  background: color-mix(in srgb, var(--accent) 10%, var(--panel));
+}
+
 .expr-interpret {
   font-family: var(--mono);
   font-size: 11.5px;
