@@ -168,6 +168,25 @@ export type Plot =
     })
   | (PlotBase & { kind: 'point'; fns: Evaluator[] })
   | (PlotBase & {
+      // for で生成した大量の陽関数曲線（1 つのコンパイル済み関数 + フラット配列、最大 10 万本）
+      kind: 'explicit-batch';
+      axis: 'y' | 'x';
+      fn: Evaluator;
+      forStride: number;
+      forValues: Float32Array;
+      count: number;
+    })
+  | (PlotBase & {
+      // for で生成した大量の媒介変数曲線（1 つのコンパイル済み関数 + フラット配列、最大 10 万本）
+      kind: 'parametric-batch';
+      fns: Evaluator[]; // a[0] = 媒介変数, a[1..] = for 変数
+      loFn: Evaluator; // a[0..] = for 変数
+      hiFn: Evaluator;
+      forStride: number;
+      forValues: Float32Array;
+      count: number;
+    })
+  | (PlotBase & {
       // for で生成した大量の点群（1 つのコンパイル済み関数 + フラット配列、最大 100 万点）
       kind: 'point-cloud';
       fns: Evaluator[];
@@ -270,6 +289,7 @@ const RESERVED_3D = new Set([...RESERVED, 'z']);
 // 添字の引数として無効にする名前（x, y, z, t と数学定数）
 const SUB_RESERVED = new Set(['x', 'y', 'z', 't', ...Object.keys(CONSTANTS)]);
 const MAX_INSTANCES = 2000;
+const MAX_CURVE_INSTANCES = 100_000;
 const MAX_LIST_LENGTH = 1_000_000;
 
 type ExprStatement = Extract<Statement, { kind: 'expr' }>;
@@ -1280,20 +1300,21 @@ function listValues(list: { items: Node[]; dotsAt: number | null }, c: Compiler)
   return [...out, ...vals.slice(list.dotsAt + 1)];
 }
 
-// for リストを AST 複製なしでフラットな Float64Array に展開し、点群・値の式を 1 回のコンパイルで最大 100 万個まで扱う
+// for リストを AST 複製なしでフラットな Float64Array に展開し、点群・値（最大 100 万）や陽関数・媒介変数曲線（最大 10 万）を 1 回のコンパイルで扱う
 function tryCompileParameterizedFor(
   stmt: ExprStatement,
   row: Row,
   c: Compiler,
   program: Program,
 ): RowResult | null {
-  if (program.space || stmt.ops.length > 0 || stmt.clauses.length === 0) return null;
+  if (program.space || stmt.clauses.length === 0) return null;
+  if (stmt.ops.length > 1 || (stmt.ops.length === 1 && stmt.ops[0] !== '=')) return null;
   let hasListFor = false;
+  let rangeRaw: { name: string; lo: Node; hi: Node } | null = null;
   for (const cl of stmt.clauses) {
     if (cl.kind !== 'for') continue;
     for (const f of cl.items) {
-      if (f.kind === 'range') return null;
-      hasListFor = true;
+      if (f.kind === 'list') hasListFor = true;
     }
   }
   if (!hasListFor) return null;
@@ -1315,6 +1336,16 @@ function tryCompileParameterizedFor(
       }
       whereEnv = nextWhere;
       continue;
+    }
+
+    const rangeItems = cl.items.filter((f): f is Extract<typeof f, { kind: 'range' }> => f.kind === 'range');
+    if (rangeItems.length === 1) {
+      const r = rangeItems[0];
+      rangeRaw = {
+        name: r.name,
+        lo: whereEnv.size > 0 ? substitute(r.lo, whereEnv) : r.lo,
+        hi: whereEnv.size > 0 ? substitute(r.hi, whereEnv) : r.hi,
+      };
     }
 
     const listItems = cl.items.filter((f): f is Extract<typeof f, { kind: 'list' }> => f.kind === 'list');
@@ -1405,16 +1436,128 @@ function tryCompileParameterizedFor(
     if (count === 0) return { status: 'definition', message: 'for のリストが空です' };
   }
 
-  const body = whereEnv.size > 0 ? substitute(stmt.items[0], whereEnv) : stmt.items[0];
+  const items = whereEnv.size > 0 ? stmt.items.map((n) => substitute(n, whereEnv)) : stmt.items;
   const params: Param[] = varNames.map((name, idx) => ({ name, offset: idx, dim: 1 }));
   // 数列の名前そのもの（リストブロードキャスト）を含む式は既存パスに任せる
   const broadcastLists = new Map<string, number>();
-  collectBareLists(body, c, varNames, broadcastLists);
+  for (const it of items) collectBareLists(it, c, varNames, broadcastLists);
   if (broadcastLists.size > 0) {
     if (count > MAX_INSTANCES) {
-      throw new CompileError(`この式の種類の for は ${MAX_INSTANCES} 個までです（点・値のリストは ${MAX_LIST_LENGTH.toLocaleString()} 個まで対応）`);
+      throw new CompileError(`この式の種類の for は ${MAX_INSTANCES} 個までです（点・値は ${MAX_LIST_LENGTH.toLocaleString()} 個、曲線は ${MAX_CURVE_INSTANCES.toLocaleString()} 本まで対応）`);
     }
     return null;
+  }
+
+  // 等式 y = f(x) / x = g(y) の大量 for（最大 10 万本）
+  if (stmt.ops.length === 1 && stmt.ops[0] === '=') {
+    if (rangeRaw) return null;
+    const [lhs, rhs] = items;
+    const isVarNode = (n: Node, name: string) => n.k === 'var' && n.name === name;
+    let axis: 'y' | 'x' | null = null;
+    let rhsBody: Node | null = null;
+    if (isVarNode(lhs, 'y') && !c.dependencies(rhs, varNames).has('y')) {
+      axis = 'y';
+      rhsBody = rhs;
+    } else if (isVarNode(rhs, 'y') && !c.dependencies(lhs, varNames).has('y')) {
+      axis = 'y';
+      rhsBody = lhs;
+    } else if (isVarNode(lhs, 'x') && !c.dependencies(rhs, varNames).has('x')) {
+      axis = 'x';
+      rhsBody = rhs;
+    } else if (isVarNode(rhs, 'x') && !c.dependencies(lhs, varNames).has('x')) {
+      axis = 'x';
+      rhsBody = lhs;
+    }
+    if (!axis || !rhsBody) {
+      if (count > MAX_INSTANCES) {
+        throw new CompileError(`陰関数・不等式の for は ${MAX_INSTANCES} 個までです`);
+      }
+      return null;
+    }
+    if (count > MAX_CURVE_INSTANCES) {
+      throw new CompileError(`曲線の for は ${MAX_CURVE_INSTANCES.toLocaleString()} 本までです`);
+    }
+    if (count < 16) return null;
+    const deps = c.dependencies(rhsBody, varNames);
+    if (!deps.has('x') && !deps.has('y')) return null;
+    const { fn, cost } = c.compileScalar(rhsBody, params, `${axis} = f(${axis === 'y' ? 'x' : 'y'}) の右辺`);
+    const fast = !row.hidden ? compileFast(c, rhsBody, params)?.[0] : null;
+    const isAnim = deps.has('t');
+    if (isAnim) program.animated = true;
+    const stride = varNames.length;
+    const forValues = new Float32Array(count * stride);
+    for (let i = 0; i < count * stride; i++) forValues[i] = grid[i];
+    if (!row.hidden) {
+      program.plots.push({
+        rowId: row.id,
+        color: row.color,
+        style: resolveStyle(row.style),
+        cost,
+        runtime: { error: null },
+        animated: isAnim,
+        kind: 'explicit-batch',
+        axis,
+        fn: fast ?? fn,
+        forStride: stride,
+        forValues,
+        count,
+      });
+    }
+    const label = axis === 'y' ? 'y = f(x)' : 'x = g(y)';
+    return { status: 'plot', message: `${label} × ${count.toLocaleString()}`, visual: 'line' };
+  }
+
+  const body = items[0];
+
+  // 媒介変数表示 (fx(s), fy(s)) for lo <= s <= hi + for リスト（最大 10 万本）
+  if (rangeRaw) {
+    if (count > MAX_CURVE_INSTANCES) {
+      throw new CompileError(`媒介変数表示の for は ${MAX_CURVE_INSTANCES.toLocaleString()} 本までです`);
+    }
+    if (count < 16) return null;
+    const loDeps = c.dependencies(rangeRaw.lo, varNames);
+    const hiDeps = c.dependencies(rangeRaw.hi, varNames);
+    if (loDeps.has('x') || loDeps.has('y') || hiDeps.has('x') || hiDeps.has('y')) {
+      throw new CompileError('媒介変数の範囲は x, y を含まない式にしてください');
+    }
+    const paramNames = [rangeRaw.name, ...varNames];
+    const pParams: Param[] = paramNames.map((name, idx) => ({ name, offset: idx, dim: 1 }));
+    let pShape: number | null = null;
+    try {
+      pShape = c.shape(body, pParams);
+    } catch {
+      return null;
+    }
+    if (pShape === null || pShape === COMPLEX || pShape < 2) return null;
+    const pDeps = c.dependencies(body, paramNames);
+    if (pDeps.has('x') || pDeps.has('y')) return null;
+    const compiled = c.compile(body, pParams);
+    const fast = !row.hidden ? compileFast(c, body, pParams) : null;
+    const loFn = compileFast(c, rangeRaw.lo, params)?.[0] ?? c.compileScalar(rangeRaw.lo, params, '媒介変数の下限').fn;
+    const hiFn = compileFast(c, rangeRaw.hi, params)?.[0] ?? c.compileScalar(rangeRaw.hi, params, '媒介変数の上限').fn;
+    const isAnim = pDeps.has('t') || loDeps.has('t') || hiDeps.has('t');
+    if (isAnim) program.animated = true;
+    const stride = varNames.length;
+    const forValues = new Float32Array(count * stride);
+    for (let i = 0; i < count * stride; i++) forValues[i] = grid[i];
+    if (!row.hidden) {
+      program.plots.push({
+        rowId: row.id,
+        color: row.color,
+        style: resolveStyle(row.style),
+        cost: compiled.cost,
+        runtime: { error: null },
+        animated: isAnim,
+        kind: 'parametric-batch',
+        fns: fast ?? compiled.fns,
+        loFn,
+        hiFn,
+        forStride: stride,
+        forValues,
+        count,
+      });
+    }
+    return { status: 'plot', message: `媒介変数表示 × ${count.toLocaleString()}`, visual: 'line' };
   }
 
   let shape: number | null = null;
@@ -1431,6 +1574,42 @@ function tryCompileParameterizedFor(
   const deps = c.dependencies(body, varNames);
   const { chosen, options } = resolveInterpret(dim, complex, deps, row.interpret);
   const label = options.find((o) => o.id === chosen)?.label ?? '点';
+
+  if (chosen === 'explicit-y' && !complex && dim === 1 && count >= 16) {
+    if (count > MAX_CURVE_INSTANCES) {
+      throw new CompileError(`曲線の for は ${MAX_CURVE_INSTANCES.toLocaleString()} 本までです`);
+    }
+    const compiled = c.compile(body, params);
+    const fast = !row.hidden ? compileFast(c, body, params)?.[0] : null;
+    const isAnim = deps.has('t');
+    if (isAnim) program.animated = true;
+    const stride = varNames.length;
+    const forValues = new Float32Array(count * stride);
+    for (let i = 0; i < count * stride; i++) forValues[i] = grid[i];
+    if (!row.hidden) {
+      program.plots.push({
+        rowId: row.id,
+        color: row.color,
+        style: resolveStyle(row.style),
+        cost: compiled.cost,
+        runtime: { error: null },
+        animated: isAnim,
+        kind: 'explicit-batch',
+        axis: 'y',
+        fn: fast ?? compiled.fns[0],
+        forStride: stride,
+        forValues,
+        count,
+      });
+    }
+    return {
+      status: 'plot',
+      message: `${label} × ${count.toLocaleString()}`,
+      visual: 'line',
+      interpret: chosen,
+      options,
+    };
+  }
 
   if (chosen === 'point' && !complex && dim >= 2 && count >= 16) {
     let compiled: Compiled;

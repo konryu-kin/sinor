@@ -1076,5 +1076,19 @@ describe('合成モード (blend)', () => {
       expect(res.values.length).toBe(20);
       expect(res.values.slice(0, 4)).toEqual([1, 4, 9, 16]);
     }
+
+    const pExp = build('y=\\sin\\left(x+0.01k\\right)\\operatorname{for}k=\\left[1...5000\\right]');
+    expect(pExp.plots.length).toBe(1);
+    expect(pExp.plots[0].kind).toBe('explicit-batch');
+    if (pExp.plots[0].kind === 'explicit-batch') {
+      expect(pExp.plots[0].count).toBe(5000);
+    }
+
+    const pPar = build('\\left(k\\cos s,k\\sin s\\right)\\operatorname{for}0\\le s\\le2\\pi\n\\operatorname{for}k=\\left[1...5000\\right]');
+    expect(pPar.plots.length).toBe(1);
+    expect(pPar.plots[0].kind).toBe('parametric-batch');
+    if (pPar.plots[0].kind === 'parametric-batch') {
+      expect(pPar.plots[0].count).toBe(5000);
+    }
   });
 });

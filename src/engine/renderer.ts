@@ -44,6 +44,207 @@ type ExplicitPlot = Extract<Plot, { kind: 'explicit-y' | 'explicit-x' }>;
 type ParametricPlot = Extract<Plot, { kind: 'parametric' }>;
 type PointPlot = Extract<Plot, { kind: 'point' }>;
 type PointCloudPlot = Extract<Plot, { kind: 'point-cloud' }>;
+type ExplicitBatchPlot = Extract<Plot, { kind: 'explicit-batch' }>;
+type ParametricBatchPlot = Extract<Plot, { kind: 'parametric-batch' }>;
+
+// for で生成した大量の陽関数曲線（最大 10 万本）を 1 パス（実線 GPU 時は 1 インスタンス描画）で描く
+function drawExplicitBatch(
+  ctx: Ctx2D,
+  w: number,
+  h: number,
+  view: View,
+  plot: ExplicitBatchPlot,
+  opts: RenderOptions,
+): number {
+  if (plot.style.lineHidden || plot.style.width <= 0 || plot.style.opacity <= 0 || plot.count === 0) return 0;
+  const useGpu = opts.mode === 'gpu' && plot.style.dash === 'solid' && typeof ctx.drawImage === 'function';
+  if (useGpu) vecGpu ??= new VectorGpuRenderer();
+  const gpuReady = useGpu && !!vecGpu?.available;
+
+  const stride = plot.forStride;
+  const src = plot.forValues;
+  const args = new Array<number>(stride);
+  const fn = plot.fn;
+  const isY = plot.axis === 'y';
+  const primary = isY ? w : h;
+  const secondary = isY ? h : w;
+  const step = Math.max(opts.step, 1);
+  const jump = secondary * 1.5;
+
+  let segCount = 0;
+  let evals = 0;
+  if (!gpuReady) {
+    beginLine(ctx, plot.color, plot.style);
+    ctx.beginPath();
+  }
+
+  for (let i = 0; i < plot.count; i++) {
+    const o = i * stride;
+    for (let k = 0; k < stride; k++) args[k] = src[o + k];
+    let hasPrev = false;
+    let prevX = 0;
+    let prevY = 0;
+    for (let p = 0; p <= primary; p += step) {
+      let q: number;
+      if (isY) {
+        const y = fn(view.cx + (p - w / 2) / view.scale, NaN, args);
+        q = Number.isFinite(y) ? h / 2 - (y - view.cy) * view.scale : NaN;
+      } else {
+        const x = fn(NaN, view.cy - (p - h / 2) / view.scale, args);
+        q = Number.isFinite(x) ? w / 2 + (x - view.cx) * view.scale : NaN;
+      }
+      evals++;
+      if (!Number.isFinite(q)) {
+        hasPrev = false;
+        continue;
+      }
+      const cx = isY ? p : clampPx(q, w);
+      const cy = isY ? clampPx(q, h) : p;
+      if (hasPrev && Math.hypot(cx - prevX, cy - prevY) <= jump) {
+        if (gpuReady) {
+          const buf = ensureVecBuf((segCount + 1) * 4);
+          const so = segCount * 4;
+          buf[so] = prevX;
+          buf[so + 1] = prevY;
+          buf[so + 2] = cx;
+          buf[so + 3] = cy;
+          segCount++;
+        } else {
+          ctx.lineTo(cx, cy);
+        }
+      } else if (!gpuReady) {
+        ctx.moveTo(cx, cy);
+      }
+      prevX = cx;
+      prevY = cy;
+      hasPrev = true;
+    }
+  }
+
+  if (gpuReady) {
+    if (segCount > 0) {
+      const dw = Math.max(1, Math.round(w * opts.dpr));
+      const dh = Math.max(1, Math.round(h * opts.dpr));
+      const canvas = vecGpu!.drawSegments(
+        dw,
+        dh,
+        opts.dpr,
+        vecBuf,
+        segCount,
+        hexToRgb(plot.color),
+        plot.style.opacity,
+        plot.style.width,
+        plot.style.blend === 'add',
+      );
+      ctx.drawImage(canvas, 0, 0, w, h);
+    }
+  } else {
+    ctx.stroke();
+    endLine(ctx);
+  }
+  return evals;
+}
+
+// for で生成した大量の媒介変数曲線（最大 10 万本）を 1 パス（実線 GPU 時は 1 インスタンス描画）で描く
+function drawParametricBatch(
+  ctx: Ctx2D,
+  w: number,
+  h: number,
+  view: View,
+  plot: ParametricBatchPlot,
+  opts: RenderOptions,
+): number {
+  if (plot.style.lineHidden || plot.style.width <= 0 || plot.style.opacity <= 0 || plot.count === 0) return 0;
+  const fx = plot.fns[0];
+  const fy = plot.fns[1];
+  if (!fx || !fy) return 0;
+  const useGpu = opts.mode === 'gpu' && plot.style.dash === 'solid' && typeof ctx.drawImage === 'function';
+  if (useGpu) vecGpu ??= new VectorGpuRenderer();
+  const gpuReady = useGpu && !!vecGpu?.available;
+
+  const stride = plot.forStride;
+  const src = plot.forValues;
+  const rangeArgs = new Array<number>(stride);
+  const fnArgs = new Array<number>(stride + 1);
+  const jumpMax = Math.max(w, h);
+  const segsPerCurve = opts.step > 1.5 ? 48 : 96;
+
+  let segCount = 0;
+  let evals = 0;
+  if (!gpuReady) {
+    beginLine(ctx, plot.color, plot.style);
+    ctx.beginPath();
+  }
+
+  for (let i = 0; i < plot.count; i++) {
+    const o = i * stride;
+    for (let k = 0; k < stride; k++) {
+      const v = src[o + k];
+      rangeArgs[k] = v;
+      fnArgs[k + 1] = v;
+    }
+    const lo = plot.loFn(NaN, NaN, rangeArgs);
+    const hi = plot.hiFn(NaN, NaN, rangeArgs);
+    if (!Number.isFinite(lo) || !Number.isFinite(hi) || lo >= hi) continue;
+
+    let hasPrev = false;
+    let prevX = 0;
+    let prevY = 0;
+    for (let s = 0; s <= segsPerCurve; s++) {
+      fnArgs[0] = lo + ((hi - lo) * s) / segsPerCurve;
+      const x = fx(NaN, NaN, fnArgs);
+      const y = fy(NaN, NaN, fnArgs);
+      evals += 2;
+      if (!Number.isFinite(x) || !Number.isFinite(y)) {
+        hasPrev = false;
+        continue;
+      }
+      const cx = clampPx(w / 2 + (x - view.cx) * view.scale, w);
+      const cy = clampPx(h / 2 - (y - view.cy) * view.scale, h);
+      if (hasPrev && Math.hypot(cx - prevX, cy - prevY) <= jumpMax) {
+        if (gpuReady) {
+          const buf = ensureVecBuf((segCount + 1) * 4);
+          const so = segCount * 4;
+          buf[so] = prevX;
+          buf[so + 1] = prevY;
+          buf[so + 2] = cx;
+          buf[so + 3] = cy;
+          segCount++;
+        } else {
+          ctx.lineTo(cx, cy);
+        }
+      } else if (!gpuReady) {
+        ctx.moveTo(cx, cy);
+      }
+      prevX = cx;
+      prevY = cy;
+      hasPrev = true;
+    }
+  }
+
+  if (gpuReady) {
+    if (segCount > 0) {
+      const dw = Math.max(1, Math.round(w * opts.dpr));
+      const dh = Math.max(1, Math.round(h * opts.dpr));
+      const canvas = vecGpu!.drawSegments(
+        dw,
+        dh,
+        opts.dpr,
+        vecBuf,
+        segCount,
+        hexToRgb(plot.color),
+        plot.style.opacity,
+        plot.style.width,
+        plot.style.blend === 'add',
+      );
+      ctx.drawImage(canvas, 0, 0, w, h);
+    }
+  } else {
+    ctx.stroke();
+    endLine(ctx);
+  }
+  return evals;
+}
 
 // for で生成した大量の点群（最大 100 万点）を描く。GPU 頂点シェーダーが使えれば座標計算ごと GPU で並列実行する
 function drawPointCloud(
@@ -379,6 +580,12 @@ function drawPlots(
             usedGpu = r.gpu;
             break;
           }
+          case 'explicit-batch':
+            n = drawExplicitBatch(ctx, width, height, view, plot, opts);
+            break;
+          case 'parametric-batch':
+            n = drawParametricBatch(ctx, width, height, view, plot, opts);
+            break;
         }
       } finally {
         if (comp !== 'source-over') ctx.globalCompositeOperation = 'source-over';
