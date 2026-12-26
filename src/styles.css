@@ -1254,6 +1254,17 @@ math-field:focus-within::part(virtual-keyboard-toggle) {
   gap: 4px;
 }
 
+.sp-blend-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.sp-blend-btn {
+  flex: 1 0 auto;
+  white-space: nowrap;
+}
+
 .sp-toggle,
 .sp-footer button {
   flex: 1;

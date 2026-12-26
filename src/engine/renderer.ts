@@ -6,7 +6,38 @@ import { counters, RecursionError } from './compiler';
 import { ShaderRenderer } from './gpu';
 import { range, type Iv } from './interval';
 import { hexToRgb, type ColorField, type ColorSpace, type ImplicitRel, type Plot, type Program } from './program';
-import { dashPattern, DEFAULT_GRAPH_STYLE, type GraphStyle, type Style } from './style';
+import { dashPattern, DEFAULT_GRAPH_STYLE, type BlendMode, type GraphStyle, type Style } from './style';
+
+const CANVAS_BLEND: Record<BlendMode, GlobalCompositeOperation> = {
+  normal: 'source-over',
+  add: 'lighter',
+  multiply: 'multiply',
+  screen: 'screen',
+  difference: 'difference',
+};
+
+function blendRgb(mode: BlendMode, dr: number, dg: number, db: number, sr: number, sg: number, sb: number, sa: number): [number, number, number] {
+  switch (mode) {
+    case 'add':
+      return [Math.min(1, dr + sr * sa), Math.min(1, dg + sg * sa), Math.min(1, db + sb * sa)];
+    case 'multiply':
+      return [dr + (dr * sr - dr) * sa, dg + (dg * sg - dg) * sa, db + (db * sb - db) * sa];
+    case 'screen':
+      return [
+        dr + (1 - (1 - dr) * (1 - sr) - dr) * sa,
+        dg + (1 - (1 - dg) * (1 - sg) - dg) * sa,
+        db + (1 - (1 - db) * (1 - sb) - db) * sa,
+      ];
+    case 'difference':
+      return [
+        dr + (Math.abs(dr - sr) - dr) * sa,
+        dg + (Math.abs(dg - sg) - dg) * sa,
+        db + (Math.abs(db - sb) - db) * sa,
+      ];
+    default:
+      return [dr + (sr - dr) * sa, dg + (sg - dg) * sa, db + (sb - db) * sa];
+  }
+}
 
 type ImplicitPlot = Extract<Plot, { kind: 'implicit' }>;
 type ExplicitPlot = Extract<Plot, { kind: 'explicit-y' | 'explicit-x' }>;
@@ -124,7 +155,7 @@ export function render(
   ctx.fillStyle = theme.bg;
   ctx.fillRect(0, 0, width, height);
 
-  if (program.fields.length > 0) drawFields(ctx, width, height, view, program, opts, stats, guard);
+  if (program.fields.length > 0) drawFields(ctx, width, height, view, program, opts, theme.bg, stats, guard);
 
   drawGrid(ctx, width, height, view, theme, graph);
 
@@ -132,27 +163,33 @@ export function render(
     guard(plot.rowId, plot.runtime, () => {
       let n = 0;
       let factor = 1;
-      switch (plot.kind) {
-        case 'implicit': {
-          const r = drawImplicit(ctx, width, height, view, plot, opts.step, program.tolerance);
-          n = r.evals;
-          // 区間演算は1演算あたり通常の数倍重いので、目安として4倍で数える
-          factor = 4;
-          if (r.truncated) stats.warnings.set(plot.rowId, '計算が多すぎるため、途中までしか描けませんでした（解像度を粗くすると最後まで描けます）');
-          break;
+      const comp = CANVAS_BLEND[plot.style.blend];
+      if (comp !== 'source-over') ctx.globalCompositeOperation = comp;
+      try {
+        switch (plot.kind) {
+          case 'implicit': {
+            const r = drawImplicit(ctx, width, height, view, plot, opts.step, program.tolerance);
+            n = r.evals;
+            // 区間演算は1演算あたり通常の数倍重いので、目安として4倍で数える
+            factor = 4;
+            if (r.truncated) stats.warnings.set(plot.rowId, '計算が多すぎるため、途中までしか描けませんでした（解像度を粗くすると最後まで描けます）');
+            break;
+          }
+          case 'explicit-y':
+            n = drawExplicitY(ctx, width, height, view, plot, opts.step);
+            break;
+          case 'explicit-x':
+            n = drawExplicitX(ctx, width, height, view, plot, opts.step);
+            break;
+          case 'parametric':
+            n = drawParametric(ctx, width, height, view, plot, opts.step);
+            break;
+          case 'point':
+            n = drawPoint(ctx, width, height, view, plot);
+            break;
         }
-        case 'explicit-y':
-          n = drawExplicitY(ctx, width, height, view, plot, opts.step);
-          break;
-        case 'explicit-x':
-          n = drawExplicitX(ctx, width, height, view, plot, opts.step);
-          break;
-        case 'parametric':
-          n = drawParametric(ctx, width, height, view, plot, opts.step);
-          break;
-        case 'point':
-          n = drawPoint(ctx, width, height, view, plot);
-          break;
+      } finally {
+        if (comp !== 'source-over') ctx.globalCompositeOperation = 'source-over';
       }
       addCost(stats, plot.rowId, n, n * Math.max(1, plot.cost) * factor, false);
     });
@@ -192,9 +229,11 @@ function drawFields(
   view: View,
   program: Program,
   opts: RenderOptions,
+  bgHex: string,
   stats: RenderStats,
   guard: Guard,
 ) {
+  const bg = hexToRgb(bgHex);
   if (opts.mode === 'gpu') {
     if (program.shader) {
       try {
@@ -208,6 +247,7 @@ function drawFields(
           cy: view.cy,
           scale: view.scale * opts.dpr,
           t: opts.t,
+          bg,
         });
         ctx.drawImage(canvas, 0, 0, w, h);
         stats.fieldMode = 'gpu';
@@ -221,7 +261,7 @@ function drawFields(
     }
   }
   stats.fieldMode = 'cpu';
-  drawFieldsCpu(ctx, w, h, view, program.fields, opts.step, stats, guard);
+  drawFieldsCpu(ctx, w, h, view, program.fields, opts.step, bg, stats, guard);
 }
 
 let fieldCanvas: AnyCanvas | null = null;
@@ -233,6 +273,7 @@ function drawFieldsCpu(
   view: View,
   fields: ColorField[],
   step: number,
+  bg: [number, number, number],
   stats: RenderStats,
   guard: Guard,
 ) {
@@ -241,6 +282,12 @@ function drawFieldsCpu(
   const nx = Math.ceil(w / cell);
   const ny = Math.ceil(h / cell);
   const buf = new Float32Array(nx * ny * 4); // 色（RGB）と不透明度
+  for (let o = 0; o < buf.length; o += 4) {
+    buf[o] = bg[0];
+    buf[o + 1] = bg[1];
+    buf[o + 2] = bg[2];
+    buf[o + 3] = 1;
+  }
   const noArgs: number[] = [];
 
   for (const f of fields) {
@@ -269,15 +316,12 @@ function drawFieldsCpu(
             [r, g, b, a0] = fieldColor(f.space, vals, rgb);
           }
           const a = a0 * f.opacity;
+          if (a <= 0) continue;
           const o = (j * nx + i) * 4;
-          // 下の色の上に重ねる（over 合成）
-          const da = buf[o + 3];
-          const na = a + da * (1 - a);
-          if (na <= 0) continue;
-          buf[o] = (r * a + buf[o] * da * (1 - a)) / na;
-          buf[o + 1] = (g * a + buf[o + 1] * da * (1 - a)) / na;
-          buf[o + 2] = (b * a + buf[o + 2] * da * (1 - a)) / na;
-          buf[o + 3] = na;
+          const [nr, ng, nb] = blendRgb(f.blend, buf[o], buf[o + 1], buf[o + 2], r, g, b, a);
+          buf[o] = nr;
+          buf[o + 1] = ng;
+          buf[o + 2] = nb;
         }
       }
       addCost(stats, f.rowId, nx * ny, nx * ny * Math.max(1, f.cost), false);

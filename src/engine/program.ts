@@ -24,7 +24,7 @@ import {
 } from './compiler';
 import { generateShader, GlslUnsupported } from './glsl';
 import { compileFast } from './jsgen';
-import { resolveStyle, type RowStyle, type Style } from './style';
+import { resolveStyle, type BlendMode, type RowStyle, type Style } from './style';
 import { definedWords, parseRowStatements, ParseError } from './parser';
 
 export type { Evaluator, IvEvaluator } from './compiler';
@@ -176,6 +176,7 @@ export interface ColorField {
   color: string;
   // 色マッピング全体に掛ける不透明度（行のスタイルの「不透明度」）
   opacity: number;
+  blend: BlendMode;
   cost: number;
   runtime: Runtime;
 }
@@ -540,6 +541,7 @@ export function buildProgram(sourceFiles: SourceFile[], activeName: string, opti
           space: f.space,
           rgb: hexToRgb(f.color),
           opacity: f.opacity,
+          blend: f.blend,
         })),
       );
     } catch (e) {
@@ -1529,6 +1531,7 @@ function addField(program: Program, row: Row, compiled: Compiled, node: Node, de
     fns: compiled.fns,
     color: row.color,
     opacity: resolveStyle(row.style).opacity,
+    blend: resolveStyle(row.style).blend,
     cost: compiled.cost,
     runtime: { error: null },
     node,

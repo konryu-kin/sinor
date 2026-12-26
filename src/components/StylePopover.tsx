@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from 'react';
 import type { RowVisual } from '../engine/program';
-import { DEFAULT_STYLE, resolveStyle, type LineDash, type PointShape, type RowStyle } from '../engine/style';
+import { DEFAULT_STYLE, resolveStyle, type BlendMode, type LineDash, type PointShape, type RowStyle } from '../engine/style';
 import { PALETTE } from '../project';
 
 interface Props {
@@ -26,6 +26,14 @@ const SHAPES: { value: PointShape; label: string }[] = [
   { value: 'ring', label: '○' },
   { value: 'square', label: '■' },
   { value: 'cross', label: '✕' },
+];
+
+const BLENDS: { value: BlendMode; label: string }[] = [
+  { value: 'normal', label: '通常' },
+  { value: 'add', label: '加算' },
+  { value: 'multiply', label: '乗算' },
+  { value: 'screen', label: 'スクリーン' },
+  { value: 'difference', label: '差の絶対値' },
 ];
 
 function hexToHsv(hex: string): [number, number, number] {
@@ -341,6 +349,25 @@ export function StylePopover(props: Props) {
           />
         </div>
       )}
+
+      <div className="sp-section">
+        <div className="sp-head">
+          <span className="sp-label">合成モード</span>
+        </div>
+        <div className="sp-blend-grid">
+          {BLENDS.map((b) => (
+            <button
+              key={b.value}
+              type="button"
+              className={'sp-toggle sp-blend-btn' + (s.blend === b.value ? ' active' : '')}
+              aria-pressed={s.blend === b.value}
+              onClick={() => set({ blend: b.value })}
+            >
+              {b.label}
+            </button>
+          ))}
+        </div>
+      </div>
 
       <div className="sp-footer">
         <button onClick={() => onChange(latest.current.color, undefined)}>デフォルトに戻す</button>

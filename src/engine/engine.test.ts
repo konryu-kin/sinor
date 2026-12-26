@@ -942,3 +942,94 @@ describe('ファイル分割', () => {
     expect(value(def, '\\operatorname{atan}_{2}(-1,0)')).toBeCloseTo(-Math.PI / 2, 10);
   });
 });
+
+describe('合成モード (blend)', () => {
+  it('sanitizeStyle が有効な blend だけを保持し不正値は除外する', () => {
+    expect(sanitizeStyle({ blend: 'add' })).toEqual({ blend: 'add' });
+    expect(sanitizeStyle({ blend: 'multiply' })).toEqual({ blend: 'multiply' });
+    expect(sanitizeStyle({ blend: 'screen' })).toEqual({ blend: 'screen' });
+    expect(sanitizeStyle({ blend: 'difference' })).toEqual({ blend: 'difference' });
+    expect(sanitizeStyle({ blend: 'normal' })).toEqual({ blend: 'normal' });
+    expect(sanitizeStyle({ blend: 'overlay' as never })).toBeUndefined();
+  });
+
+  it('色マッピングの blend が GLSL シェーダに反映される', () => {
+    const p = buildProgram(
+      [
+        {
+          name: 'main',
+          rows: [
+            { id: 'f1', latex: '(x, 0, 0)', color: '#000', style: { blend: 'add' } },
+            { id: 'f2', latex: '(0, y, 0)', color: '#000', style: { blend: 'multiply' } },
+            { id: 'f3', latex: '(0, 0, x)', color: '#000', style: { blend: 'screen' } },
+            { id: 'f4', latex: '(x, y, 0)', color: '#000', style: { blend: 'difference' } },
+          ],
+        },
+      ],
+      'main',
+    );
+    expect(p.fields.map((f) => f.blend)).toEqual(['add', 'multiply', 'screen', 'difference']);
+    expect(p.shader).toContain('uniform vec3 u_bg;');
+    expect(p.shader).toContain('p_blend_add(acc,');
+    expect(p.shader).toContain('p_blend_multiply(acc,');
+    expect(p.shader).toContain('p_blend_screen(acc,');
+    expect(p.shader).toContain('p_blend_difference(acc,');
+  });
+
+  it('線・点の描画時に globalCompositeOperation を切り替えて描画後に戻す', () => {
+    const p = buildProgram(
+      [
+        {
+          name: 'main',
+          rows: [
+            { id: 'p1', latex: '(1, 1)', color: '#ff0000', style: { blend: 'add' } },
+            { id: 'p2', latex: '(2, 2)', color: '#0000ff', style: { blend: 'difference' } },
+          ],
+        },
+      ],
+      'main',
+    );
+    const opsAtFill: string[] = [];
+    let currentOp = 'source-over';
+    const noop = () => {};
+    const ctx = {
+      get globalCompositeOperation() {
+        return currentOp;
+      },
+      set globalCompositeOperation(v: string) {
+        currentOp = v;
+      },
+      fillStyle: '',
+      strokeStyle: '',
+      lineWidth: 1,
+      lineCap: 'butt',
+      lineJoin: 'miter',
+      globalAlpha: 1,
+      font: '',
+      textAlign: 'left',
+      textBaseline: 'alphabetic',
+      fillRect: noop,
+      beginPath: noop,
+      moveTo: noop,
+      lineTo: noop,
+      stroke: noop,
+      arc: noop,
+      fill: () => opsAtFill.push(currentOp),
+      fillText: noop,
+      setLineDash: noop,
+      save: noop,
+      restore: noop,
+    } as unknown as CanvasRenderingContext2D;
+
+    render(ctx, 100, 100, { cx: 0, cy: 0, scale: 20 }, p, {
+      step: 4,
+      dark: false,
+      mode: 'cpu',
+      dpr: 1,
+      t: 0,
+      graph: { ...DEFAULT_GRAPH_STYLE, grid: false, minorGrid: false, axes: false, labels: false },
+    });
+    expect(opsAtFill).toEqual(['lighter', 'difference']);
+    expect(currentOp).toBe('source-over');
+  });
+});

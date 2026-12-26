@@ -2,6 +2,8 @@
 
 export type LineDash = 'solid' | 'dashed' | 'dotted';
 export type PointShape = 'circle' | 'ring' | 'square' | 'cross';
+export type BlendMode = 'normal' | 'add' | 'multiply' | 'screen' | 'difference';
+export const BLEND_MODES: readonly BlendMode[] = ['normal', 'add', 'multiply', 'screen', 'difference'];
 
 // 行ごとのスタイル。保存するのは標準から変えた項目だけ
 export interface RowStyle {
@@ -16,6 +18,8 @@ export interface RowStyle {
   // 線・塗りの個別非表示（太さや濃さの数値を保ったままオン／オフできる）
   lineHidden?: boolean;
   fillHidden?: boolean;
+  // レイヤー合成モード（線・点・不等式・色マッピング共通）
+  blend?: BlendMode;
 }
 
 export type Style = Required<RowStyle>;
@@ -29,6 +33,7 @@ export const DEFAULT_STYLE: Style = {
   pointShape: 'circle',
   lineHidden: false,
   fillHidden: false,
+  blend: 'normal',
 };
 
 export const resolveStyle = (s?: RowStyle): Style => ({ ...DEFAULT_STYLE, ...s });
@@ -49,6 +54,7 @@ export function sanitizeStyle(raw: unknown): RowStyle | undefined {
     pointShape: pick(r.pointShape, ['circle', 'ring', 'square', 'cross'] as const),
     lineHidden: typeof r.lineHidden === 'boolean' ? r.lineHidden : undefined,
     fillHidden: typeof r.fillHidden === 'boolean' ? r.fillHidden : undefined,
+    blend: pick(r.blend, BLEND_MODES),
   };
   const entries = Object.entries(s).filter(([, v]) => v !== undefined);
   return entries.length ? (Object.fromEntries(entries) as RowStyle) : undefined;

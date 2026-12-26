@@ -9,6 +9,7 @@ import { fnKey, type Cond, type Node } from './ast';
 import { CONSTANTS } from './builtins';
 import { COMPLEX, findParam, findRecurrence, layout, paramsSize, PREV, slots, type Compiler, type Param, type Recurrence } from './compiler';
 import type { ColorSpace } from './program';
+import type { BlendMode } from './style';
 
 export class GlslUnsupported extends Error {}
 
@@ -19,6 +20,7 @@ export interface GlslField {
   rgb: [number, number, number];
   // 行のスタイルの不透明度
   opacity: number;
+  blend: BlendMode;
 }
 
 const HEADER = `#version 300 es
@@ -27,6 +29,7 @@ uniform vec2 u_center;
 uniform float u_scale;
 uniform vec2 u_size;
 uniform float u_t;
+uniform vec3 u_bg;
 out vec4 outColor;
 #define P_NAN uintBitsToFloat(0x7fc00000u)
 #define P_INF uintBitsToFloat(0x7f800000u)
@@ -65,11 +68,11 @@ vec3 p_hsl(float h, float s, float l) {
   float a = s * min(l, 1.0 - l);
   return l - a * clamp(min(k - 3.0, 9.0 - k), -1.0, 1.0);
 }
-vec4 p_over(vec4 dst, vec4 src) {
-  float a = src.a + dst.a * (1.0 - src.a);
-  if (a <= 0.0) return vec4(0.0);
-  return vec4((src.rgb * src.a + dst.rgb * dst.a * (1.0 - src.a)) / a, a);
-}
+vec3 p_blend_normal(vec3 dst, vec4 src) { return mix(dst, src.rgb, src.a); }
+vec3 p_blend_add(vec3 dst, vec4 src) { return min(vec3(1.0), dst + src.rgb * src.a); }
+vec3 p_blend_multiply(vec3 dst, vec4 src) { return mix(dst, dst * src.rgb, src.a); }
+vec3 p_blend_screen(vec3 dst, vec4 src) { return mix(dst, 1.0 - (1.0 - dst) * (1.0 - src.rgb), src.a); }
+vec3 p_blend_difference(vec3 dst, vec4 src) { return mix(dst, abs(dst - src.rgb), src.a); }
 vec2 c_mul(vec2 a, vec2 b) { return vec2(a.x * b.x - a.y * b.y, a.x * b.y + a.y * b.x); }
 vec2 c_div(vec2 a, vec2 b) { float d = dot(b, b); return vec2(a.x * b.x + a.y * b.y, a.y * b.x - a.x * b.y) / d; }
 vec2 c_exp(vec2 a) { return exp(a.x) * vec2(cos(a.y), sin(a.y)); }
@@ -207,7 +210,7 @@ class Generator {
           }
         }
         const faded = f.opacity === 1 ? color : `(${color} * vec4(1.0, 1.0, 1.0, ${lit(f.opacity)}))`;
-        return `  { ${decl} if (!(${nan})) acc = p_over(acc, ${faded}); }`;
+        return `  { ${decl} if (!(${nan})) acc = p_blend_${f.blend}(acc, ${faded}); }`;
       })
       .join('\n');
     return `${HEADER}
@@ -216,9 +219,9 @@ ${this.defs.join('\n')}
 void main() {
   float x = u_center.x + (gl_FragCoord.x - 0.5 * u_size.x) / u_scale;
   float y = u_center.y + (gl_FragCoord.y - 0.5 * u_size.y) / u_scale;
-  vec4 acc = vec4(0.0);
+  vec3 acc = u_bg;
 ${body}
-  outColor = vec4(acc.rgb * acc.a, acc.a);
+  outColor = vec4(acc, 1.0);
 }
 `;
   }

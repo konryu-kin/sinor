@@ -8,6 +8,7 @@ export interface GpuFrame {
   cy: number;
   scale: number; // デバイスピクセルあたり
   t: number;
+  bg: [number, number, number];
 }
 
 const VERTEX = `#version 300 es
@@ -54,6 +55,7 @@ export class ShaderRenderer {
     gl.uniform1f(this.uniforms.u_scale, f.scale);
     gl.uniform2f(this.uniforms.u_size, f.width, f.height);
     gl.uniform1f(this.uniforms.u_t, f.t);
+    gl.uniform3f(this.uniforms.u_bg, f.bg[0], f.bg[1], f.bg[2]);
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
     return this.canvas;
   }
@@ -86,6 +88,6 @@ export class ShaderRenderer {
     const loc = gl.getAttribLocation(prog, 'pos');
     gl.enableVertexAttribArray(loc);
     gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
-    for (const u of ['u_center', 'u_scale', 'u_size', 'u_t']) this.uniforms[u] = gl.getUniformLocation(prog, u);
+    for (const u of ['u_center', 'u_scale', 'u_size', 'u_t', 'u_bg']) this.uniforms[u] = gl.getUniformLocation(prog, u);
   }
 }
