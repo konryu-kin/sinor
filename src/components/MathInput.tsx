@@ -88,14 +88,25 @@ function inSubscript(before: string): boolean {
 }
 
 const GREEK_VAR_RE =
-  /\\(?:alpha|beta|gamma|delta|epsilon|zeta|eta|theta|iota|kappa|lambda|mu|nu|xi|rho|sigma|tau|upsilon|phi|chi|psi|omega)$/;
+  /^\\(?:alpha|beta|gamma|delta|epsilon|zeta|eta|theta|iota|kappa|lambda|mu|nu|xi|rho|sigma|tau|upsilon|phi|chi|psi|omega)$/;
 
-function autoSubscriptMode(before: string): 'new' | 'append' | null {
+const countCarets = (s: string) => (s.match(/\^/g) ?? []).length;
+
+function autoSubscriptMode(mf: MathfieldElement): 'new' | 'append' | null {
+  const pos = mf.position;
+  if (pos <= 0) return null;
+  const before = mf.getValue(0, pos, 'latex');
   if (!before || inSubscript(before)) return null;
+  const after = mf.getValue(pos, mf.lastOffset, 'latex');
+  // べき乗（x^{|} や x_1^{|}）の直後にいるときは添字にしない
+  if (countCarets(before) + countCarets(after) < countCarets(mf.value)) return null;
   if (/(?:_[0-9]|_\{[0-9]+\})$/.test(before)) return 'append';
+  // 1 つ前の原子が空なら、空の分数・平方根・括弧の先頭などにいるので添字にしない
+  const prevAtom = mf.getValue(pos - 1, pos, 'latex');
+  if (!prevAtom) return null;
   if (/\\operatorname\{atan\}$/.test(before)) return 'new';
-  if (GREEK_VAR_RE.test(before)) return 'new';
-  if (/(?<!\\[a-zA-Z]*)[a-zA-Z]$/.test(before)) return 'new';
+  if (GREEK_VAR_RE.test(prevAtom)) return 'new';
+  if (/^[a-zA-Z]$/.test(prevAtom)) return 'new';
   return null;
 }
 
@@ -374,8 +385,7 @@ function MathLine(props: LineProps) {
           mf.selectionIsCollapsed &&
           !mf.readOnly
         ) {
-          const before = mf.getValue(0, mf.position, 'latex');
-          const mode = autoSubscriptMode(before);
+          const mode = autoSubscriptMode(mf);
           if (mode === 'new') {
             e.preventDefault();
             e.stopPropagation();
