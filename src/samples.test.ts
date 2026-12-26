@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { buildProgram, computableRows, folderOf, PRELUDE, type Row } from './engine/program';
-import { PRELUDE_ROWS } from './project';
+import { newProject, PRELUDE_ROWS } from './project';
 import { sampleFile } from './samples';
 
 describe('サンプルのファイル', () => {
@@ -11,6 +11,17 @@ describe('サンプルのファイル', () => {
     const bad = file.rows
       .filter((r) => !r.kind)
       .map((r) => ({ latex: r.latex, result: program.results.get(r.id) }))
+      .filter((x) => !x.result || x.result.status === 'error' || x.result.status === 'unsupported');
+    expect(bad).toEqual([]);
+  });
+
+  it('初回起動時の main の式もエラーにならない', () => {
+    const proj = newProject();
+    const p = buildProgram(proj.files, 'main');
+    const main = proj.files.find((f) => f.name === 'main')!;
+    const bad = main.rows
+      .filter((r) => !r.kind)
+      .map((r) => ({ latex: r.latex, result: p.results.get(r.id) }))
       .filter((x) => !x.result || x.result.status === 'error' || x.result.status === 'unsupported');
     expect(bad).toEqual([]);
   });

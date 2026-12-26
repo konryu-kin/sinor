@@ -123,11 +123,6 @@ export function ExpressionList(props: Props) {
               }}
             >
               <span className="expr-index">{i + 1}</span>
-              {canStyle && (
-                <button className="expr-style" title="スタイル（色・線・点）" onClick={() => setStyling(styling === row.id ? null : row.id)}>
-                  ◐
-                </button>
-              )}
               {!props.readOnly && (folder || canEnter) && (
                 <button
                   className="expr-style"
@@ -152,17 +147,6 @@ export function ExpressionList(props: Props) {
             {row.kind === 'folder' ? (
               <>
                 <button
-                  className="folder-toggle"
-                  title={row.collapsed ? '開く' : '閉じる'}
-                  aria-label={row.collapsed ? `${label}のフォルダーを開く` : `${label}のフォルダーを閉じる`}
-                  aria-expanded={!row.collapsed}
-                  onClick={() => props.onToggleCollapsed(row.id)}
-                >
-                  <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true" style={{ transform: row.collapsed ? 'rotate(-90deg)' : undefined }}>
-                    <path d="M2.5 4 L6 7.5 L9.5 4" fill="none" stroke="currentColor" strokeWidth="1.6" />
-                  </svg>
-                </button>
-                <button
                   className={'folder-eye' + (row.hidden ? ' hidden' : '')}
                   title={row.hidden ? '中の式を表示する' : '中の式をまとめて非表示にする'}
                   aria-label={row.hidden ? `${label}のフォルダーの中を表示する` : `${label}のフォルダーの中を非表示にする`}
@@ -171,6 +155,17 @@ export function ExpressionList(props: Props) {
                 >
                   <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
                     <path d="M1.5 4 V12.5 H14.5 V5.5 H7.5 L6 4 Z" fill={row.hidden ? 'none' : 'currentColor'} stroke="currentColor" strokeWidth="1.3" strokeLinejoin="round" />
+                  </svg>
+                </button>
+                <button
+                  className="folder-toggle"
+                  title={row.collapsed ? '開く' : '閉じる'}
+                  aria-label={row.collapsed ? `${label}のフォルダーを開く` : `${label}のフォルダーを閉じる`}
+                  aria-expanded={!row.collapsed}
+                  onClick={() => props.onToggleCollapsed(row.id)}
+                >
+                  <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true" style={{ transform: row.collapsed ? 'rotate(-90deg)' : undefined }}>
+                    <path d="M2.5 4 L6 7.5 L9.5 4" fill="none" stroke="currentColor" strokeWidth="1.6" />
                   </svg>
                 </button>
                 <div className="expr-body">
@@ -221,8 +216,10 @@ export function ExpressionList(props: Props) {
                   result={result}
                   warning={warning}
                   visual={visual}
+                  folderHidden={!!folder?.hidden}
                   readOnly={props.readOnly}
                   onToggleHidden={() => props.onToggleHidden(row.id)}
+                  onOpenStyle={canStyle ? () => setStyling(styling === row.id ? null : row.id) : undefined}
                 />
                 <div className="expr-body">
                   <MathInput
@@ -440,6 +437,18 @@ function formatNumber(v: number): string {
   return String(parseFloat(v.toPrecision(12)));
 }
 
+// 明るい色（白・淡い黄など）は白地で見えにくいため相対輝度で判定する
+function isLightColor(hex: string): boolean {
+  const m = /^#([0-9a-f]{6})$/i.exec(hex.trim());
+  if (!m) return false;
+  const n = parseInt(m[1], 16);
+  const lin = (v: number) => {
+    const c = v / 255;
+    return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+  };
+  return 0.2126 * lin((n >> 16) & 255) + 0.7152 * lin((n >> 8) & 255) + 0.0722 * lin(n & 255) > 0.65;
+}
+
 // 行の解釈・描画種別に合わせて角丸バッジ（Soft Tinted）を描き分ける
 function RowBadge(p: {
   row: Row;
@@ -447,12 +456,24 @@ function RowBadge(p: {
   result?: RowResult;
   warning?: string;
   visual?: RowVisual;
+  folderHidden?: boolean;
   readOnly?: boolean;
   onToggleHidden: () => void;
+  onOpenStyle?: () => void;
 }) {
-  const { row, label, result, warning, visual, readOnly } = p;
+  const { row, label, result, warning, visual, folderHidden, readOnly, onOpenStyle } = p;
+  const pressTimer = useRef<number | null>(null);
+  const longPressed = useRef(false);
+  const clearPress = () => {
+    if (pressTimer.current !== null) {
+      window.clearTimeout(pressTimer.current);
+      pressTimer.current = null;
+    }
+  };
+  useEffect(() => clearPress, []);
+
   const isError = !!warning || result?.status === 'error';
-  const hidden = !!row.hidden;
+  const hidden = !!row.hidden || !!folderHidden;
   const style = resolveStyle(row.style);
 
   if (isError) {
@@ -541,14 +562,57 @@ function RowBadge(p: {
       break;
   }
 
+  const isLight =
+    visual !== 'color-multi' && visual !== 'color-alpha' && visual !== 'color-gray' && isLightColor(row.color);
+
+  const baseTitle =
+    folderHidden && !row.hidden
+      ? 'フォルダーが非表示です（クリックでこの行も非表示にする）'
+      : row.hidden
+        ? '表示する'
+        : '非表示にする';
+  const title = onOpenStyle ? `${baseTitle}（右クリック・長押しでスタイル）` : baseTitle;
+
   return (
     <button
-      className={['expr-badge', 'interactive', extraClass, hidden && 'hidden'].filter(Boolean).join(' ')}
+      className={['expr-badge', 'interactive', extraClass, isLight && 'light-color', hidden && 'hidden'].filter(Boolean).join(' ')}
       style={{ '--c': row.color } as React.CSSProperties}
-      title={hidden ? '表示する' : '非表示にする'}
-      aria-label={hidden ? `${label}を表示する` : `${label}を非表示にする`}
+      title={title}
+      aria-label={row.hidden ? `${label}を表示する` : `${label}を非表示にする`}
       disabled={readOnly}
-      onClick={p.onToggleHidden}
+      onContextMenu={
+        onOpenStyle
+          ? (e) => {
+              e.preventDefault();
+              clearPress();
+              onOpenStyle();
+            }
+          : undefined
+      }
+      onPointerDown={
+        onOpenStyle
+          ? (e) => {
+              if (e.button !== 0) return;
+              longPressed.current = false;
+              clearPress();
+              pressTimer.current = window.setTimeout(() => {
+                pressTimer.current = null;
+                longPressed.current = true;
+                onOpenStyle();
+              }, 400);
+            }
+          : undefined
+      }
+      onPointerUp={clearPress}
+      onPointerLeave={clearPress}
+      onPointerCancel={clearPress}
+      onClick={() => {
+        if (longPressed.current) {
+          longPressed.current = false;
+          return;
+        }
+        p.onToggleHidden();
+      }}
     >
       {inner}
     </button>
