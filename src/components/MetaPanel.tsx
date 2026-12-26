@@ -1,7 +1,7 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { Program } from '../engine/program';
 import type { RenderMode, RenderStats, View } from '../engine/renderer';
-import type { GraphStyle } from '../engine/style';
+import { DEFAULT_GRAPH_STYLE, type GraphStyle } from '../engine/style';
 import { compact, sci, timeOrder, type Throughput } from '../timeOrder';
 
 interface Props {
@@ -278,32 +278,132 @@ function ViewInputs({ view, onChange }: { view: View; onChange: (v: View) => voi
   );
 }
 
-// グラフ全体の表示設定（格子・軸・目盛り・背景）。グラフ上のオーバーレイに置く
+// グラフ全体の表示設定（格子・軸・目盛り・背景）。スタイル編集パネルと統一したポップオーバー UI
 export function GraphSettings({ graph, onChange }: { graph: GraphStyle; onChange: (g: GraphStyle) => void }) {
-  const toggle = (key: 'grid' | 'minorGrid' | 'axes' | 'labels', label: string) => (
-    <label className="gs-check">
-      <input type="checkbox" checked={graph[key]} onChange={(e) => onChange({ ...graph, [key]: e.target.checked })} />
-      {label}
-    </label>
+  const [open, setOpen] = useState(false);
+  const wrapRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const onDown = (e: PointerEvent) => {
+      if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) setOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOpen(false);
+    };
+    document.addEventListener('pointerdown', onDown, true);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('pointerdown', onDown, true);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [open]);
+
+  const anyGuide = graph.grid || graph.minorGrid || graph.axes || graph.labels;
+  const setAllGuides = (v: boolean) => onChange({ ...graph, grid: v, minorGrid: v, axes: v, labels: v });
+
+  const guideBtn = (key: 'grid' | 'minorGrid' | 'axes' | 'labels', label: string, icon: React.ReactNode) => (
+    <button
+      key={key}
+      type="button"
+      className={'sp-toggle gs-guide-btn' + (graph[key] ? ' active' : '')}
+      aria-pressed={graph[key]}
+      onClick={() => onChange({ ...graph, [key]: !graph[key] })}
+    >
+      {icon}
+      <span>{label}</span>
+    </button>
   );
+
+  const bgOpts: { value: GraphStyle['background']; label: string; chip: string }[] = [
+    { value: 'auto', label: '自動', chip: 'auto' },
+    { value: 'light', label: '白', chip: 'light' },
+    { value: 'dark', label: '黒', chip: 'dark' },
+  ];
+
   return (
-    <details className="graph-settings">
-      <summary>表示</summary>
-      <div className="gs-panel">
-        {toggle('grid', '格子')}
-        {toggle('minorGrid', '細かい格子')}
-        {toggle('axes', '軸')}
-        {toggle('labels', '目盛りの数値')}
-        <label className="gs-check">
-          背景
-          <select value={graph.background} onChange={(e) => onChange({ ...graph, background: e.target.value as GraphStyle['background'] })}>
-            <option value="auto">自動（画面に合わせる）</option>
-            <option value="light">白</option>
-            <option value="dark">黒</option>
-          </select>
-        </label>
-      </div>
-    </details>
+    <div className="graph-settings" ref={wrapRef}>
+      <button
+        type="button"
+        className={'gs-trigger' + (open ? ' active' : '')}
+        aria-expanded={open}
+        title="格子・軸・背景の表示設定"
+        onClick={() => setOpen((o) => !o)}
+      >
+        表示
+      </button>
+      {open && (
+        <div className="gs-panel" role="dialog" aria-label="表示設定">
+          <div className="sp-section">
+            <div className="gs-head">
+              <span className="sp-label">ガイド</span>
+              <button type="button" className="gs-all-btn" onClick={() => setAllGuides(!anyGuide)}>
+                {anyGuide ? 'すべてオフ' : 'すべてオン'}
+              </button>
+            </div>
+            <div className="gs-grid">
+              {guideBtn(
+                'grid',
+                '格子',
+                <svg width="13" height="13" viewBox="0 0 14 14" aria-hidden="true">
+                  <path d="M1 5H13M1 9H13M5 1V13M9 1V13" stroke="currentColor" strokeWidth="1.2" fill="none" />
+                </svg>,
+              )}
+              {guideBtn(
+                'minorGrid',
+                '細かい格子',
+                <svg width="13" height="13" viewBox="0 0 14 14" aria-hidden="true">
+                  <path d="M1 4H13M1 7H13M1 10H13M4 1V13M7 1V13M10 1V13" stroke="currentColor" strokeWidth="0.9" fill="none" opacity="0.85" />
+                </svg>,
+              )}
+              {guideBtn(
+                'axes',
+                '軸',
+                <svg width="13" height="13" viewBox="0 0 14 14" aria-hidden="true">
+                  <path d="M1 7H13M7 1V13" stroke="currentColor" strokeWidth="1.5" fill="none" />
+                </svg>,
+              )}
+              {guideBtn(
+                'labels',
+                '目盛り',
+                <svg width="13" height="13" viewBox="0 0 14 14" aria-hidden="true">
+                  <text x="1.5" y="10.5" fontSize="8.5" fontFamily="monospace" fill="currentColor">12</text>
+                </svg>,
+              )}
+            </div>
+          </div>
+
+          <div className="sp-section">
+            <div className="sp-head">
+              <span className="sp-label">背景</span>
+            </div>
+            <div className="sp-row">
+              {bgOpts.map((o) => (
+                <button
+                  key={o.value}
+                  type="button"
+                  className={'sp-toggle gs-bg-btn' + (graph.background === o.value ? ' active' : '')}
+                  aria-pressed={graph.background === o.value}
+                  onClick={() => onChange({ ...graph, background: o.value })}
+                >
+                  <span className={`gs-chip ${o.chip}`} aria-hidden="true" />
+                  <span>{o.label}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="sp-footer">
+            <button type="button" onClick={() => onChange({ ...DEFAULT_GRAPH_STYLE, colorMode: graph.colorMode })}>
+              デフォルトに戻す
+            </button>
+            <button type="button" onClick={() => setOpen(false)}>
+              閉じる
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
   );
 }
 

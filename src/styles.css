@@ -849,58 +849,90 @@ math-field:focus-within::part(virtual-keyboard-toggle) {
   border-color: var(--accent);
 }
 
-/* グラフの表示設定 */
+/* グラフの表示設定（スタイル編集パネルと統一したポップオーバー） */
 .graph-settings {
   position: relative;
   font-size: 12px;
 }
 
-.graph-settings summary {
-  list-style: none;
-  cursor: pointer;
-  background: var(--bg);
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  padding: 4px 8px;
-}
-
-.graph-settings summary::-webkit-details-marker {
-  display: none;
+.gs-trigger.active {
+  border-color: var(--accent) !important;
+  color: var(--accent-text) !important;
 }
 
 .gs-panel {
   position: absolute;
-  top: calc(100% + 4px);
+  top: calc(100% + 6px);
   left: 0;
-  z-index: 10;
+  z-index: 30;
+  width: 248px;
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding: 10px 12px;
+  gap: 12px;
+  padding: 12px;
   background: var(--bg);
   border: 1px solid var(--border);
-  border-radius: 8px;
-  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.15);
+  border-radius: 10px;
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.18);
+  font-size: 12px;
+}
+
+.gs-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.gs-all-btn {
+  border: none !important;
+  background: none !important;
+  padding: 0 !important;
+  height: auto !important;
+  font-size: 11px;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.gs-all-btn:hover {
+  color: var(--accent-text);
+}
+
+.gs-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+
+.gs-guide-btn,
+.gs-bg-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: auto !important;
+  padding: 5px 8px !important;
   white-space: nowrap;
 }
 
-.graph-tools .graph-settings summary {
-  height: 28px;
-  padding: 0 10px;
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
+.gs-chip {
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  border: 1px solid rgba(128, 128, 128, 0.45);
+  flex-shrink: 0;
 }
 
-.graph-tools .graph-settings summary:hover {
-  border-color: var(--accent);
+.gs-chip.light {
+  background: #ffffff;
 }
 
-.gs-check {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  color: var(--text) !important;
+.gs-chip.dark {
+  background: #1b1e26;
+}
+
+.gs-chip.auto {
+  background: linear-gradient(135deg, #ffffff 50%, #1b1e26 50%);
 }
 
 /* 行のスタイル */
@@ -1361,7 +1393,8 @@ body.resizing-y * {
   opacity: 1;
 }
 
-.graph-tools button {
+.graph-tools > button,
+.graph-tools .gs-trigger {
   background: var(--bg);
   border: 1px solid var(--border);
   border-radius: 6px;
@@ -1371,7 +1404,8 @@ body.resizing-y * {
   cursor: pointer;
 }
 
-.graph-tools button:hover {
+.graph-tools > button:hover,
+.graph-tools .gs-trigger:hover {
   border-color: var(--accent);
 }
 
@@ -1874,13 +1908,6 @@ body.resizing-y * {
   font-family: var(--sans);
   font-size: 11.5px;
   color: var(--error);
-}
-
-/* メタ情報の中で開く表示設定は、スクロールの中で切れないようにその場に広げる */
-.gs-panel {
-  position: static;
-  margin-top: 6px;
-  box-shadow: none;
 }
 
 /* グラフだけの表示 */
