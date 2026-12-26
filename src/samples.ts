@@ -15,7 +15,7 @@ const ITEMS: Item[] = [
   {
     note:
       'photon のサンプルです。話題ごとのフォルダーを開き、フォルダーのアイコンを押すと中の式が表示されます。' +
-      '数式は純粋な値・点・関数として書き、色や音などの解釈は行の下のプルダウンから切り替えます。',
+      '左のアイコンはクリックで表示切替、右クリックまたは長押しでスタイル（色・線・点）を変えられます。',
   },
 
   { folder: '1. 関数のグラフ', shown: true },
@@ -69,9 +69,11 @@ const ITEMS: Item[] = [
   { expr: '\\left(3\\cos t,2\\sin3t\\right)\\operatorname{for}0\\le t\\le2\\pi' },
 
   { folder: '6. where と for（式内改行）' },
-  { note: 'Shift+Enter で式の中を改行して where や for を続けられます。where はその式の中だけの定義で、複数段に分けて書けます。for はリストの値ごとにくり返して描きます。' },
+  { note: 'Shift+Enter で式の中を改行して where や for を続けられます。下の段が上の段を補足する向きで書き、同じ行のカンマ区切りは並列に扱われます。' },
   { expr: 'y=a\\sin\\left(bx\\right)\n\\operatorname{where}a=2,b=k+1\n\\operatorname{where}k=2' },
   { expr: 'y=\\frac{x}{k}+k\n\\operatorname{for}k=\\left[1...4\\right]' },
+  { expr: '\\left(i,j\\right)\n\\operatorname{for}i=\\left[1...j\\right]\n\\operatorname{for}j=\\left[1...4\\right]' },
+  { expr: '\\left(r\\cos a,r\\sin a\\right)\n\\operatorname{where}r=2+0.5\\cos\\left(5a\\right)\n\\operatorname{for}0\\le a\\le2\\pi' },
 
   { folder: '7. ∑・∫・微分' },
   { note: '∑ と ∏ は整数の範囲で足し上げ・掛け合わせ、∫ は数値積分、d/dx は数値微分です。' },
@@ -100,9 +102,10 @@ const ITEMS: Item[] = [
   { expr: '\\left|m_{30}\\left(x+iy\\right)\\right|\\le2' },
 
   { folder: '11. 時間 t と音' },
-  { note: '▶ 再生 で t が進みます。行の下の解釈を「音」にすると、数値（周波数）や 2 次元の点（周波数, 音量）を音として鳴らせます（このフォルダーを表示して再生すると鳴ります）。' },
+  { note: '▶ 再生 で t が進みます。媒介変数の範囲に t を使うこともできます。行の下の解釈を「音」にすると、数値（周波数）や 2 次元の点（周波数, 音量）を音として鳴らせます（このフォルダーを表示して再生すると鳴ります）。' },
   { expr: 'y=\\sin\\left(x+t\\right)' },
   { expr: '\\left(2\\cos t,2\\sin t\\right)' },
+  { expr: '\\left(\\cos a,\\sin a\\right)\n\\operatorname{for}0\\le a\\le t' },
   { expr: '\\left(220+110\\sin t,0.2\\right)', interpret: 'tone' },
 
   { folder: '12. 標準ライブラリと import' },
