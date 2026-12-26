@@ -855,6 +855,14 @@ describe('MathLive が実際に出す書き方', () => {
     expect(value('\\sqrt9+\\sqrt[3]8')).toBe(5);
     expect(evalAt(1, 'y=x+\\frac12')).toBe(1.5);
   });
+
+  it('立体の d（\\differentialD・\\mathrm{d}）も微分と積分で使える', () => {
+    expect(evalAt(2, 'y=\\frac{d}{\\differentialD x}x^{2}')).toBeCloseTo(4, 5);
+    expect(evalAt(2, 'y=\\frac{\\differentialD}{\\differentialD x}x^{3}')).toBeCloseTo(12, 4);
+    expect(evalAt(2, 'y=\\frac{\\mathrm{d}}{\\mathrm{d}x}x^{2}')).toBeCloseTo(4, 5);
+    expect(value('\\int_{0}^{2}x\\differentialD x')).toBeCloseTo(2, 5);
+    expect(value('\\int_{0}^{2}x\\mathrm{d}x')).toBeCloseTo(2, 5);
+  });
 });
 
 describe('ファイル分割', () => {

@@ -49,6 +49,27 @@ const ROMAN = /^\\(?:operatorname|mathrm)\{(?:\\mathrm\{([a-zA-Z]+)\}|([a-zA-Z]+
 // 文章モードで打った文字の並び（\text{speeds}）
 const TEXT_WORD = /^\\text\{([a-zA-Z]+)\}$/;
 
+// 微分 \frac{d}{\differentialD x} や \frac{d}{dx}、積分 \int_{a}^{b} ... ds の d を立体（\differentialD）にそろえる
+function normalizeDifferentialD(latex: string): string {
+  let out = latex.replace(
+    /\\([dt]?frac)\{d(\^[0-9]|\^\{[0-9]+\})?\}\{(?:\\differentialD\s*|\\mathrm\{d\}|d)([a-zA-Z]|\\[a-zA-Z]+)(\^[0-9]|\^\{[0-9]+\})?\}/g,
+    (m, frac, n1 = '', v, n2 = '') => {
+      if (n1 !== n2) return m;
+      return `\\${frac}{\\differentialD${n1}}{\\differentialD ${v}${n2}}`;
+    },
+  );
+  if (out.includes('\\int')) {
+    out = out.replace(
+      /(\\int(?:\s*_(?:\{[^{}]*\}|.)\s*\^(?:\{[^{}]*\}|.)|\s*\^(?:\{[^{}]*\}|.)\s*_(?:\{[^{}]*\}|.))[^]*?)(?<!\\[a-zA-Z]*)(?:\\mathrm\{d\}|d)([a-zA-Z]|\\(?:alpha|beta|gamma|delta|epsilon|zeta|eta|theta|iota|kappa|lambda|mu|nu|xi|rho|sigma|tau|upsilon|phi|chi|psi|omega))(?=$|[\s)\]},:=<>\\]|\\(?:right|operatorname|text))/g,
+      (m, head, v) => {
+        if (/\\(?:operatorname|mathrm|text)\{[a-zA-Z]*$/.test(head)) return m;
+        return `${head}\\differentialD ${v}`;
+      },
+    );
+  }
+  return out;
+}
+
 // 「"」を押したとき。
 //   1回目: 文章モードにする（打った文字は立体のまま、定義済みの名前への自動変換も起きない）
 //   2回目: 数式に戻り、1回目からあいだに打った文字をローマン体の名前 \operatorname{…} にする
@@ -265,7 +286,17 @@ function MathLine(props: LineProps) {
     const mf = new MathfieldElement();
     mf.value = latest.current.value;
     mf.mathVirtualKeyboardPolicy = 'manual';
-    mf.addEventListener('input', () => latest.current.onChange(mf.value));
+    mf.addEventListener('input', () => {
+      const normalized = normalizeDifferentialD(mf.value);
+      if (normalized !== mf.value) {
+        const prevPos = mf.position;
+        const prevLast = mf.lastOffset;
+        mf.value = normalized;
+        const delta = mf.lastOffset - prevLast;
+        mf.position = Math.max(0, Math.min(prevPos + delta, mf.lastOffset));
+      }
+      latest.current.onChange(mf.value);
+    });
     mf.addEventListener('focus', () => latest.current.onFocus());
     // MathLive 内で上下に移動できる場所（分数の分子/分母、指数・添字、積分の区間、cases など）が
     // もうないときだけ move-out が発火するので、そのタイミングで隣の段・行へ移る

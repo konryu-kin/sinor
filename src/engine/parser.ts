@@ -674,12 +674,12 @@ class Parser {
 
   // ---- 積分・微分の「d」 ----
 
-  // 次が dx（\mathrm{d}x）なら、その変数名と長さ
+  // 次が dx（\differentialD x・\mathrm{d}x・\partial x）なら、その変数名と長さ
   private differentialAt(offset: number): { v: string; len: number } | null {
     const varName = (t: Token | undefined) =>
       t && t.t === 'id' ? t.v : t && t.t === 'cmd' && GREEK.has(t.v) ? t.v : null;
     const t = this.peek(offset);
-    if ((t.t === 'id' && t.v === 'd') || (t.t === 'cmd' && t.v === 'partial')) {
+    if ((t.t === 'id' && t.v === 'd') || (t.t === 'cmd' && (t.v === 'partial' || t.v === 'differentialD' || t.v === 'dd'))) {
       const v = varName(this.peek(offset + 1));
       return v ? { v, len: 2 } : null;
     }
@@ -753,7 +753,7 @@ class Parser {
     };
     const isD = () => {
       const t = this.peek();
-      if ((t.t === 'id' && t.v === 'd') || (t.t === 'cmd' && t.v === 'partial')) {
+      if ((t.t === 'id' && t.v === 'd') || (t.t === 'cmd' && (t.v === 'partial' || t.v === 'differentialD' || t.v === 'dd'))) {
         this.next();
         return true;
       }
