@@ -165,7 +165,7 @@ export type Plot =
 // 色マッピング（x, y を含む式、または定数・t の式を色として解釈したもの）
 export interface ColorField {
   rowId: string;
-  dims: 1 | 2 | 3;
+  dims: 1 | 2 | 3 | 4;
   space: ColorSpace;
   fns: Evaluator[];
   // 複素数の色マッピング（領域彩色）なら、(実部, 虚部) をまとめて返す関数
@@ -1244,8 +1244,15 @@ function resolveInterpret(
     options.push({ id: 'color-hsl', label: '色: (H, S, L)' });
     if (!hasXY && !hasT) options.push({ id: 'value', label: '値のみ' });
     def = hasXY ? 'color-rgb' : 'point';
+  } else if (dim === 4) {
+    if (!hasXY) options.push({ id: 'point', label: '4 次元の点' });
+    options.push({ id: 'color-rgb', label: '色: (R, G, B, A)' });
+    options.push({ id: 'color-hsv', label: '色: (H, S, V, A)' });
+    options.push({ id: 'color-hsl', label: '色: (H, S, L, A)' });
+    if (!hasXY && !hasT) options.push({ id: 'value', label: '値のみ' });
+    def = hasXY ? 'color-rgb' : 'point';
   } else {
-    if (hasXY) throw new CompileError('色マッピングの成分は 3 つまでです');
+    if (hasXY) throw new CompileError('色マッピングの成分は 4 つまでです');
     options.push({ id: 'point', label: `${dim} 次元の点` });
     if (!hasT) options.push({ id: 'value', label: '値のみ' });
     def = 'point';
@@ -1452,7 +1459,7 @@ function addField(program: Program, row: Row, compiled: Compiled, node: Node, de
   if (row.hidden) return;
   const field: ColorField & { node: Node } = {
     rowId: row.id,
-    dims: compiled.fns.length as 1 | 2 | 3,
+    dims: compiled.fns.length as 1 | 2 | 3 | 4,
     space,
     complex: compiled.pair,
     fns: compiled.fns,

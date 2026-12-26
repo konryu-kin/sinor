@@ -322,6 +322,7 @@ const hslToRgb = (h0: number, s0: number, l0: number): [number, number, number] 
 
 // 色空間に応じて式の値を [R, G, B, A]（各 0〜1）に変換する
 export function fieldColor(space: ColorSpace, v: number[], rgb: [number, number, number]): [number, number, number, number] {
+  const a = v.length >= 4 ? clamp01(v[3]) : 1;
   switch (space) {
     case 'alpha':
       return [rgb[0], rgb[1], rgb[2], clamp01(v[0])];
@@ -332,11 +333,11 @@ export function fieldColor(space: ColorSpace, v: number[], rgb: [number, number,
     case 'hv':
       return [...hsvToRgb(v[0], 1, v[1]), 1];
     case 'hsv':
-      return [...hsvToRgb(v[0], v[1], v[2]), 1];
+      return [...hsvToRgb(v[0], v[1], v[2]), a];
     case 'hsl':
-      return [...hslToRgb(v[0], v[1], v[2]), 1];
+      return [...hslToRgb(v[0], v[1], v[2]), a];
     default:
-      return [clamp01(v[0]), clamp01(v[1]), clamp01(v[2]), 1];
+      return [clamp01(v[0]), clamp01(v[1]), clamp01(v[2]), a];
   }
 }
 

@@ -50,7 +50,96 @@ const CMD_TO_SYM: Record<string, string> = {
 // 読み飛ばすだけのコマンド（空白や大きさ指定）
 const IGNORED_CMDS = new Set(['displaystyle', 'textstyle', 'quad', 'qquad', 'big', 'Big', 'bigg', 'Bigg', 'limits', 'nolimits']);
 
-export function tokenize(src: string): Token[] {
+// MathLive が出力する TeX の省略記法（\frac12, \frac{y}2, \frac\pi2, \sqrt2 など）を
+// 中括弧つきの形（\frac{1}{2}, \frac{y}{2}, \frac{\pi}{2}, \sqrt{2}）にそろえる
+function expandTexArgs(src: string): string {
+  if (!/\\(?:[dt]?frac|sqrt|overline|bar)(?![a-zA-Z])/.test(src)) return src;
+  let out = '';
+  let i = 0;
+
+  const skipWs = () => {
+    while (i < src.length && /\s/.test(src[i])) i++;
+  };
+
+  // 対応する括弧 open..close までを読み、中身も再帰的に展開する
+  const readBalanced = (open: string, close: string): string => {
+    const start = i;
+    let depth = 0;
+    while (i < src.length) {
+      const ch = src[i];
+      if (ch === '\\' && i + 1 < src.length) {
+        i += 2;
+        continue;
+      }
+      if (ch === open) depth++;
+      else if (ch === close) {
+        depth--;
+        i++;
+        if (depth === 0) return open + expandTexArgs(src.slice(start + 1, i - 1)) + close;
+        continue;
+      }
+      i++;
+    }
+    return src.slice(start);
+  };
+
+  // TeX の必須引数 1 つ（{...} または 1 コマンドまたは 1 文字）を必ず {...} の形で読む
+  const readArg = (): string => {
+    skipWs();
+    if (i >= src.length) return '';
+    if (src[i] === '{') return readBalanced('{', '}');
+    if (src[i] === '\\') {
+      const m = /^\\(?:[a-zA-Z]+|.)/.exec(src.slice(i));
+      if (m) {
+        i += m[0].length;
+        return `{${m[0]}}`;
+      }
+    }
+    const ch = src[i++];
+    return `{${ch}}`;
+  };
+
+  while (i < src.length) {
+    if (src[i] === '\\') {
+      const m = /^\\([a-zA-Z]+)/.exec(src.slice(i));
+      if (m) {
+        const name = m[1];
+        if (name === 'frac' || name === 'dfrac' || name === 'tfrac') {
+          i += m[0].length;
+          out += `\\${name}` + readArg() + readArg();
+          continue;
+        }
+        if (name === 'sqrt') {
+          i += m[0].length;
+          let opt = '';
+          const save = i;
+          skipWs();
+          if (src[i] === '[') opt = readBalanced('[', ']');
+          else i = save;
+          out += `\\sqrt${opt}` + readArg();
+          continue;
+        }
+        if (name === 'overline' || name === 'bar') {
+          i += m[0].length;
+          out += `\\${name}` + readArg();
+          continue;
+        }
+        out += m[0];
+        i += m[0].length;
+        continue;
+      }
+      // エスケープ記号（\{ など）はそのまま2文字進める
+      out += src.slice(i, i + 2);
+      i += 2;
+      continue;
+    }
+    out += src[i++];
+  }
+  return out;
+}
+
+export function tokenize(raw: string): Token[] {
+  const src = expandTexArgs(raw);
   const out: Token[] = [];
   let i = 0;
   // \left / \right の直後の区切り文字を特別扱いするためのフラグ

@@ -182,9 +182,10 @@ class Generator {
           nan = `isnan(v${i}.x) || isnan(v${i}.y)`;
           color = `vec4(p_domain(v${i}), 1.0)`;
         } else {
-          if (vs.length > 3) throw new GlslUnsupported('色マッピングの成分は 3 つまでです');
+          if (vs.length > 4) throw new GlslUnsupported('色マッピングの成分は 4 つまでです');
           decl = vs.map((v, k) => `float v${i}_${k} = ${v};`).join(' ');
           nan = vs.map((_, k) => `isnan(v${i}_${k})`).join(' || ');
+          const a = vs.length >= 4 ? `clamp(v${i}_3, 0.0, 1.0)` : '1.0';
           switch (f.space) {
             case 'alpha':
               color = `vec4(${f.rgb.map(lit).join(', ')}, clamp(v${i}_0, 0.0, 1.0))`;
@@ -196,13 +197,13 @@ class Generator {
               color = `vec4(p_hsv(fract(v${i}_0), 1.0, clamp(v${i}_1, 0.0, 1.0)), 1.0)`;
               break;
             case 'hsv':
-              color = `vec4(p_hsv(fract(v${i}_0), clamp(v${i}_1, 0.0, 1.0), clamp(v${i}_2, 0.0, 1.0)), 1.0)`;
+              color = `vec4(p_hsv(fract(v${i}_0), clamp(v${i}_1, 0.0, 1.0), clamp(v${i}_2, 0.0, 1.0)), ${a})`;
               break;
             case 'hsl':
-              color = `vec4(p_hsl(fract(v${i}_0), clamp(v${i}_1, 0.0, 1.0), clamp(v${i}_2, 0.0, 1.0)), 1.0)`;
+              color = `vec4(p_hsl(fract(v${i}_0), clamp(v${i}_1, 0.0, 1.0), clamp(v${i}_2, 0.0, 1.0)), ${a})`;
               break;
             default:
-              color = `vec4(clamp(vec3(v${i}_0, v${i}_1, v${i}_2), 0.0, 1.0), 1.0)`;
+              color = `vec4(clamp(vec3(v${i}_0, v${i}_1, v${i}_2), 0.0, 1.0), ${a})`;
           }
         }
         const faded = f.opacity === 1 ? color : `(${color} * vec4(1.0, 1.0, 1.0, ${lit(f.opacity)}))`;

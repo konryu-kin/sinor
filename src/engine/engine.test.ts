@@ -705,6 +705,27 @@ describe('色マッピング', () => {
     expect(p.shader).toContain('? 0.0 : P_NAN');
     expect(p.shader).not.toContain('(0.0 *');
   });
+
+  it('4次元点は (R,G,B,A) / (H,S,V,A) / (H,S,L,A) として解釈でき GPU でも描ける', () => {
+    const p = build('(0.2,0.5,0.8,0.5\\sin(x)+0.5)');
+    expect(p.fields.length).toBe(1);
+    expect(p.fields[0].dims).toBe(4);
+    expect(p.fields[0].space).toBe('rgb');
+    expect(p.results.get('0')).toMatchObject({ status: 'plot', message: '色: (R, G, B, A)' });
+    expect(p.shaderError).toBeNull();
+    expect(p.shader).toContain('clamp(v0_3, 0.0, 1.0)');
+
+    // 定数の4次元点も HSVA として色解釈できる
+    const p2 = buildProgram(
+      [{ name: 'main', rows: [{ id: 'r1', latex: '(0.5,0.8,0.9,0.4)', color: '#000', interpret: 'color-hsv' }] }],
+      'main',
+    );
+    expect(p2.fields.length).toBe(1);
+    expect(p2.fields[0]).toMatchObject({ dims: 4, space: 'hsv' });
+    expect(p2.results.get('r1')).toMatchObject({ status: 'plot', message: '色: (H, S, V, A)' });
+    expect(p2.shader).toContain('p_hsv');
+    expect(p2.shader).toContain('clamp(v0_3, 0.0, 1.0)');
+  });
 });
 
 describe('時間・音・解釈の切り替え', () => {
@@ -824,6 +845,15 @@ describe('MathLive が実際に出す書き方', () => {
 
   it('閉じていない \\lbrace', () => {
     expect(evalAt(-1, 'y=\\lbrace x<0:1,2')).toBe(1);
+  });
+
+  it('中括弧を省いた \\frac12 や \\sqrt2 も読める', () => {
+    expect(value('\\frac12')).toBe(0.5);
+    expect(value('\\frac{1}2+\\frac1{4}')).toBe(0.75);
+    expect(value('\\frac\\pi2')).toBeCloseTo(Math.PI / 2);
+    expect(value('\\frac{\\frac12}2')).toBe(0.25);
+    expect(value('\\sqrt9+\\sqrt[3]8')).toBe(5);
+    expect(evalAt(1, 'y=x+\\frac12')).toBe(1.5);
   });
 });
 
