@@ -644,36 +644,42 @@ ${body}
     exprs.forEach((expr, i) => {
       const rel = conds[i].rel;
       lines.push(`  float g${i} = ${expr};`);
+      const vExpr = rel === '=' && eps > 0 ? `${lit(eps)} - abs(g${i})` : rel === '=' ? `g${i}` : `g${i} + ${lit(eps)}`;
+      lines.push(`  float v${i} = ${vExpr};`);
       lines.push(`  float gr${i} = length(vec2(dFdx(g${i}), dFdy(g${i})));`);
+      // 2×2 ピクセルブロック内で符号が実際に反転しているか（指数爆発する外側での誤判定を防ぐ）
+      lines.push(`  float sg${i} = isnan(v${i}) ? 0.0 : (v${i} >= 0.0 ? 1.0 : -1.0);`);
+      lines.push(`  bool cross${i} = (abs(dFdx(sg${i})) + abs(dFdy(sg${i}))) > 0.0;`);
       lines.push(`  bool okGr${i} = !isnan(gr${i}) && !isinf(gr${i}) && gr${i} > 1e-12;`);
+      lines.push(`  bool explode${i} = !cross${i} && gr${i} > 12.0 * max(1e-6, abs(v${i}));`);
       lines.push(`  float fill${i} = 0.0;`);
       lines.push(`  float line${i} = 0.0;`);
       lines.push(`  if (!isnan(g${i})) {`);
       if (rel === '=' && eps === 0) {
-        lines.push(`    if (!isinf(g${i}) && okGr${i}) {`);
-        lines.push(`      float d = abs(g${i}) / gr${i};`);
+        lines.push(`    if (!isinf(g${i}) && okGr${i} && !explode${i}) {`);
+        lines.push(`      float d = abs(v${i}) / gr${i};`);
         lines.push(`      line${i} = smoothstep(halfW + 0.65, max(0.0, halfW - 0.65), d);`);
-        lines.push(`    } else if (g${i} == 0.0) { line${i} = 1.0; }`);
+        lines.push(`    } else if (v${i} == 0.0) { line${i} = 1.0; }`);
         lines.push(`    fill${i} = 1.0;`);
       } else if (rel === '=') {
         // 許容誤差つき等式: |g| <= eps の帯
-        lines.push(`    float v = ${lit(eps)} - abs(g${i});`);
         lines.push(`    if (isinf(g${i})) { fill${i} = 0.0; }`);
-        lines.push(`    else if (okGr${i}) { fill${i} = smoothstep(-0.65, 0.65, v / gr${i}); }`);
-        lines.push(`    else { fill${i} = v >= 0.0 ? 1.0 : 0.0; }`);
+        lines.push(`    else if (cross${i} && okGr${i}) { fill${i} = smoothstep(-0.65, 0.65, v${i} / gr${i}); }`);
+        lines.push(`    else { fill${i} = v${i} >= 0.0 ? 1.0 : 0.0; }`);
       } else {
         // 不等式: g + eps >= 0（または > 0）
-        lines.push(`    float v = g${i} + ${lit(eps)};`);
         lines.push(`    if (isinf(g${i})) { fill${i} = g${i} > 0.0 ? 1.0 : 0.0; }`);
-        lines.push(`    else if (okGr${i}) {`);
-        lines.push(`      fill${i} = smoothstep(-0.65, 0.65, v / gr${i});`);
+        lines.push(`    else {`);
+        lines.push(`      fill${i} = (cross${i} && okGr${i}) ? smoothstep(-0.65, 0.65, v${i} / gr${i}) : (${rel === '>' ? `v${i} > 0.0` : `v${i} >= 0.0`} ? 1.0 : 0.0);`);
         // '>'（厳密不等式）は破線なので境界線は描かず塗りだけ、'>=' は境界線も描く
         if (rel === '>=') {
-          lines.push(`      line${i} = smoothstep(halfW + 0.65, max(0.0, halfW - 0.65), abs(v) / gr${i});`);
+          lines.push(`      if (cross${i}) {`);
+          lines.push(`        if (okGr${i}) { line${i} = smoothstep(halfW + 0.65, max(0.0, halfW - 0.65), abs(v${i}) / gr${i}); }`);
+          lines.push(`        else if (v${i} >= 0.0) { line${i} = 1.0; }`);
+          lines.push(`      } else if (halfW > 1.25 && okGr${i} && gr${i} <= abs(v${i})) {`);
+          lines.push(`        line${i} = smoothstep(halfW + 0.65, max(0.0, halfW - 0.65), abs(v${i}) / gr${i});`);
+          lines.push(`      } else if (v${i} == 0.0) { line${i} = 1.0; }`);
         }
-        lines.push(`    } else {`);
-        lines.push(`      fill${i} = ${rel === '>' ? 'v > 0.0' : 'v >= 0.0'} ? 1.0 : 0.0;`);
-        if (rel === '>=') lines.push(`      if (v == 0.0) line${i} = 1.0;`);
         lines.push(`    }`);
       }
       lines.push(`  }`);
