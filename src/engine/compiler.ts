@@ -472,7 +472,50 @@ export class Compiler {
     if (this.varsInProgress.has(name)) throw new CompileError(`"${name}" の定義が循環しています`);
     this.varsInProgress.add(name);
     try {
-      const c = this.compile(this.vars.get(name)!.body, []);
+      const body = this.vars.get(name)!.body;
+      const raw = this.compile(body, []);
+      const deps = this.dependencies(body, []);
+      let c = raw;
+      // x, y に依存しない変数（定数または t のみの式）は、同じ clock.t のあいだ値を 1 回だけ計算して使い回す
+      if (!deps.has('x') && !deps.has('y')) {
+        if (raw.pair) {
+          const pairFn = raw.pair;
+          let lastT = NaN;
+          let lastVal: [number, number] = [NaN, NaN];
+          const evalPair = (): [number, number] => {
+            const t = clock.t;
+            if (t !== lastT) {
+              lastVal = pairFn(NaN, NaN, NO_ARGS);
+              lastT = t;
+            }
+            return lastVal;
+          };
+          c = {
+            fns: [() => evalPair()[0], () => evalPair()[1]],
+            pair: () => evalPair(),
+            cost: 1,
+          };
+        } else {
+          const srcFns = raw.fns;
+          const dim = srcFns.length;
+          let lastT = NaN;
+          const lastVals = new Array<number>(dim);
+          const sync = () => {
+            const t = clock.t;
+            if (t !== lastT) {
+              for (let i = 0; i < dim; i++) lastVals[i] = srcFns[i](NaN, NaN, NO_ARGS);
+              lastT = t;
+            }
+          };
+          c = {
+            fns: srcFns.map((_, i) => () => {
+              sync();
+              return lastVals[i];
+            }),
+            cost: 1,
+          };
+        }
+      }
       this.varCache.set(name, c);
       return c;
     } finally {

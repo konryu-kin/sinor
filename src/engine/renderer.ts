@@ -429,59 +429,156 @@ function drawGrid(
 // 画面外へ極端に飛んだ座標を Canvas が扱える範囲に収める
 const clampPx = (v: number, size: number) => Math.min(Math.max(v, -size * 10), size * 11);
 
-// y = f(x): 横方向に step ピクセルごとに評価して線でつなぐ
-function drawExplicitY(ctx: Ctx2D, w: number, h: number, view: View, plot: ExplicitPlot, step: number): number {
+// y = f(x) / x = g(y) の共通の適応的サンプリング描画。
+// なだらかな区間は粗く飛ばし、曲がりや高周波の振動（sin(x²) 等）・定義域の境界だけサブピクセル精度まで細分化する
+function drawExplicit(
+  ctx: Ctx2D,
+  span: number,
+  cross: number,
+  plot: ExplicitPlot,
+  step: number,
+  evalCross: (u: number) => number,
+  horizontal: boolean,
+): number {
   if (plot.style.lineHidden || plot.style.width <= 0 || plot.style.opacity <= 0) return 0;
-  const f = plot.fn;
-  const noArgs: number[] = [];
+  const base = Math.max(step * 4, 4);
+  const tol = Math.max(step, 0.5) * 0.45;
+  const maxDepth = step > 1.5 ? 3 : 5; // 4px / 2^5 = 0.125px（最大 8 点/px）
+  const sampleCap = step > 1.5 ? 6000 : 20000;
+  const poleCut = Math.max(step, 1);
+  let samples = 0;
+
+  type Pt = { u: number; v: number; ok: boolean };
+  const sample = (u: number): Pt => {
+    samples++;
+    const v = evalCross(u);
+    return Number.isFinite(v) ? { u, v, ok: true } : { u, v: NaN, ok: false };
+  };
+
+  const offscreen = (a: Pt, b: Pt) => {
+    if (!a.ok || !b.ok) return false;
+    const m = 64;
+    return (a.v < -m && b.v < -m) || (a.v > cross + m && b.v > cross + m);
+  };
+
+  const pts: Pt[] = [];
+  const subdivide = (a: Pt, b: Pt, depth: number) => {
+    if (depth >= maxDepth || samples >= sampleCap || offscreen(a, b)) {
+      pts.push(b);
+      return;
+    }
+    const du = b.u - a.u;
+    if (!a.ok && !b.ok) {
+      if (depth >= 2) {
+        pts.push(b);
+        return;
+      }
+      const mid = sample((a.u + b.u) * 0.5);
+      if (mid.ok) {
+        subdivide(a, mid, depth + 1);
+        subdivide(mid, b, depth + 1);
+      } else {
+        pts.push(b);
+      }
+      return;
+    }
+    if (a.ok && b.ok) {
+      const dv = Math.abs(b.v - a.v);
+      // 1px 以下まで詰めてなお画面サイズ以上跳ぶなら漸近線（tan x など）とみなして打ち切る
+      if (dv > cross && du <= poleCut) {
+        pts.push(b);
+        return;
+      }
+      // すでにサブピクセルで変化も小さければ十分
+      if (du <= step && dv <= tol) {
+        pts.push(b);
+        return;
+      }
+    }
+    const mid = sample((a.u + b.u) * 0.5);
+    let needMore = !a.ok || !b.ok || !mid.ok;
+    if (!needMore) {
+      const dv = Math.abs(b.v - a.v);
+      const linMid = (a.v + b.v) * 0.5;
+      const err = Math.abs(mid.v - linMid);
+      // 点列の直線からのズレが大きいか、急峻に変化している区間を細分化する
+      needMore = err > tol || (dv > Math.max(step * 2, 2) && du > step * 0.5);
+    }
+    if (needMore) {
+      subdivide(a, mid, depth + 1);
+      subdivide(mid, b, depth + 1);
+    } else {
+      pts.push(mid, b);
+    }
+  };
+
+  let prev = sample(0);
+  pts.push(prev);
+  for (let u = base; u <= span + base; u += base) {
+    const cur = sample(Math.min(u, span));
+    subdivide(prev, cur, 0);
+    prev = cur;
+    if (u >= span) break;
+  }
+
   beginLine(ctx, plot.color, plot.style);
   ctx.beginPath();
-  let prev: number | null = null;
-  let samples = 0;
-  for (let px = 0; px <= w + step; px += step) {
-    const x = view.cx + (px - w / 2) / view.scale;
-    const y = f(x, NaN, noArgs);
-    samples++;
-    if (!Number.isFinite(y)) {
-      prev = null;
+  let lastV: number | null = null;
+  for (const p of pts) {
+    if (!p.ok) {
+      lastV = null;
       continue;
     }
-    const py = h / 2 - (y - view.cy) * view.scale;
-    // 1ステップで画面の高さ以上跳んだら漸近線とみなして線を切る（tan x など）
-    if (prev === null || Math.abs(py - prev) > h) ctx.moveTo(px, clampPx(py, h));
-    else ctx.lineTo(px, clampPx(py, h));
-    prev = py;
+    const cv = clampPx(p.v, cross);
+    const jump = lastV === null || Math.abs(p.v - lastV) > cross;
+    if (horizontal) {
+      if (jump) ctx.moveTo(p.u, cv);
+      else ctx.lineTo(p.u, cv);
+    } else {
+      if (jump) ctx.moveTo(cv, p.u);
+      else ctx.lineTo(cv, p.u);
+    }
+    lastV = p.v;
   }
   ctx.stroke();
   endLine(ctx);
   return samples;
 }
 
-// x = g(y): 縦方向に評価する
-function drawExplicitX(ctx: Ctx2D, w: number, h: number, view: View, plot: ExplicitPlot, step: number): number {
-  if (plot.style.lineHidden || plot.style.width <= 0 || plot.style.opacity <= 0) return 0;
+// y = f(x)
+function drawExplicitY(ctx: Ctx2D, w: number, h: number, view: View, plot: ExplicitPlot, step: number): number {
   const f = plot.fn;
   const noArgs: number[] = [];
-  beginLine(ctx, plot.color, plot.style);
-  ctx.beginPath();
-  let prev: number | null = null;
-  let samples = 0;
-  for (let py = 0; py <= h + step; py += step) {
-    const y = view.cy - (py - h / 2) / view.scale;
-    const x = f(NaN, y, noArgs);
-    samples++;
-    if (!Number.isFinite(x)) {
-      prev = null;
-      continue;
-    }
-    const px = w / 2 + (x - view.cx) * view.scale;
-    if (prev === null || Math.abs(px - prev) > w) ctx.moveTo(clampPx(px, w), py);
-    else ctx.lineTo(clampPx(px, w), py);
-    prev = px;
-  }
-  ctx.stroke();
-  endLine(ctx);
-  return samples;
+  return drawExplicit(
+    ctx,
+    w,
+    h,
+    plot,
+    step,
+    (px) => {
+      const y = f(view.cx + (px - w / 2) / view.scale, NaN, noArgs);
+      return Number.isFinite(y) ? h / 2 - (y - view.cy) * view.scale : NaN;
+    },
+    true,
+  );
+}
+
+// x = g(y)
+function drawExplicitX(ctx: Ctx2D, w: number, h: number, view: View, plot: ExplicitPlot, step: number): number {
+  const f = plot.fn;
+  const noArgs: number[] = [];
+  return drawExplicit(
+    ctx,
+    h,
+    w,
+    plot,
+    step,
+    (py) => {
+      const x = f(NaN, view.cy - (py - h / 2) / view.scale, noArgs);
+      return Number.isFinite(x) ? w / 2 + (x - view.cx) * view.scale : NaN;
+    },
+    false,
+  );
 }
 
 // ---- 媒介変数表示と点 ----
@@ -501,28 +598,106 @@ function drawParametric(
   const tMin = plot.tMinFn ? plot.tMinFn(NaN, NaN, []) : plot.tMin;
   const tMax = plot.tMaxFn ? plot.tMaxFn(NaN, NaN, []) : plot.tMax;
   if (!Number.isFinite(tMin) || !Number.isFinite(tMax) || tMin >= tMax) return 0;
-  const n = Math.round(2000 / Math.max(step, 0.5));
+
+  // 適応的分割: まずは粗く 64 分割し、曲がりが大きい区間や定義域の境界だけ再帰的に細分化する
   const args = [0];
-  beginLine(ctx, plot.color, plot.style);
-  ctx.beginPath();
-  let prev: [number, number] | null = null;
-  for (let i = 0; i <= n; i++) {
-    args[0] = tMin + ((tMax - tMin) * i) / n;
+  const jumpMax = Math.max(w, h);
+  const tol = Math.max(step, 0.5) * 0.45;
+  const minSeg = Math.max(step, 1);
+  const maxDepth = step > 1.5 ? 4 : 6;
+  let evals = 0;
+
+  type Pt = { t: number; px: number; py: number; ok: boolean };
+  const sample = (t: number): Pt => {
+    args[0] = t;
     const x = fx(NaN, NaN, args);
     const y = fy(NaN, NaN, args);
-    if (!Number.isFinite(x) || !Number.isFinite(y)) {
-      prev = null;
+    evals += 2;
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return { t, px: NaN, py: NaN, ok: false };
+    return { t, px: clampPx(w / 2 + (x - view.cx) * view.scale, w), py: clampPx(h / 2 - (y - view.cy) * view.scale, h), ok: true };
+  };
+
+  // 両端とも画面の同じ側の外に大きく外れていれば細分化しない
+  const offscreen = (a: Pt, b: Pt) => {
+    if (!a.ok || !b.ok) return false;
+    const m = 64;
+    return (a.px < -m && b.px < -m) || (a.px > w + m && b.px > w + m) || (a.py < -m && b.py < -m) || (a.py > h + m && b.py > h + m);
+  };
+
+  const pts: Pt[] = [];
+  const subdivide = (a: Pt, b: Pt, depth: number) => {
+    if (depth >= maxDepth || offscreen(a, b)) {
+      pts.push(b);
+      return;
+    }
+    if (!a.ok && !b.ok) {
+      // 未定義区間でも狭い定義域を見落とさないよう浅い段だけ中点を確認する
+      if (depth >= 2) {
+        pts.push(b);
+        return;
+      }
+      const mid = sample((a.t + b.t) * 0.5);
+      if (mid.ok) {
+        subdivide(a, mid, depth + 1);
+        subdivide(mid, b, depth + 1);
+      } else {
+        pts.push(b);
+      }
+      return;
+    }
+    const dx = b.px - a.px;
+    const dy = b.py - a.py;
+    const dist = a.ok && b.ok ? Math.hypot(dx, dy) : Infinity;
+    if (dist <= minSeg) {
+      pts.push(b);
+      return;
+    }
+    const mid = sample((a.t + b.t) * 0.5);
+    let needMore = !a.ok || !b.ok || !mid.ok;
+    if (!needMore) {
+      if (dist > jumpMax) {
+        needMore = true;
+      } else {
+        // 中点と線分 AB の距離（曲率の目安）と、中点が AB の真ん中からどれだけずれているか
+        const cross = Math.abs((mid.px - a.px) * dy - (mid.py - a.py) * dx) / dist;
+        const mx = (a.px + b.px) * 0.5;
+        const my = (a.py + b.py) * 0.5;
+        const off = Math.hypot(mid.px - mx, mid.py - my);
+        needMore = cross > tol || off > tol * 4 || dist > 80;
+      }
+    }
+    if (needMore) {
+      subdivide(a, mid, depth + 1);
+      subdivide(mid, b, depth + 1);
+    } else {
+      pts.push(mid, b);
+    }
+  };
+
+  const n0 = 64;
+  let prev = sample(tMin);
+  pts.push(prev);
+  for (let i = 1; i <= n0; i++) {
+    const cur = sample(tMin + ((tMax - tMin) * i) / n0);
+    subdivide(prev, cur, 0);
+    prev = cur;
+  }
+
+  beginLine(ctx, plot.color, plot.style);
+  ctx.beginPath();
+  let last: Pt | null = null;
+  for (const p of pts) {
+    if (!p.ok) {
+      last = null;
       continue;
     }
-    const px = clampPx(w / 2 + (x - view.cx) * view.scale, w);
-    const py = clampPx(h / 2 - (y - view.cy) * view.scale, h);
-    if (prev === null || Math.hypot(px - prev[0], py - prev[1]) > Math.max(w, h)) ctx.moveTo(px, py);
-    else ctx.lineTo(px, py);
-    prev = [px, py];
+    if (last === null || Math.hypot(p.px - last.px, p.py - last.py) > jumpMax) ctx.moveTo(p.px, p.py);
+    else ctx.lineTo(p.px, p.py);
+    last = p;
   }
   ctx.stroke();
   endLine(ctx);
-  return (n + 1) * plot.fns.length;
+  return evals;
 }
 
 function drawPoint(ctx: Ctx2D, w: number, h: number, view: View, plot: PointPlot): number {
