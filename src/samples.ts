@@ -3,19 +3,20 @@
 // 見たいフォルダーを開いて、フォルダーの絵を押すと中の式が描かれる。
 
 import type { Row, RowInterpret, SourceFile } from './engine/program';
+import type { RowStyle } from './engine/style';
 import { newId, PALETTE } from './project';
 
 type Item =
   | { note: string }
   | { folder: string; shown?: boolean }
-  // 式。hidden なら最初は非表示、interpret で出力の解釈を指定できる
-  | { expr: string; hidden?: boolean; interpret?: RowInterpret };
+  // 式。hidden なら最初は非表示、interpret で出力の解釈、style で線や合成モードを指定できる
+  | { expr: string; hidden?: boolean; interpret?: RowInterpret; style?: RowStyle };
 
 const ITEMS: Item[] = [
   {
     note:
       'photon のサンプルです。話題ごとのフォルダーを開き、フォルダーのアイコンを押すと中の式が表示されます。' +
-      '左のアイコンはクリックで表示切替、右クリックまたは長押しでスタイル（色・線・点）を変えられます。',
+      '左のアイコンはクリックで表示切替、右クリックまたは長押しでスタイル（色・太さ・線/塗りの切替・合成モード）を変えられます。',
   },
 
   { folder: '1. 関数のグラフ', shown: true },
@@ -37,7 +38,7 @@ const ITEMS: Item[] = [
   { expr: 'y=f\\left(x\\right)' },
   { expr: 'A=2' },
   { expr: 'y=\\begin{cases}-Ax&x<0\\\\\\frac{x^{2}}{2}&\\operatorname{otherwise}\\end{cases}' },
-  { note: '複数文字の名前はローマン体です（"speed" のように " で囲む）。添字はカンマ区切りで複数書け、右辺に現れる変数名だけが引数になり、それ以外はラベルとして扱われます。' },
+  { note: '複数文字の名前はローマン体です（"speed" のように " で囲む）。変数の直後に数字を打つと自動で下付き添字（x_1）になります。添字はカンマ区切りで複数書け、右辺に現れる変数名だけが引数になり、それ以外はラベルとして扱われます。' },
   { expr: '\\operatorname{speed}=3' },
   { expr: 'v_{\\mathrm{max}}=2' },
   { expr: 'g_{\\mathrm{wave},n}\\left(x\\right)=\\frac{\\sin\\left(nx\\right)}{n}' },
@@ -76,17 +77,21 @@ const ITEMS: Item[] = [
   { expr: '\\left(r\\cos a,r\\sin a\\right)\n\\operatorname{where}r=2+0.5\\cos\\left(5a\\right)\n\\operatorname{for}0\\le a\\le2\\pi' },
 
   { folder: '7. ∑・∫・微分' },
-  { note: '∑ と ∏ は整数の範囲で足し上げ・掛け合わせ、∫ は数値積分、d/dx は数値微分です。' },
+  { note: '∑ と ∏ は整数の範囲で足し上げ・掛け合わせ、∫ は数値積分、d/dx は数値微分です（d/dx や積分の dx は入力時に立体の d に自動整形されます）。' },
   { expr: 'y=\\sum_{n=1}^{6}\\frac{\\sin\\left(\\left(2n-1\\right)x\\right)}{2n-1}' },
-  { expr: 'y=\\int_{0}^{x}e^{-s^{2}}ds' },
-  { expr: 'y=\\frac{d}{dx}\\sin x' },
+  { expr: 'y=\\int_{0}^{x}e^{-s^{2}}\\differentialD s' },
+  { expr: 'y=\\frac{\\differentialD}{\\differentialD x}\\sin x' },
 
-  { folder: '8. 色マッピング（解釈の切り替え）' },
-  { note: '行の下のプルダウンで値の解釈を切り替えられます。数値は不透明度・明るさ、2 次元は (色相, 明るさ)、3 次元は RGB / HSV / HSL として GPU で描きます（x, y のない定数や t の式も色にできます）。' },
+  { folder: '8. 色マッピングと合成モード' },
+  { note: '行の下のプルダウンで値の解釈を切り替えられます。1 次元は不透明度・明るさ、2 次元は (色相, 明るさ)、3 次元は RGB / HSV / HSL、4 次元は不透明度つき（RGBA / HSVA / HSLA）として GPU で描きます（x, y のない定数や t の式も色にできます）。' },
   { expr: '0.5+0.5\\sin\\left(x\\right)\\cos\\left(y\\right)', interpret: 'color-gray' },
   { expr: '\\left(\\frac{\\operatorname{atan}_{2}\\left(y,x\\right)}{2\\pi},\\frac{1}{1+0.1\\left(x^{2}+y^{2}\\right)}\\right)', hidden: true, interpret: 'color-hv' },
   { expr: '\\left(\\operatorname{fract}\\left(\\frac{x}{4}\\right),\\operatorname{fract}\\left(\\frac{y}{4}\\right),0.5\\right)', hidden: true, interpret: 'color-rgb' },
+  { expr: '\\left(0.2,0.7,1,1-\\frac{x^{2}+y^{2}}{9}\\right)\\left\\{x^{2}+y^{2}\\le9\\right\\}', hidden: true, interpret: 'color-rgb' },
   { expr: '\\left(\\operatorname{fract}\\left(\\frac{t}{6}\\right),0.7,0.9\\right)', hidden: true, interpret: 'color-hsv' },
+  { note: 'アイコンを右クリック（または長押し）して開くスタイルパネルから、合成モード（通常 / 加算 / 乗算 / スクリーン / 差の絶対値）を選べます。線・点・不等式・色マッピングのすべてに対応しています。' },
+  { expr: '\\left(x+1\\right)^{2}+y^{2}\\le4', hidden: true, style: { fillOpacity: 0.7, blend: 'difference' } },
+  { expr: '\\left(x-1\\right)^{2}+y^{2}\\le4', hidden: true, style: { fillOpacity: 0.7, blend: 'difference' } },
 
   { folder: '9. 複素数' },
   { note: 'i は虚数単位です。x, y を含まない式は値を、含む式は領域彩色（偏角 → 色相、絶対値 → 明るさ）で描きます。零点は黒、極は白に見えます。' },
@@ -113,6 +118,12 @@ const ITEMS: Item[] = [
   { expr: 'y=\\operatorname{fract}\\left(x\\right)' },
   { expr: 'y=\\operatorname{sech}\\left(x\\right)' },
   { expr: '\\operatorname{atan}_{2}\\left(1,\\sqrt{3}\\right)' },
+
+  { folder: '13. 画面の UI と書き出し' },
+  { note: '【式リスト】左アイコンのクリックで表示切替、右クリックまたは長押しでスタイルパネル（色・太さ・不透明度・線/塗りの個別切替・合成モード）が開きます。式やフォルダーは Ctrl+C / Ctrl+X / Ctrl+V でスタイルごとコピー・移動できます。' },
+  { note: '【ファイルとプロジェクト】上部のバーから「新規」「書き出し（.photon.json）」「読み込む」ができます（編集内容はブラウザに自動保存されます）。タブの ＋ から新しいファイルや組み込みファイル（サンプル・標準ライブラリ）を開けます。' },
+  { note: '【表示とメタ情報】グラフ左上の「表示」でグリッド・軸・目盛・背景色を切り替えられます。「メタ情報」では描画方式（GPU / CPU）、色モード（RGB / 印刷用の CMYK）、処理時間、編集履歴のタイムラプスを確認できます。' },
+  { note: '【書き出し（画像・動画・タイムラプス）】下部のバーの「書き出し」またはメタ情報から、画面録画ではなく 1 コマずつ指定解像度で描いて保存します。画像（PNG / CMYK TIFF）・動画（音つき MP4 / GIF）・タイムラプスに対応し、出力前にファイルサイズの目安も確認できます。' },
 ];
 
 // サンプルのファイルを作る。最初のフォルダー以外は閉じて非表示にする
@@ -134,6 +145,7 @@ export function sampleFile(name: string): SourceFile {
         color: PALETTE[color++ % PALETTE.length],
         ...(item.hidden ? { hidden: true } : {}),
         ...(item.interpret ? { interpret: item.interpret } : {}),
+        ...(item.style ? { style: item.style } : {}),
         ...(inFolder ? { inFolder: true } : {}),
       });
     }
