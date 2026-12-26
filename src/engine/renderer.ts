@@ -430,6 +430,7 @@ const clampPx = (v: number, size: number) => Math.min(Math.max(v, -size * 10), s
 
 // y = f(x): 横方向に step ピクセルごとに評価して線でつなぐ
 function drawExplicitY(ctx: Ctx2D, w: number, h: number, view: View, plot: ExplicitPlot, step: number): number {
+  if (plot.style.lineHidden || plot.style.width <= 0 || plot.style.opacity <= 0) return 0;
   const f = plot.fn;
   const noArgs: number[] = [];
   beginLine(ctx, plot.color, plot.style);
@@ -457,6 +458,7 @@ function drawExplicitY(ctx: Ctx2D, w: number, h: number, view: View, plot: Expli
 
 // x = g(y): 縦方向に評価する
 function drawExplicitX(ctx: Ctx2D, w: number, h: number, view: View, plot: ExplicitPlot, step: number): number {
+  if (plot.style.lineHidden || plot.style.width <= 0 || plot.style.opacity <= 0) return 0;
   const f = plot.fn;
   const noArgs: number[] = [];
   beginLine(ctx, plot.color, plot.style);
@@ -491,6 +493,7 @@ function drawParametric(
   plot: ParametricPlot,
   step: number,
 ): number {
+  if (plot.style.lineHidden || plot.style.width <= 0 || plot.style.opacity <= 0) return 0;
   const fx = plot.fns[0];
   const fy = plot.fns[1];
   if (!fx || !fy) return 0;
@@ -522,6 +525,8 @@ function drawParametric(
 }
 
 function drawPoint(ctx: Ctx2D, w: number, h: number, view: View, plot: PointPlot): number {
+  const { pointSize: r, pointShape, opacity } = plot.style;
+  if (r <= 0 || opacity <= 0) return 0;
   const fx = plot.fns[0];
   const fy = plot.fns[1];
   if (!fx || !fy) return 0;
@@ -530,7 +535,6 @@ function drawPoint(ctx: Ctx2D, w: number, h: number, view: View, plot: PointPlot
   if (!Number.isFinite(x) || !Number.isFinite(y)) return 1;
   const px = w / 2 + (x - view.cx) * view.scale;
   const py = h / 2 - (y - view.cy) * view.scale;
-  const { pointSize: r, pointShape, opacity } = plot.style;
   ctx.globalAlpha = opacity;
   ctx.fillStyle = plot.color;
   ctx.strokeStyle = plot.color;
@@ -897,19 +901,27 @@ function drawImplicit(
   const { style } = plot;
   ctx.fillStyle = plot.color;
   // 許容誤差つきの等式の帯は線の仲間なので線の不透明度、不等式の内側は塗りの濃さ
-  ctx.globalAlpha = onlyEquations ? style.opacity : style.fillOpacity;
-  ctx.fill(inside);
-  ctx.globalAlpha = style.opacity;
-  ctx.fill(dots);
-  // マスごとの短い線分を1本の折れ線につなげてから描く（破線・点線の模様が途切れないように）
-  beginLine(ctx, plot.color, style);
-  const path = new Path2D();
-  for (const pts of stitch(lines.segs)) {
-    path.moveTo(pts[0], pts[1]);
-    for (let k = 2; k < pts.length; k += 2) path.lineTo(pts[k], pts[k + 1]);
+  const showInside = onlyEquations ? !style.lineHidden && style.opacity > 0 : !style.fillHidden && style.fillOpacity > 0;
+  if (showInside) {
+    ctx.globalAlpha = onlyEquations ? style.opacity : style.fillOpacity;
+    ctx.fill(inside);
   }
-  ctx.stroke(path);
-  endLine(ctx);
+  if (!style.lineHidden && style.opacity > 0) {
+    ctx.globalAlpha = style.opacity;
+    ctx.fill(dots);
+  }
+  if (!style.lineHidden && style.width > 0 && style.opacity > 0) {
+    // マスごとの短い線分を1本の折れ線につなげてから描く（破線・点線の模様が途切れないように）
+    beginLine(ctx, plot.color, style);
+    const path = new Path2D();
+    for (const pts of stitch(lines.segs)) {
+      path.moveTo(pts[0], pts[1]);
+      for (let k = 2; k < pts.length; k += 2) path.lineTo(pts[k], pts[k + 1]);
+    }
+    ctx.stroke(path);
+    endLine(ctx);
+  }
+  ctx.globalAlpha = 1;
   return { evals, truncated: evals >= budget };
 }
 

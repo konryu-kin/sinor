@@ -361,8 +361,19 @@ ${body}
         return a.complex ? cx(`(-${a[0]})`) : a.map((v) => `(-${v})`);
       }
       case 'bin': {
+        // expr * { cond } / { cond } * expr の定義域制限は、0.0 * P_NAN が GPU で 0.0 に畳み込まれないよう条件分岐にする
+        const isGuard = (n: Node): n is Extract<Node, { k: 'piecewise' }> =>
+          n.k === 'piecewise' && n.otherwise === null && n.branches.length === 1 && n.branches[0].value.k === 'num' && n.branches[0].value.v === 1;
+        if (node.op === '*' && (isGuard(node.a) || isGuard(node.b))) {
+          const [guard, body] = isGuard(node.a) ? [node.a, node.b] : [node.b as Extract<Node, { k: 'piecewise' }>, node.a];
+          const cond = this.cond(guard.branches[0].cond, params);
+          const v = this.expr(body, params);
+          return v.complex ? cx(`(${cond} ? ${v[0]} : vec2(P_NAN))`) : v.map((comp) => `(${cond} ? ${comp} : P_NAN)`);
+        }
         const a = this.expr(node.a, params);
         const b = this.expr(node.b, params);
+        const mul = (x: string, y: string) =>
+          x === '0.0' ? `(isnan(${y}) ? P_NAN : 0.0)` : y === '0.0' ? `(isnan(${x}) ? P_NAN : 0.0)` : `(${x} * ${y})`;
         if (a.complex || b.complex) {
           switch (node.op) {
             case '+':
@@ -384,10 +395,10 @@ ${body}
           case '-':
             return a.map((v, i) => `(${v} ${node.op} ${b[i]})`);
           case '*':
-            if (a.length === 1 && b.length === 1) return [`(${a[0]} * ${b[0]})`];
-            if (a.length === 1) return b.map((v) => `(${a[0]} * ${v})`);
-            if (b.length === 1) return a.map((v) => `(${v} * ${b[0]})`);
-            return [`(${a.map((v, i) => `${v} * ${b[i]}`).join(' + ')})`];
+            if (a.length === 1 && b.length === 1) return [mul(a[0], b[0])];
+            if (a.length === 1) return b.map((v) => mul(a[0], v));
+            if (b.length === 1) return a.map((v) => mul(v, b[0]));
+            return [`(${a.map((v, i) => mul(v, b[i])).join(' + ')})`];
           case '/':
             return a.map((v) => `(${v} / ${b[0]})`);
           case '^':

@@ -697,6 +697,14 @@ describe('色マッピング', () => {
     expect(p.shader).toBeNull();
     expect(p.shaderError).toContain('再帰');
   });
+
+  it('(0,0,0){条件} の定義域制限は GPU でも 0*NaN に畳み込まれず条件分岐になる', () => {
+    const p = build('(0,0,0)\\left\\{x^{2}+(y-i)^{2}\\le1\\right\\}\n\\operatorname{for}i=[1...3]');
+    expect(p.fields.length).toBe(3);
+    expect(p.shaderError).toBeNull();
+    expect(p.shader).toContain('? 0.0 : P_NAN');
+    expect(p.shader).not.toContain('(0.0 *');
+  });
 });
 
 describe('時間・音・解釈の切り替え', () => {

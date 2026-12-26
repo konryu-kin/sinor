@@ -133,16 +133,16 @@ export function ExpressionList(props: Props) {
                   {folder ? '⇤' : '⇥'}
                 </button>
               )}
-              {styling === row.id && (
-                <StylePopover
-                  color={row.color}
-                  style={row.style}
-                  visual={visual}
-                  onChange={(color, style) => props.onStyleChange(row.id, color, style)}
-                  onClose={() => setStyling(null)}
-                />
-              )}
             </div>
+            {styling === row.id && (
+              <StylePopover
+                color={row.color}
+                style={row.style}
+                visual={visual}
+                onChange={(color, style) => props.onStyleChange(row.id, color, style)}
+                onClose={() => setStyling(null)}
+              />
+            )}
 
             {row.kind === 'folder' ? (
               <>

@@ -13,6 +13,9 @@ export interface RowStyle {
   fillOpacity?: number;
   pointSize?: number;
   pointShape?: PointShape;
+  // 線・塗りの個別非表示（太さや濃さの数値を保ったままオン／オフできる）
+  lineHidden?: boolean;
+  fillHidden?: boolean;
 }
 
 export type Style = Required<RowStyle>;
@@ -24,6 +27,8 @@ export const DEFAULT_STYLE: Style = {
   fillOpacity: 0.3,
   pointSize: 4.5,
   pointShape: 'circle',
+  lineHidden: false,
+  fillHidden: false,
 };
 
 export const resolveStyle = (s?: RowStyle): Style => ({ ...DEFAULT_STYLE, ...s });
@@ -36,12 +41,14 @@ export function sanitizeStyle(raw: unknown): RowStyle | undefined {
     typeof v === 'number' && Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : undefined;
   const pick = <T extends string>(v: unknown, opts: readonly T[]) => (opts.includes(v as T) ? (v as T) : undefined);
   const s: RowStyle = {
-    width: num(r.width, 0.5, 12),
+    width: num(r.width, 0, 200),
     dash: pick(r.dash, ['solid', 'dashed', 'dotted'] as const),
     opacity: num(r.opacity, 0, 1),
     fillOpacity: num(r.fillOpacity, 0, 1),
-    pointSize: num(r.pointSize, 1, 20),
+    pointSize: num(r.pointSize, 0, 200),
     pointShape: pick(r.pointShape, ['circle', 'ring', 'square', 'cross'] as const),
+    lineHidden: typeof r.lineHidden === 'boolean' ? r.lineHidden : undefined,
+    fillHidden: typeof r.fillHidden === 'boolean' ? r.fillHidden : undefined,
   };
   const entries = Object.entries(s).filter(([, v]) => v !== undefined);
   return entries.length ? (Object.fromEntries(entries) as RowStyle) : undefined;
