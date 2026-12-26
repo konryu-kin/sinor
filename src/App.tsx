@@ -21,6 +21,8 @@ import { Throughput } from './timeOrder';
 import { initUndo, record, redo, undo, whereChanged } from './undo';
 import { usePrefersDark } from './usePrefersDark';
 import {
+  DEFAULT_T_END,
+  DEFAULT_T_MAX,
   downloadProject,
   fileBase,
   HISTORY_LIMIT,
@@ -34,6 +36,7 @@ import {
   saveProject,
   serializeClipboardRows,
   type Snapshot,
+  type TimeEndMode,
 } from './project';
 
 const initial = loadProject();
@@ -55,6 +58,12 @@ export function App() {
   const [mode, setMode] = useState<RenderMode>('gpu');
   const [playing, setPlaying] = useState(false);
   const [t, setT] = useState(0);
+  const [tMax, setTMax] = useState(initial.tMax);
+  const [tEnd, setTEnd] = useState<TimeEndMode>(initial.tEnd);
+  const tMaxRef = useRef(tMax);
+  tMaxRef.current = tMax;
+  const tEndRef = useRef(tEnd);
+  tEndRef.current = tEnd;
   const [stats, setStats] = useState<RenderStats | null>(null);
   const [canvasSize, setCanvasSize] = useState({ w: 0, h: 0 });
   const [focusId, setFocusId] = useState<string | null>(null);
@@ -158,9 +167,9 @@ export function App() {
 
   // 少し間をおいて自動保存
   useEffect(() => {
-    const id = setTimeout(() => saveProject({ format: 'photon', version: 2, name, files, active, view, history, graph }), 300);
+    const id = setTimeout(() => saveProject({ format: 'photon', version: 2, name, files, active, view, history, graph, tMax, tEnd }), 300);
     return () => clearTimeout(id);
-  }, [name, files, active, view, history, graph]);
+  }, [name, files, active, view, history, graph, tMax, tEnd]);
 
   // タブの題名にもプロジェクトの名前を出す
   useEffect(() => {
@@ -210,8 +219,25 @@ export function App() {
     let raf = 0;
     const tick = (now: number) => {
       // 前のフレームからの経過時間だけ進める（再生中に t を書き換えても、そこから続けて進む）
-      const tt = tRef.current + ((now - last) / 1000) * layoutRef.current.speed;
+      let tt = tRef.current + ((now - last) / 1000) * layoutRef.current.speed;
       last = now;
+      const max = tMaxRef.current;
+      const endMode = tEndRef.current;
+      if (tt >= max) {
+        if (endMode === 'loop') {
+          tt = max > 0 ? tt % max : 0;
+        } else if (endMode === 'stop') {
+          tRef.current = max;
+          clock.t = max;
+          setT(max);
+          setPlaying(false);
+          audio.current!.stop();
+          return;
+        } else {
+          tMaxRef.current = tt;
+          setTMax(tt);
+        }
+      }
       tRef.current = tt;
       clock.t = tt;
       setT(tt);
@@ -227,6 +253,12 @@ export function App() {
       setPlaying(false);
       audio.current!.stop();
     } else {
+      // 「末尾で停止」で末尾にいる状態から再生したら 0 から再開する
+      if (tEndRef.current === 'stop' && tRef.current >= tMaxRef.current) {
+        tRef.current = 0;
+        clock.t = 0;
+        setT(0);
+      }
       await audio.current!.start();
       setPlaying(true);
     }
@@ -234,9 +266,24 @@ export function App() {
 
   const setTime = useCallback((v: number) => {
     if (!Number.isFinite(v)) return;
-    tRef.current = v;
-    clock.t = v;
-    setT(v);
+    const clamped = Math.max(0, v);
+    if (clamped > tMaxRef.current) {
+      tMaxRef.current = clamped;
+      setTMax(clamped);
+    }
+    tRef.current = clamped;
+    clock.t = clamped;
+    setT(clamped);
+  }, []);
+  const setTimeMax = useCallback((v: number) => {
+    if (!Number.isFinite(v) || v <= 0) return;
+    tMaxRef.current = v;
+    setTMax(v);
+    if (tEndRef.current !== 'continue' && tRef.current > v) {
+      tRef.current = v;
+      clock.t = v;
+      setT(v);
+    }
   }, []);
   const resetTime = () => setTime(0);
 
@@ -621,7 +668,7 @@ export function App() {
   };
 
   const saveFile = () => {
-    downloadProject({ format: 'photon', version: 2, name, files, active, view, history, graph });
+    downloadProject({ format: 'photon', version: 2, name, files, active, view, history, graph, tMax, tEnd });
     markSaved(currentSig);
   };
 
@@ -634,6 +681,9 @@ export function App() {
       setView(p.view);
       setHistory(p.history);
       setGraph(p.graph);
+      setTMax(p.tMax);
+      setTEnd(p.tEnd);
+      setTime(0);
       setShowPrelude(p.active === PRELUDE);
       setTimelapse(null);
       markSaved(projectSig(p.name, p.files, p.graph));
@@ -654,6 +704,9 @@ export function App() {
     setView(DEFAULT_VIEW);
     setHistory([]);
     setGraph(DEFAULT_GRAPH_STYLE);
+    setTMax(DEFAULT_T_MAX);
+    setTEnd(DEFAULT_T_END);
+    setTime(0);
     setShowPrelude(false);
     setTimelapse(null);
     setFocusId(firstRow.id);
@@ -762,12 +815,16 @@ export function App() {
         <PlayBar
           playing={playing}
           t={t}
+          tMax={tMax}
+          tEnd={tEnd}
           speed={layout.speed}
           tones={program.tones.length}
           animated={program.animated}
           onTogglePlay={togglePlay}
           onResetTime={resetTime}
           onSetTime={setTime}
+          onSetTimeMax={setTimeMax}
+          onSetTimeEnd={setTEnd}
           onSpeedChange={(speed) => setLayout((l) => ({ ...l, speed }))}
         />
         <Splitter

@@ -859,6 +859,53 @@ math-field:focus-within::part(virtual-keyboard-toggle) {
   min-width: 70px;
 }
 
+.play-slider {
+  flex: 1 1 160px;
+  min-width: 120px;
+  max-width: 360px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.play-bound {
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--muted);
+  user-select: none;
+}
+
+.play-range {
+  flex: 1;
+}
+
+.play-max {
+  width: 64px;
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--strong);
+  font-family: var(--mono);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  outline: none;
+  -moz-appearance: textfield;
+  appearance: textfield;
+}
+
+.play-max::-webkit-inner-spin-button,
+.play-max::-webkit-outer-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+
+.play-max:focus {
+  border-color: var(--accent);
+}
+
 .meta-hint {
   color: var(--muted);
   font-size: 12px;

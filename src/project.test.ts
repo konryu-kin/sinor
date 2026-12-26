@@ -59,6 +59,16 @@ describe('プロジェクトの名前', () => {
     expect(p.files[0].rows[2].interpret).toBeUndefined();
   });
 
+  it('tMax と tEnd を保存・復元し、不正な値は既定値に戻す', () => {
+    const p1 = parseProject(JSON.stringify({ ...newProject(), tMax: 6.28, tEnd: 'stop' }));
+    expect(p1.tMax).toBe(6.28);
+    expect(p1.tEnd).toBe('stop');
+
+    const p2 = parseProject(JSON.stringify({ ...newProject(), tMax: -5, tEnd: 'invalid' }));
+    expect(p2.tMax).toBe(10);
+    expect(p2.tEnd).toBe('loop');
+  });
+
   it('history を定期キーフレーム＋行差分で圧縮・復元でき、破損した差分があっても次のキーフレームから復旧する', () => {
     const baseRows = Array.from({ length: 10 }, (_, i) => ({ latex: `y=${i}x`, color: '#399ee6' }));
     const history: Snapshot[] = [];

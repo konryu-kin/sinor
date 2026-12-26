@@ -14,6 +14,11 @@ export interface Snapshot {
   view?: View;
 }
 
+// 再生時に t が末尾（tMax）へ達したときの挙動
+export type TimeEndMode = 'loop' | 'stop' | 'continue';
+export const DEFAULT_T_MAX = 10;
+export const DEFAULT_T_END: TimeEndMode = 'loop';
+
 export interface Project {
   format: 'photon';
   version: 2;
@@ -25,6 +30,9 @@ export interface Project {
   history: Snapshot[];
   // グラフ全体の表示設定（格子・軸・背景）
   graph: GraphStyle;
+  // t スライダーの末尾（最大値）と、末尾に達したときの動き
+  tMax: number;
+  tEnd: TimeEndMode;
 }
 
 const STORAGE_KEY = 'photon:project';
@@ -232,6 +240,8 @@ export function newProject(): Project {
     view: DEFAULT_VIEW,
     history: [],
     graph: DEFAULT_GRAPH_STYLE,
+    tMax: DEFAULT_T_MAX,
+    tEnd: DEFAULT_T_END,
   };
 }
 
@@ -313,7 +323,10 @@ export function parseProject(text: string, fileName?: string): Project {
   if (files.length === 0) files.push({ name: 'main', rows: [] });
   const active = files.some((f) => f.name === data.active) ? data.active : files[0].name;
   const history = decodeHistory(data.history);
-  return { format: 'photon', version: 2, name, files, active, view, history, graph: sanitizeGraphStyle(data.graph) };
+  const tMax = typeof data.tMax === 'number' && Number.isFinite(data.tMax) && data.tMax > 0 ? data.tMax : DEFAULT_T_MAX;
+  const tEnd: TimeEndMode =
+    data.tEnd === 'loop' || data.tEnd === 'stop' || data.tEnd === 'continue' ? data.tEnd : DEFAULT_T_END;
+  return { format: 'photon', version: 2, name, files, active, view, history, graph: sanitizeGraphStyle(data.graph), tMax, tEnd };
 }
 
 // ファイル名は import で書けるように英数字だけにする

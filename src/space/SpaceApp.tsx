@@ -9,7 +9,7 @@ import { ToneEngine } from '../engine/audio';
 import { clock } from '../engine/compiler';
 import { buildProgram, folderOf, PRELUDE, type Row } from '../engine/program';
 import type { RowStyle } from '../engine/style';
-import { newId, PALETTE, parseRows, PRELUDE_ROWS } from '../project';
+import { DEFAULT_T_END, DEFAULT_T_MAX, newId, PALETTE, parseRows, PRELUDE_ROWS, type TimeEndMode } from '../project';
 import { usePrefersDark } from '../usePrefersDark';
 import { DEFAULT_VIEW_3D, sanitizeView3D, type View3D } from './geometry';
 import { SpaceCanvas } from './SpaceCanvas';
@@ -58,6 +58,12 @@ export function SpaceApp() {
   const [speed, setSpeed] = useState(initial.speed);
   const [focusId, setFocusId] = useState<string | null>(null);
   const [t, setT] = useState(0);
+  const [tMax, setTMax] = useState(DEFAULT_T_MAX);
+  const [tEnd, setTEnd] = useState<TimeEndMode>(DEFAULT_T_END);
+  const tMaxRef = useRef(tMax);
+  tMaxRef.current = tMax;
+  const tEndRef = useRef(tEnd);
+  tEndRef.current = tEnd;
   const [playing, setPlaying] = useState(false);
   const [warnings, setWarnings] = useState<Map<string, string>>(new Map());
   const dark = usePrefersDark();
@@ -103,8 +109,25 @@ export function SpaceApp() {
     let last = performance.now();
     let raf = 0;
     const tick = (now: number) => {
-      const tt = tRef.current + ((now - last) / 1000) * speedRef.current;
+      let tt = tRef.current + ((now - last) / 1000) * speedRef.current;
       last = now;
+      const max = tMaxRef.current;
+      const endMode = tEndRef.current;
+      if (tt >= max) {
+        if (endMode === 'loop') {
+          tt = max > 0 ? tt % max : 0;
+        } else if (endMode === 'stop') {
+          tRef.current = max;
+          clock.t = max;
+          setT(max);
+          setPlaying(false);
+          audio.current!.stop();
+          return;
+        } else {
+          tMaxRef.current = tt;
+          setTMax(tt);
+        }
+      }
       tRef.current = tt;
       clock.t = tt;
       setT(tt);
@@ -120,15 +143,35 @@ export function SpaceApp() {
       setPlaying(false);
       audio.current!.stop();
     } else {
+      if (tEndRef.current === 'stop' && tRef.current >= tMaxRef.current) {
+        tRef.current = 0;
+        clock.t = 0;
+        setT(0);
+      }
       await audio.current!.start();
       setPlaying(true);
     }
   };
   const setTime = useCallback((v: number) => {
     if (!Number.isFinite(v)) return;
-    tRef.current = v;
-    clock.t = v;
-    setT(v);
+    const clamped = Math.max(0, v);
+    if (clamped > tMaxRef.current) {
+      tMaxRef.current = clamped;
+      setTMax(clamped);
+    }
+    tRef.current = clamped;
+    clock.t = clamped;
+    setT(clamped);
+  }, []);
+  const setTimeMax = useCallback((v: number) => {
+    if (!Number.isFinite(v) || v <= 0) return;
+    tMaxRef.current = v;
+    setTMax(v);
+    if (tEndRef.current !== 'continue' && tRef.current > v) {
+      tRef.current = v;
+      clock.t = v;
+      setT(v);
+    }
   }, []);
 
   // ---- 行の編集 ----
@@ -179,12 +222,16 @@ export function SpaceApp() {
           <PlayBar
             playing={playing}
             t={t}
+            tMax={tMax}
+            tEnd={tEnd}
             speed={speed}
             tones={program.tones.length}
             animated={program.animated}
             onTogglePlay={togglePlay}
             onResetTime={() => setTime(0)}
             onSetTime={setTime}
+            onSetTimeMax={setTimeMax}
+            onSetTimeEnd={setTEnd}
             onSpeedChange={setSpeed}
           />
         </section>
