@@ -14,7 +14,7 @@ import { ToneEngine } from './engine/audio';
 import { clock, DEFAULT_MAX_DEPTH } from './engine/compiler';
 import { buildProgram, folderOf, PRELUDE, type Row, type SourceFile } from './engine/program';
 import { DEFAULT_VIEW, type RenderMode, type RenderStats, type View } from './engine/renderer';
-import type { GraphStyle, RowStyle } from './engine/style';
+import { DEFAULT_GRAPH_STYLE, type GraphStyle, type RowStyle } from './engine/style';
 import type { SnapshotFn } from './renderProtocol';
 import { sampleFile } from './samples';
 import { Throughput } from './timeOrder';
@@ -116,6 +116,15 @@ export function App() {
   const snapshotRef = useRef<SnapshotFn | null>(null);
   // 開いている書き出しのダイアログ
   const [exporting, setExporting] = useState<ExportTab | null>(null);
+  // 未保存の変更がある状態で「読み込む」「新規」を押したときの確認ダイアログ
+  const [confirmAction, setConfirmAction] = useState<'load' | 'new' | null>(null);
+  const [savedSig, setSavedSig] = useState<string | null>(loadSavedSig);
+  const currentSig = useMemo(() => projectSig(name, files, graph), [name, files, graph]);
+  const hasUnsaved = savedSig !== currentSig;
+  const markSaved = (sig: string) => {
+    setSavedSig(sig);
+    saveSavedSig(sig);
+  };
   // グラフが描き終わるたびに増える（タイムラプスの再生が、描き終わりを待つのに使う）
   const [frameSeq, setFrameSeq] = useState(0);
   const audio = useRef<ToneEngine | null>(null);
@@ -611,6 +620,11 @@ export function App() {
     setFiles((fs) => fs.map((f) => (f.name === PRELUDE ? { ...f, rows: PRELUDE_ROWS() } : f)));
   };
 
+  const saveFile = () => {
+    downloadProject({ format: 'photon', version: 2, name, files, active, view, history, graph });
+    markSaved(currentSig);
+  };
+
   const importFile = async (file: File) => {
     try {
       const p = parseProject(await file.text(), file.name);
@@ -620,10 +634,40 @@ export function App() {
       setView(p.view);
       setHistory(p.history);
       setGraph(p.graph);
+      setShowPrelude(p.active === PRELUDE);
       setTimelapse(null);
+      markSaved(projectSig(p.name, p.files, p.graph));
     } catch (e) {
       alert(`読み込めませんでした: ${e instanceof Error ? e.message : e}`);
     }
+  };
+
+  const createNewProject = () => {
+    const firstRow: Row = { id: newId(), latex: '', color: PALETTE[0] };
+    const nextFiles: SourceFile[] = [
+      { name: 'main', rows: [firstRow] },
+      { name: PRELUDE, rows: PRELUDE_ROWS() },
+    ];
+    setName('');
+    setFiles(nextFiles);
+    setActive('main');
+    setView(DEFAULT_VIEW);
+    setHistory([]);
+    setGraph(DEFAULT_GRAPH_STYLE);
+    setShowPrelude(false);
+    setTimelapse(null);
+    setFocusId(firstRow.id);
+    markSaved(projectSig('', nextFiles, DEFAULT_GRAPH_STYLE));
+  };
+
+  const requestNewProject = () => {
+    if (hasUnsaved) setConfirmAction('new');
+    else createNewProject();
+  };
+
+  const requestLoadFile = () => {
+    if (hasUnsaved) setConfirmAction('load');
+    else fileInput.current?.click();
   };
 
   // 描画中のエラーと音のエラーをまとめて行の下に出す
@@ -789,14 +833,13 @@ export function App() {
         <header className="toolbar">
           <ProjectName name={name} onChange={setName} />
           <div className="toolbar-actions">
-            <button
-              className="toolbar-btn"
-              onClick={() => downloadProject({ format: 'photon', version: 2, name, files, active, view, history, graph })}
-              title=".photon.json として保存"
-            >
-              保存
+            <button className="toolbar-btn" onClick={requestNewProject} title="新しいプロジェクトを作成">
+              新規
             </button>
-            <button className="toolbar-btn" onClick={() => fileInput.current?.click()} title=".photon.json を読み込む">
+            <button className="toolbar-btn" onClick={saveFile} title=".photon.json として書き出す">
+              書き出し
+            </button>
+            <button className="toolbar-btn" onClick={requestLoadFile} title=".photon.json を読み込む">
               読み込む
             </button>
           </div>
@@ -882,6 +925,58 @@ export function App() {
           </div>
         )}
       </section>
+      {confirmAction && (
+        <div
+          className="dialog-backdrop"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setConfirmAction(null);
+          }}
+          onKeyDown={(e) => {
+            if (e.key === 'Escape') setConfirmAction(null);
+          }}
+        >
+          <div className="dialog confirm-dialog" role="alertdialog" aria-modal="true" aria-labelledby="confirm-action-title">
+            <div className="confirm-body">
+              <h3 id="confirm-action-title" className="confirm-title">書き出していない変更があります</h3>
+              <p className="confirm-text">
+                現在のプロジェクト（{name || '無題'}）は .photon.json として書き出されていません。
+                {confirmAction === 'new'
+                  ? '新規プロジェクトを作成すると現在の内容は上書きされます。'
+                  : '別のファイルを読み込むと現在の内容は上書きされます。'}
+              </p>
+            </div>
+            <div className="dialog-footer confirm-footer">
+              <button
+                type="button"
+                className="confirm-primary"
+                onClick={() => {
+                  const act = confirmAction;
+                  saveFile();
+                  setConfirmAction(null);
+                  if (act === 'new') createNewProject();
+                  else fileInput.current?.click();
+                }}
+              >
+                {confirmAction === 'new' ? '書き出してから新規作成' : '書き出してから読み込む'}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const act = confirmAction;
+                  setConfirmAction(null);
+                  if (act === 'new') createNewProject();
+                  else fileInput.current?.click();
+                }}
+              >
+                {confirmAction === 'new' ? '書き出さず新規作成' : '書き出さず読み込む'}
+              </button>
+              <button type="button" onClick={() => setConfirmAction(null)}>
+                キャンセル
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
       {exporting && snapshotRef.current && canvasSize.w > 0 && canvasSize.h > 0 && (
         <ExportDialog
           initialTab={exporting}
@@ -931,6 +1026,36 @@ interface Layout {
 }
 
 const LAYOUT_KEY = 'photon:layout';
+const SAVED_SIG_KEY = 'photon:savedSig';
+
+// プロジェクト内容の署名（行 ID は除き、名前・ファイル・グラフ設定から計算）
+function projectSig(name: string, files: SourceFile[], graph: GraphStyle): string {
+  return JSON.stringify({
+    name,
+    files: files.map((f) => ({
+      name: f.name,
+      imports: f.imports ?? [],
+      rows: f.rows.map(({ id: _, ...r }) => r),
+    })),
+    graph,
+  });
+}
+
+function loadSavedSig(): string | null {
+  try {
+    return localStorage.getItem(SAVED_SIG_KEY);
+  } catch {
+    return null;
+  }
+}
+
+function saveSavedSig(sig: string) {
+  try {
+    localStorage.setItem(SAVED_SIG_KEY, sig);
+  } catch {
+    // 無視
+  }
+}
 const DEFAULT_LAYOUT: Layout = { left: 0.5, metaHeight: null, metaCollapsed: false, graphOnly: false, speed: 1 };
 
 function loadLayout(): Layout {
