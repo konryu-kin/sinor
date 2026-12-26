@@ -411,19 +411,87 @@ math-field:focus-within::part(virtual-keyboard-toggle) {
   font-variant-numeric: tabular-nums;
 }
 
+.expr-actions {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  padding-right: 4px;
+}
+
+.expr-copy,
 .expr-delete {
+  flex-shrink: 0;
   border: none;
   background: none;
   color: var(--muted);
   font-size: 18px;
-  padding: 8px 12px;
+  padding: 8px 6px;
   cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   opacity: 0;
+  transition: opacity 0.12s, color 0.12s;
 }
 
+.expr-row:hover .expr-copy,
+.expr-row.focused .expr-copy,
+.expr-copy.copied,
 .expr-row:hover .expr-delete,
 .expr-row.focused .expr-delete {
   opacity: 1;
+}
+
+.expr-copy:hover {
+  color: var(--accent-text);
+}
+
+.expr-copy.copied {
+  color: #2e9e7c;
+}
+
+.expr-row.copied-flash {
+  animation: expr-copy-flash 0.55s ease-out;
+}
+
+@keyframes expr-copy-flash {
+  0% {
+    background: color-mix(in srgb, var(--accent) 18%, var(--bg));
+  }
+  100% {
+    background: transparent;
+  }
+}
+
+.expr-toast {
+  position: absolute;
+  right: 16px;
+  bottom: 14px;
+  z-index: 40;
+  padding: 6px 12px;
+  border-radius: 8px;
+  background: var(--strong);
+  color: var(--bg);
+  font-size: 12px;
+  font-weight: 500;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.2);
+  pointer-events: none;
+  animation: toast-in 0.16s ease-out;
+}
+
+@keyframes toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.expr-delete:hover {
+  color: var(--error);
 }
 
 /* 式・コメント・フォルダーを足すボタンの並び */

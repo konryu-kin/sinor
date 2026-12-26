@@ -1,6 +1,18 @@
 import { describe, expect, it } from 'vitest';
 import { buildProgram, PRELUDE } from './engine/program';
-import { decodeHistory, encodeHistory, fileBase, nameFromFile, newProject, parseProject, PRELUDE_ROWS, sanitizeProjectName, type Snapshot } from './project';
+import {
+  decodeHistory,
+  encodeHistory,
+  fileBase,
+  nameFromFile,
+  newProject,
+  parseClipboardRows,
+  parseProject,
+  PRELUDE_ROWS,
+  sanitizeProjectName,
+  serializeClipboardRows,
+  type Snapshot,
+} from './project';
 
 describe('プロジェクトの名前', () => {
   it('保存した名前を読み込む（日本語・空白も使える）', () => {
@@ -91,5 +103,34 @@ describe('プロジェクトの名前', () => {
     expect(evalOne('\\operatorname{arcsec}(2)')).toBeCloseTo(Math.PI / 3, 10);
     expect(evalOne('\\operatorname{arccsc}(2)')).toBeCloseTo(Math.PI / 6, 10);
     expect(evalOne('\\operatorname{arccot}(0)')).toBeCloseTo(Math.PI / 2, 10);
+  });
+
+  it('行やフォルダーをスタイル・解釈ごとクリップボード形式にシリアライズ＆復元できる', () => {
+    const src = [
+      { id: 'f1', latex: 'グループ', color: '#399ee6', kind: 'folder' as const, hidden: true },
+      {
+        id: 'e1',
+        latex: 'x^{2}+y^{2}\\le4',
+        color: '#ffffff',
+        style: { width: 3, dash: 'dashed' as const, fillOpacity: 0.5, lineHidden: true },
+        interpret: 'color-rgb' as const,
+        inFolder: true,
+      },
+    ];
+    const json = serializeClipboardRows(src);
+    const parsed = parseClipboardRows(json);
+    expect(parsed).not.toBeNull();
+    expect(parsed!.length).toBe(2);
+    expect(parsed![0].id).not.toBe('f1');
+    expect(parsed![0]).toMatchObject({ latex: 'グループ', kind: 'folder', hidden: true });
+    expect(parsed![1]).toMatchObject({
+      latex: 'x^{2}+y^{2}\\le4',
+      color: '#ffffff',
+      style: { width: 3, dash: 'dashed', fillOpacity: 0.5, lineHidden: true },
+      interpret: 'color-rgb',
+      inFolder: true,
+    });
+    expect(parseClipboardRows('y=\\sin x')).toBeNull();
+    expect(parseClipboardRows('{"format":"other"}')).toBeNull();
   });
 });

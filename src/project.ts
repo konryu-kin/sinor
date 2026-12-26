@@ -344,3 +344,24 @@ export function download(blob: Blob, filename: string) {
 export function downloadProject(p: Project) {
   download(new Blob([JSON.stringify(serializeProject(p), null, 2)], { type: 'application/json' }), `${fileBase(p.name)}.photon.json`);
 }
+
+// 行やフォルダーをスタイル・解釈ごとクリップボードへ書き出す／読み戻す
+export function serializeClipboardRows(rows: Row[]): string {
+  return JSON.stringify({
+    format: 'photon-rows',
+    version: 1,
+    rows: rows.map(({ id: _, ...rest }) => compactRow(rest)),
+  });
+}
+
+export function parseClipboardRows(text: string): Row[] | null {
+  const trimmed = text.trim();
+  if (!trimmed.startsWith('{')) return null;
+  try {
+    const data = JSON.parse(trimmed);
+    if (data?.format !== 'photon-rows' || !Array.isArray(data.rows) || data.rows.length === 0) return null;
+    return parseRows(data.rows);
+  } catch {
+    return null;
+  }
+}

@@ -13,6 +13,7 @@ interface Props {
   // 描画中に起きたエラー（深すぎる再帰など）
   warnings: Map<string, string>;
   focusId: string | null;
+  copiedId?: string | null;
   words: string[];
   readOnly?: boolean;
   // 1行目の直前に置く要素（import バーなど。式と一緒にスクロールする）
@@ -20,6 +21,8 @@ interface Props {
   onChange: (id: string, latex: string) => void;
   onInsertAfter: (id: string) => void;
   onDelete: (id: string) => void;
+  onCopy?: (id: string) => void;
+  onPaste?: () => void;
   onToggleHidden: (id: string) => void;
   onStyleChange: (id: string, color: string, style: RowStyle | undefined) => void;
   onInterpretChange?: (id: string, interpret: RowInterpret) => void;
@@ -35,6 +38,7 @@ interface Props {
 export function ExpressionList(props: Props) {
   // スタイルのメニューを開いている行
   const [styling, setStyling] = useState<string | null>(null);
+  const copiedId = props.copiedId ?? null;
   // ドラッグ並び替え中の行とドロップ先
   const [dragId, setDragId] = useState<string | null>(null);
   const [dropAt, setDropAt] = useState<{ id: string; pos: 'before' | 'after' } | null>(null);
@@ -79,6 +83,7 @@ export function ExpressionList(props: Props) {
         const cls = [
           'expr-row',
           focused && 'focused',
+          copiedId === row.id && 'copied-flash',
           folder && 'in-folder',
           row.kind && `${row.kind}-row`,
           isDragging && 'dragging',
@@ -247,14 +252,35 @@ export function ExpressionList(props: Props) {
               </>
             )}
             {!props.readOnly && (
-              <button
-                className="expr-delete"
-                title={row.kind === 'folder' ? 'フォルダーを削除（中の式は残ります）' : '削除'}
-                aria-label={`${label}を削除`}
-                onClick={() => props.onDelete(row.id)}
-              >
-                ×
-              </button>
+              <div className="expr-actions">
+                {props.onCopy && (
+                  <button
+                    className={'expr-copy' + (copiedId === row.id ? ' copied' : '')}
+                    title={row.kind === 'folder' ? 'フォルダーと中身をコピー（Ctrl+V で貼り付け）' : 'スタイルごとコピー（Ctrl+V で貼り付け）'}
+                    aria-label={row.kind === 'folder' ? `${label}のフォルダーをコピー` : `${label}をコピー`}
+                    onClick={() => props.onCopy?.(row.id)}
+                  >
+                    {copiedId === row.id ? (
+                      <svg width="13" height="13" viewBox="0 0 14 14" aria-hidden="true">
+                        <path d="M2.5 7.5 L5.5 10.5 L11.5 3.5" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" />
+                      </svg>
+                    ) : (
+                      <svg width="13" height="13" viewBox="0 0 14 14" aria-hidden="true">
+                        <rect x="4.5" y="4.5" width="7" height="7" rx="1.4" fill="none" stroke="currentColor" strokeWidth="1.3" />
+                        <path d="M9.5 4.5 V3 A1.2 1.2 0 0 0 8.3 1.8 H3 A1.2 1.2 0 0 0 1.8 3 V8.3 A1.2 1.2 0 0 0 3 9.5 H4.5" fill="none" stroke="currentColor" strokeWidth="1.3" />
+                      </svg>
+                    )}
+                  </button>
+                )}
+                <button
+                  className="expr-delete"
+                  title={row.kind === 'folder' ? 'フォルダーを削除（中の式は残ります）' : '削除'}
+                  aria-label={`${label}を削除`}
+                  onClick={() => props.onDelete(row.id)}
+                >
+                  ×
+                </button>
+              </div>
             )}
           </div>
         );
@@ -270,6 +296,11 @@ export function ExpressionList(props: Props) {
           <button className="expr-add" onClick={() => props.onAdd('folder')} title="式をまとめて開閉・表示の切り替えができる">
             ＋ フォルダー
           </button>
+          {props.onPaste && (
+            <button className="expr-add" onClick={props.onPaste} title="コピーした式やフォルダーを貼り付け（Ctrl+V）">
+              貼り付け
+            </button>
+          )}
         </div>
       )}
     </div>

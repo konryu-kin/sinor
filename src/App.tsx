@@ -27,10 +27,12 @@ import {
   loadProject,
   newId,
   PALETTE,
+  parseClipboardRows,
   parseProject,
   PRELUDE_ROWS,
   sanitizeName,
   saveProject,
+  serializeClipboardRows,
   type Snapshot,
 } from './project';
 
@@ -56,6 +58,29 @@ export function App() {
   const [stats, setStats] = useState<RenderStats | null>(null);
   const [canvasSize, setCanvasSize] = useState({ w: 0, h: 0 });
   const [focusId, setFocusId] = useState<string | null>(null);
+  // コピーした行・フォルダーのフォールバック保持（クリップボード読み取り不可時にも貼り付けられるように）
+  const [copiedPayload, setCopiedPayload] = useState<string | null>(null);
+  // コピー・切り取りのフィードバック（トースト表示と対象行のハイライト）
+  const [toast, setToast] = useState<string | null>(null);
+  const [copiedRowId, setCopiedRowId] = useState<string | null>(null);
+  const toastTimer = useRef<number | null>(null);
+  const flashToast = (msg: string, rowId?: string) => {
+    setToast(msg);
+    setCopiedRowId(rowId ?? null);
+    if (toastTimer.current !== null) window.clearTimeout(toastTimer.current);
+    toastTimer.current = window.setTimeout(() => {
+      setToast(null);
+      setCopiedRowId(null);
+    }, 1400);
+  };
+  useEffect(
+    () => () => {
+      if (toastTimer.current !== null) window.clearTimeout(toastTimer.current);
+    },
+    [],
+  );
+  const focusIdRef = useRef<string | null>(null);
+  focusIdRef.current = focusId;
   // タイムラプス表示中なら、表示しているコマの番号
   const [timelapse, setTimelapse] = useState<number | null>(null);
   const dark = usePrefersDark();
@@ -308,6 +333,147 @@ export function App() {
     const row: Row = kind === 'expr' ? base : { ...base, kind };
     updateRows((rs) => [...rs, row]);
     setFocusId(row.id);
+  };
+
+  const buildCopyPayload = (id: string): { payload: string; endIndex: number; index: number; isFolder: boolean; count: number } | null => {
+    const i = rows.findIndex((r) => r.id === id);
+    if (i < 0) return null;
+    const isFolder = rows[i].kind === 'folder';
+    const endIndex = isFolder ? folderEnd(rows, i) : i;
+    const picked = isFolder ? rows.slice(i, endIndex + 1) : [{ ...rows[i], inFolder: undefined }];
+    return { payload: serializeClipboardRows(picked), endIndex, index: i, isFolder, count: picked.length };
+  };
+
+  const copyRow = (id: string): string | null => {
+    const res = buildCopyPayload(id);
+    if (!res) return null;
+    setCopiedPayload(res.payload);
+    navigator.clipboard?.writeText(res.payload).catch(() => {});
+    flashToast(res.isFolder ? `フォルダーをコピーしました（${res.count} 行）` : 'スタイルごとコピーしました', id);
+    return res.payload;
+  };
+
+  const cutRow = (id: string): string | null => {
+    const res = buildCopyPayload(id);
+    if (!res) return null;
+    setCopiedPayload(res.payload);
+    navigator.clipboard?.writeText(res.payload).catch(() => {});
+    const { index, endIndex } = res;
+    const rest = [...rows.slice(0, index), ...rows.slice(endIndex + 1)];
+    updateRows(() => rest);
+    setFocusId(rest[Math.max(0, index - 1)]?.id ?? null);
+    flashToast(res.isFolder ? `フォルダーを切り取りました（${res.count} 行）` : '切り取りました');
+    return res.payload;
+  };
+
+  const pastePayload = (text: string, afterId: string | null): boolean => {
+    const incoming = parseClipboardRows(text);
+    if (!incoming || incoming.length === 0) return false;
+    const isFolderChunk = incoming[0].kind === 'folder';
+    updateRows((rs) => {
+      const i = afterId ? rs.findIndex((r) => r.id === afterId) : -1;
+      const cur = i >= 0 ? rs[i] : null;
+      const isEmptyExpr = !!cur && !cur.kind && cur.latex.trim() === '';
+      if (isFolderChunk) {
+        // フォルダーの塊は入れ子にせず、現在のフォルダーの末尾の直後（または末尾）に貼る
+        if (i < 0) return [...rs, ...incoming];
+        const owner = folderOf(rs)[i];
+        if (isEmptyExpr && !owner) {
+          return [...rs.slice(0, i), ...incoming, ...rs.slice(i + 1)];
+        }
+        const anchor = owner ? rs.indexOf(owner) : i;
+        const at = rs[anchor]?.kind === 'folder' ? folderEnd(rs, anchor) : i;
+        if (isEmptyExpr) {
+          // フォルダー内の空行にフォルダーを貼るときは、その空行を消して親フォルダーの直後に置く
+          const withoutEmpty = [...rs.slice(0, i), ...rs.slice(i + 1)];
+          const adjAt = at > i ? at - 1 : at;
+          return [...withoutEmpty.slice(0, adjAt + 1), ...incoming, ...withoutEmpty.slice(adjAt + 1)];
+        }
+        return [...rs.slice(0, at + 1), ...incoming, ...rs.slice(at + 1)];
+      }
+      if (i < 0 || !cur) return [...rs, ...incoming.map((r) => ({ ...r, inFolder: undefined }))];
+      if (isEmptyExpr) {
+        const inside = folderOf(rs)[i] !== null;
+        const prepared = incoming.map((r) => (inside ? { ...r, inFolder: true } : { ...r, inFolder: undefined }));
+        return [...rs.slice(0, i), ...prepared, ...rs.slice(i + 1)];
+      }
+      const inside = folderOf(rs)[i] !== null || (cur.kind === 'folder' && !cur.collapsed);
+      const at = cur.kind === 'folder' && cur.collapsed ? folderEnd(rs, i) : i;
+      const prepared = incoming.map((r) => (inside ? { ...r, inFolder: true } : { ...r, inFolder: undefined }));
+      return [...rs.slice(0, at + 1), ...prepared, ...rs.slice(at + 1)];
+    });
+    setFocusId(incoming[0].id);
+    return true;
+  };
+
+  const clipboardOpsRef = useRef({ copyRow, cutRow, pastePayload });
+  clipboardOpsRef.current = { copyRow, cutRow, pastePayload };
+
+  // 何も選択していない状態の Ctrl+C / Ctrl+X でフォーカス中の行（またはフォルダー全体）をコピー／切り取り、
+  // Ctrl+V でコピーした photon 行・フォルダーを貼り付け（通常のテキスト選択コピー・貼り付けは邪魔しない）
+  useEffect(() => {
+    const canCopyFocusedRow = (): boolean => {
+      if (!focusIdRef.current) return false;
+      const el = document.activeElement as (HTMLElement & { selectionIsCollapsed?: boolean; selectionStart?: number | null; selectionEnd?: number | null }) | null;
+      if (el && el !== document.body) {
+        // 式リスト外の入力欄（プロジェクト名・t・スタイル等）にいるときは横取りしない
+        if (!el.closest('.expr-list')) return false;
+        if (el.tagName === 'MATH-FIELD') return el.selectionIsCollapsed !== false;
+        if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') {
+          return el.selectionStart === el.selectionEnd;
+        }
+      }
+      const sel = window.getSelection();
+      return !sel || sel.isCollapsed;
+    };
+
+    const onCopy = (e: ClipboardEvent) => {
+      if (timelapse !== null || !canCopyFocusedRow()) return;
+      const payload = clipboardOpsRef.current.copyRow(focusIdRef.current!);
+      if (!payload) return;
+      e.clipboardData?.setData('text/plain', payload);
+      e.preventDefault();
+      e.stopPropagation();
+    };
+
+    const onCut = (e: ClipboardEvent) => {
+      if (timelapse !== null || !canCopyFocusedRow()) return;
+      const payload = clipboardOpsRef.current.cutRow(focusIdRef.current!);
+      if (!payload) return;
+      e.clipboardData?.setData('text/plain', payload);
+      e.preventDefault();
+      e.stopPropagation();
+    };
+
+    const onPaste = (e: ClipboardEvent) => {
+      if (timelapse !== null) return;
+      const text = e.clipboardData?.getData('text/plain') ?? '';
+      if (!text.trimStart().startsWith('{')) return;
+      if (clipboardOpsRef.current.pastePayload(text, focusIdRef.current)) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+    };
+
+    window.addEventListener('copy', onCopy, true);
+    window.addEventListener('cut', onCut, true);
+    window.addEventListener('paste', onPaste, true);
+    return () => {
+      window.removeEventListener('copy', onCopy, true);
+      window.removeEventListener('cut', onCut, true);
+      window.removeEventListener('paste', onPaste, true);
+    };
+  }, [timelapse]);
+
+  const pasteFromButton = async () => {
+    let text = '';
+    try {
+      text = (await navigator.clipboard?.readText()) ?? '';
+    } catch {
+      // 権限がない場合は直前にアプリ内でコピーした内容を使う
+    }
+    if (text && pastePayload(text, focusId)) return;
+    if (copiedPayload) pastePayload(copiedPayload, focusId);
   };
 
   const deleteRow = (id: string) => {
@@ -677,6 +843,7 @@ export function App() {
           results={program.results}
           warnings={warnings}
           focusId={focusId}
+          copiedId={snap ? null : copiedRowId}
           words={program.words}
           readOnly={snap !== null}
           header={
@@ -696,6 +863,8 @@ export function App() {
           onChange={(id, latex) => updateRows((rs) => rs.map((r) => (r.id === id ? { ...r, latex } : r)))}
           onInsertAfter={insertAfter}
           onDelete={deleteRow}
+          onCopy={copyRow}
+          onPaste={pasteFromButton}
           onToggleHidden={(id) => updateRows((rs) => rs.map((r) => (r.id === id ? { ...r, hidden: !r.hidden } : r)))}
           onStyleChange={(id, color: string, style: RowStyle | undefined) =>
             updateRows((rs) => rs.map((r) => (r.id === id ? { ...r, color, style } : r)))
@@ -709,6 +878,11 @@ export function App() {
           onToggleCollapsed={toggleCollapsed}
           onToggleInFolder={toggleInFolder}
         />
+        {toast && (
+          <div className="expr-toast" role="status" aria-live="polite">
+            {toast}
+          </div>
+        )}
       </section>
       {exporting && snapshotRef.current && canvasSize.w > 0 && canvasSize.h > 0 && (
         <ExportDialog
