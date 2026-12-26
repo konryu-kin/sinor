@@ -219,6 +219,26 @@ void main() {
 }
 `;
 
+const TRI_VS = `#version 300 es
+in vec2 a_pos;
+uniform vec2 u_size;
+uniform float u_dpr;
+void main() {
+  vec2 p = a_pos * u_dpr;
+  vec2 ndc = vec2((p.x / u_size.x) * 2.0 - 1.0, 1.0 - (p.y / u_size.y) * 2.0);
+  gl_Position = vec4(ndc, 0.0, 1.0);
+}
+`;
+
+const TRI_FS = `#version 300 es
+precision highp float;
+uniform vec3 u_color;
+out vec4 outColor;
+void main() {
+  outColor = vec4(u_color, 1.0);
+}
+`;
+
 export const POINT_SHAPE_ID = { circle: 0, ring: 1, square: 2, cross: 3 } as const;
 
 export class VectorGpuRenderer {
@@ -230,6 +250,9 @@ export class VectorGpuRenderer {
   private segProg: WebGLProgram | null = null;
   private segVao: WebGLVertexArrayObject | null = null;
   private segBuf: WebGLBuffer | null = null;
+  private triProg: WebGLProgram | null = null;
+  private triVao: WebGLVertexArrayObject | null = null;
+  private triBuf: WebGLBuffer | null = null;
   // 点群頂点シェーダーのキャッシュと、forValues 配列ごとの VBO キャッシュ（毎フレームの再アップロードを防ぐ）
   private cloudProgs = new Map<string, { prog: WebGLProgram; vao: WebGLVertexArrayObject; locP: number }>();
   private cloudBuf: WebGLBuffer | null = null;
@@ -276,7 +299,8 @@ export class VectorGpuRenderer {
   private init(gl: WebGL2RenderingContext) {
     this.ptProg = this.buildProg(gl, PT_VS, PT_FS);
     this.segProg = this.buildProg(gl, SEG_VS, SEG_FS);
-    if (!this.ptProg || !this.segProg) return;
+    this.triProg = this.buildProg(gl, TRI_VS, TRI_FS);
+    if (!this.ptProg || !this.segProg || !this.triProg) return;
 
     // 点用 VAO
     this.ptVao = gl.createVertexArray();
@@ -308,6 +332,15 @@ export class VectorGpuRenderer {
     gl.enableVertexAttribArray(locP1);
     gl.vertexAttribPointer(locP1, 2, gl.FLOAT, false, 16, 8);
     gl.vertexAttribDivisor(locP1, 1);
+
+    // 三角形メッシュ用 VAO（2 変数媒介変数領域の塗り）
+    this.triVao = gl.createVertexArray();
+    this.triBuf = gl.createBuffer();
+    gl.bindVertexArray(this.triVao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.triBuf);
+    const locTri = gl.getAttribLocation(this.triProg, 'a_pos');
+    gl.enableVertexAttribArray(locTri);
+    gl.vertexAttribPointer(locTri, 2, gl.FLOAT, false, 0, 0);
 
     gl.bindVertexArray(null);
   }
@@ -446,6 +479,37 @@ export class VectorGpuRenderer {
     gl.uniform1f(u('u_alpha'), alpha);
     gl.uniform1i(u('u_shape'), POINT_SHAPE_ID[shape]);
     gl.drawArrays(gl.POINTS, 0, count);
+    gl.bindVertexArray(null);
+    return this.canvas;
+  }
+
+  // 三角形メッシュを不透明 1.0 で 1 パス描画する（重なりや継ぎ目で濃くならないよう呼び出し側で globalAlpha を掛ける）
+  drawTriangles(
+    dw: number,
+    dh: number,
+    dpr: number,
+    verts: Float32Array,
+    vertexCount: number,
+    rgb: [number, number, number],
+  ): HTMLCanvasElement | OffscreenCanvas {
+    const gl = this.gl!;
+    if (this.canvas.width !== dw || this.canvas.height !== dh) {
+      this.canvas.width = dw;
+      this.canvas.height = dh;
+    }
+    gl.viewport(0, 0, dw, dh);
+    gl.clearColor(0, 0, 0, 0);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    gl.disable(gl.BLEND);
+    const p = this.triProg!;
+    gl.useProgram(p);
+    gl.bindVertexArray(this.triVao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.triBuf);
+    gl.bufferData(gl.ARRAY_BUFFER, verts.subarray(0, vertexCount * 2), gl.STREAM_DRAW);
+    gl.uniform2f(gl.getUniformLocation(p, 'u_size'), dw, dh);
+    gl.uniform1f(gl.getUniformLocation(p, 'u_dpr'), dpr);
+    gl.uniform3f(gl.getUniformLocation(p, 'u_color'), rgb[0], rgb[1], rgb[2]);
+    gl.drawArrays(gl.TRIANGLES, 0, vertexCount);
     gl.bindVertexArray(null);
     return this.canvas;
   }

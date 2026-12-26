@@ -1091,4 +1091,34 @@ describe('合成モード (blend)', () => {
       expect(pPar.plots[0].count).toBe(5000);
     }
   });
+
+  it('2 変数以上の媒介変数表示 (u, v, ...) -> (x, y) で面（領域）を描け、下段変数に依存する範囲も使える', () => {
+    const p1 = build('\\left(v\\cos u,v\\sin u\\right)\\operatorname{for}0\\le u\\le2\\pi,0\\le v\\le2');
+    expect(p1.plots.length).toBe(1);
+    expect(p1.plots[0].kind).toBe('parametric-region');
+    expect(p1.results.get('0')).toMatchObject({ status: 'plot', visual: 'ineq' });
+
+    const p2 = build(
+      '\\left(v\\cos u,v\\sin u\\right)\n\\operatorname{for}0\\le v\\le2+0.5\\cos\\left(5u\\right)\n\\operatorname{for}0\\le u\\le2\\pi',
+    );
+    expect(p2.plots.length).toBe(1);
+    const pr = p2.plots[0];
+    expect(pr.kind).toBe('parametric-region');
+    if (pr.kind === 'parametric-region') {
+      expect(pr.ranges.length).toBe(2);
+      expect(pr.ranges[0].loFn(NaN, NaN, [])).toBeCloseTo(0);
+      expect(pr.ranges[0].hiFn(NaN, NaN, [])).toBeCloseTo(2 * Math.PI);
+      expect(pr.ranges[1].hiFn(NaN, NaN, [0])).toBeCloseTo(2.5);
+      expect(pr.ranges[1].hiFn(NaN, NaN, [Math.PI / 5])).toBeCloseTo(1.5);
+    }
+
+    // 3 変数の媒介変数表示（3次元立体の2次元射影など）も描ける
+    const p3 = build('\\left(u+0.5w,v+0.3w\\right)\\operatorname{for}0\\le u\\le1,0\\le v\\le1,0\\le w\\le1');
+    expect(p3.plots.length).toBe(1);
+    const pr3 = p3.plots[0];
+    expect(pr3.kind).toBe('parametric-region');
+    if (pr3.kind === 'parametric-region') {
+      expect(pr3.ranges.length).toBe(3);
+    }
+  });
 });

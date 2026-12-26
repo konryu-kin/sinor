@@ -166,6 +166,12 @@ export type Plot =
       tMinFn?: Evaluator;
       tMaxFn?: Evaluator;
     })
+  | (PlotBase & {
+      // 2 変数以上の媒介変数領域 (u_0, ..., u_{d-1}) -> (x, y)。各範囲はより下段の変数 a[0..k-1] に依存してもよい
+      kind: 'parametric-region';
+      fns: Evaluator[]; // a[0..d-1] = u_0..u_{d-1}
+      ranges: { loFn: Evaluator; hiFn: Evaluator }[];
+    })
   | (PlotBase & { kind: 'point'; fns: Evaluator[] })
   | (PlotBase & {
       // for で生成した大量の陽関数曲線（1 つのコンパイル済み関数 + フラット配列、最大 10 万本）
@@ -550,7 +556,7 @@ export function buildProgram(sourceFiles: SourceFile[], activeName: string, opti
       let interpret: ResolvedInterpret | undefined;
       let options: InterpretOption[] | undefined;
       for (const [i, inst] of instances.entries()) {
-        const r = compileRow(inst.items, p.stmt.ops, inst.range, p.row, `${p.row.id}#${i}`, compiler, program);
+        const r = compileRow(inst.items, p.stmt.ops, inst.ranges, p.row, `${p.row.id}#${i}`, compiler, program);
         if (r.interpret) interpret = r.interpret;
         if (r.options) options = r.options;
         if (r.kind === 'value') values.push(r.value);
@@ -676,7 +682,7 @@ function validateClauses(clauses: Clause[]) {
           exprs.push(...f.list.items);
         } else {
           rangeCount++;
-          if (rangeCount > 1) throw new CompileError('連続した範囲の for（媒介変数）は1つまでです');
+          if (rangeCount > 8) throw new CompileError('連続した範囲の for（媒介変数）は 8 つまでです');
           if (RESERVED.has(f.name) && f.name !== 't') throw new CompileError(`"${f.name}" は媒介変数に使えません`);
           exprs.push(f.lo, f.hi);
         }
@@ -1134,7 +1140,7 @@ function expandLists(instances: ExpandedInstance[], c: Compiler): ExpandedInstan
     if (out.length + len > MAX_INSTANCES) throw new CompileError(`列が長すぎます（${MAX_INSTANCES} 個まで描けます）`);
     for (let k = 1; k <= len; k++) {
       const map = new Map<string, Node>([...lists.keys()].map((name) => [name, { k: 'apply', name, sub: [num(k)], args: null }]));
-      out.push({ items: inst.items.map((n) => substitute(n, map)), range: inst.range });
+      out.push({ items: inst.items.map((n) => substitute(n, map)), ranges: inst.ranges });
     }
   }
   return out;
@@ -1185,16 +1191,17 @@ interface ParamRange {
 
 interface ExpandedInstance {
   items: Node[];
-  range: ParamRange | null;
+  ranges: ParamRange[];
 }
 
 // where / for の補足節を「下の段が上の段を補足する」向き（下から上）に展開する
 function expandClauses(stmt: ExprStatement, c: Compiler): ExpandedInstance[] {
-  if (stmt.clauses.length === 0) return [{ items: stmt.items, range: null }];
+  if (stmt.clauses.length === 0) return [{ items: stmt.items, ranges: [] }];
   validateClauses(stmt.clauses);
 
-  type State = { env: Map<string, Node>; range: { name: string; lo: Node; hi: Node } | null };
-  let states: State[] = [{ env: new Map(), range: null }];
+  type RawRange = { name: string; lo: Node; hi: Node };
+  type State = { env: Map<string, Node>; ranges: RawRange[] };
+  let states: State[] = [{ env: new Map(), ranges: [] }];
 
   for (let k = stmt.clauses.length - 1; k >= 0; k--) {
     const cl = stmt.clauses[k];
@@ -1214,17 +1221,19 @@ function expandClauses(stmt: ExprStatement, c: Compiler): ExpandedInstance[] {
     const nextStates: State[] = [];
 
     for (const st of states) {
-      let range = st.range;
-      if (rangeItems.length === 1) {
-        const r = rangeItems[0];
-        range = {
-          name: r.name,
-          lo: st.env.size > 0 ? substitute(r.lo, st.env) : r.lo,
-          hi: st.env.size > 0 ? substitute(r.hi, st.env) : r.hi,
-        };
-      }
+      const ranges =
+        rangeItems.length > 0
+          ? [
+              ...st.ranges,
+              ...rangeItems.map((r) => ({
+                name: r.name,
+                lo: st.env.size > 0 ? substitute(r.lo, st.env) : r.lo,
+                hi: st.env.size > 0 ? substitute(r.hi, st.env) : r.hi,
+              })),
+            ]
+          : st.ranges;
       if (listItems.length === 0) {
-        nextStates.push({ env: st.env, range });
+        nextStates.push({ env: st.env, ranges });
         continue;
       }
       // 同じ for 行内のカンマ区切りは並列に st.env で評価し、直積をとる
@@ -1250,30 +1259,40 @@ function expandClauses(stmt: ExprStatement, c: Compiler): ExpandedInstance[] {
         }
         combos = grown;
       }
-      for (const env of combos) nextStates.push({ env, range });
+      for (const env of combos) nextStates.push({ env, ranges });
     }
     states = nextStates;
   }
 
-  return states.map((st) => ({
-    items: st.env.size > 0 ? stmt.items.map((n) => substitute(n, st.env)) : stmt.items,
-    range: st.range ? compileRange(st.range.name, st.range.lo, st.range.hi, c) : null,
-  }));
+  return states.map((st) => {
+    const compiledRanges: ParamRange[] = [];
+    const outerNames: string[] = [];
+    for (let i = 0; i < st.ranges.length; i++) {
+      const r = st.ranges[i];
+      compiledRanges.push(compileRange(r.name, r.lo, r.hi, c, outerNames));
+      outerNames.push(r.name);
+    }
+    return {
+      items: st.env.size > 0 ? stmt.items.map((n) => substitute(n, st.env)) : stmt.items,
+      ranges: compiledRanges,
+    };
+  });
 }
 
-function compileRange(name: string, loNode: Node, hiNode: Node, c: Compiler): ParamRange {
-  const loDeps = c.dependencies(loNode);
-  const hiDeps = c.dependencies(hiNode);
+function compileRange(name: string, loNode: Node, hiNode: Node, c: Compiler, outerNames: string[] = []): ParamRange {
+  const outerParams: Param[] = outerNames.map((n, idx) => ({ name: n, offset: idx, dim: 1 }));
+  const loDeps = c.dependencies(loNode, outerNames);
+  const hiDeps = c.dependencies(hiNode, outerNames);
   if (loDeps.has('x') || loDeps.has('y') || hiDeps.has('x') || hiDeps.has('y')) {
     throw new CompileError('媒介変数の範囲は x, y を含まない式にしてください');
   }
-  const loFn = c.compileScalar(loNode, [], '媒介変数の下限').fn;
-  const hiFn = c.compileScalar(hiNode, [], '媒介変数の上限').fn;
-  const dynamic = loDeps.has('t') || hiDeps.has('t');
-  const lo = loFn(NaN, NaN, []);
-  const hi = hiFn(NaN, NaN, []);
+  const loFn = compileFast(c, loNode, outerParams)?.[0] ?? c.compileScalar(loNode, outerParams, '媒介変数の下限').fn;
+  const hiFn = compileFast(c, hiNode, outerParams)?.[0] ?? c.compileScalar(hiNode, outerParams, '媒介変数の上限').fn;
+  const dynamic = loDeps.has('t') || hiDeps.has('t') || outerNames.length > 0;
+  const lo = outerNames.length > 0 ? NaN : loFn(NaN, NaN, []);
+  const hi = outerNames.length > 0 ? NaN : hiFn(NaN, NaN, []);
   if (!dynamic && !(lo < hi)) throw new CompileError('媒介変数の範囲は「下限 < 上限」にしてください');
-  return dynamic ? { name, lo, hi, loFn, hiFn, dynamic: true } : { name, lo, hi };
+  return dynamic ? { name, lo, hi, loFn, hiFn, dynamic: true } : { name, lo, hi, loFn, hiFn };
 }
 
 function constant(n: Node, c: Compiler): number {
@@ -1310,14 +1329,16 @@ function tryCompileParameterizedFor(
   if (program.space || stmt.clauses.length === 0) return null;
   if (stmt.ops.length > 1 || (stmt.ops.length === 1 && stmt.ops[0] !== '=')) return null;
   let hasListFor = false;
+  let rangeCount = 0;
   let rangeRaw: { name: string; lo: Node; hi: Node } | null = null;
   for (const cl of stmt.clauses) {
     if (cl.kind !== 'for') continue;
     for (const f of cl.items) {
       if (f.kind === 'list') hasListFor = true;
+      else rangeCount++;
     }
   }
-  if (!hasListFor) return null;
+  if (!hasListFor || rangeCount >= 2) return null;
 
   validateClauses(stmt.clauses);
 
@@ -1772,7 +1793,7 @@ function resolveInterpret(
 function compileRow(
   items: Node[],
   ops: CmpOp[],
-  range: ParamRange | null,
+  ranges: ParamRange[],
   row: Row,
   key: string,
   c: Compiler,
@@ -1785,12 +1806,41 @@ function compileRow(
     if (isAnim) program.animated = true;
     if (!row.hidden) program.plots.push(isAnim ? { ...p, animated: true } : p);
   };
+  const range = ranges.length === 1 ? ranges[0] : null;
   if (program.space) {
     return compileRow3d(items, ops, range, row, key, c, base, push, program);
   }
 
   if (ops.length === 0) {
     const e = items[0];
+
+    // 2 変数以上の媒介変数表示 (u_0, ..., u_{d-1}) -> (x, y)（像の領域を塗る）
+    if (ranges.length >= 2) {
+      const names = ranges.map((r) => r.name);
+      const params: Param[] = names.map((name, idx) => ({ name, offset: idx, dim: 1 }));
+      const compiled = c.compile(e, params);
+      const fastFns = !row.hidden && !compiled.pair ? compileFast(c, e, params) : null;
+      const fns = fastFns ?? compiled.fns;
+      const dim = fns.length;
+      const deps = c.dependencies(e, names);
+      if (dim < 2) throw new Unsupported('多変数の媒介変数表示は、点 (a, b) の式にだけ使えます');
+      if (deps.has('x') || deps.has('y')) throw new Unsupported('媒介変数表示の式に x, y は使えません');
+      if (ranges.some((r) => r.dynamic)) deps.add('t');
+      push(
+        {
+          ...base(compiled.cost),
+          kind: 'parametric-region',
+          fns,
+          ranges: ranges.map((r) => ({ loFn: r.loFn ?? (() => r.lo), hiFn: r.hiFn ?? (() => r.hi) })),
+        },
+        deps,
+      );
+      return {
+        kind: 'plot',
+        message: `媒介変数領域（${names.join(', ')}）`,
+        visual: 'ineq',
+      };
+    }
 
     // for 0 <= t <= 1 があるときだけ媒介変数表示
     const params: Param[] = range ? [{ name: range.name, offset: 0, dim: 1 }] : [];
@@ -1849,7 +1899,7 @@ function compileRow(
     return { kind: 'plot', message: label, visual: 'point', interpret: chosen, options };
   }
 
-  if (range) throw new Unsupported('連続した範囲の for（媒介変数表示）は、点 (a, b) の式にだけ使えます');
+  if (ranges.length > 0) throw new Unsupported('連続した範囲の for（媒介変数表示）は、点 (a, b) の式にだけ使えます');
   if (ops.includes('!=')) throw new Unsupported('≠ は条件分岐の中でだけ使えます');
   const deps = new Set(items.flatMap((n) => [...c.dependencies(n)]));
   if (!deps.has('x') && !deps.has('y')) throw new Unsupported('x か y を含む式にしてください');

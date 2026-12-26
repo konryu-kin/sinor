@@ -75,6 +75,8 @@ const ITEMS: Item[] = [
   { expr: 'y=\\frac{x}{k}+k\n\\operatorname{for}k=\\left[1...4\\right]' },
   { expr: '\\left(i,j\\right)\n\\operatorname{for}i=\\left[1...j\\right]\n\\operatorname{for}j=\\left[1...4\\right]' },
   { expr: '\\left(r\\cos a,r\\sin a\\right)\n\\operatorname{where}r=2+0.5\\cos\\left(5a\\right)\n\\operatorname{for}0\\le a\\le2\\pi' },
+  { note: '連続した範囲の for を 2 つ書くと、2 変数の媒介変数領域（面）として塗りつぶされます。' },
+  { expr: '\\left(v\\cos u,v\\sin u\\right)\n\\operatorname{for}0\\le v\\le2+0.5\\cos\\left(5u\\right)\n\\operatorname{for}0\\le u\\le2\\pi', hidden: true },
 
   { folder: '7. ∑・∫・微分' },
   { note: '∑ と ∏ は整数の範囲で足し上げ・掛け合わせ、∫ は数値積分、d/dx は数値微分です（d/dx や積分の dx は入力時に立体の d に自動整形されます）。' },

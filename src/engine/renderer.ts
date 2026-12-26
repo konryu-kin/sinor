@@ -46,6 +46,221 @@ type PointPlot = Extract<Plot, { kind: 'point' }>;
 type PointCloudPlot = Extract<Plot, { kind: 'point-cloud' }>;
 type ExplicitBatchPlot = Extract<Plot, { kind: 'explicit-batch' }>;
 type ParametricBatchPlot = Extract<Plot, { kind: 'parametric-batch' }>;
+type ParametricRegionPlot = Extract<Plot, { kind: 'parametric-region' }>;
+
+// 2 変数以上の媒介変数領域 (u_0, ..., u_{d-1}) -> (x, y) を格子メッシュで塗る。
+// 2 変数は 64×64 メッシュ＋周期継ぎ目を省いた境界線、3 変数以上は全軸ペアの断面三角形で射影領域を隙間なく塗る。
+function drawParametricRegion(
+  ctx: Ctx2D,
+  w: number,
+  h: number,
+  view: View,
+  plot: ParametricRegionPlot,
+  opts: RenderOptions,
+): number {
+  const { fillHidden, fillOpacity, lineHidden, width, opacity } = plot.style;
+  const doFill = !fillHidden && fillOpacity > 0;
+  const doLine = !lineHidden && width > 0 && opacity > 0;
+  if (!doFill && !doLine) return 0;
+
+  const fx = plot.fns[0];
+  const fy = plot.fns[1];
+  const D = plot.ranges.length;
+  if (!fx || !fy || D < 2) return 0;
+
+  // 総頂点数が約 4,000〜5,000 点に収まるよう各軸の分割数を決める
+  const targetPts = opts.step > 1.5 ? 1600 : 4096;
+  const segs = D === 2 ? (opts.step > 1.5 ? 40 : 64) : Math.max(2, Math.floor(Math.pow(targetPts, 1 / D)) - 1);
+  const dimSize = segs + 1;
+  const strides = new Array<number>(D);
+  let total = 1;
+  for (let d = D - 1; d >= 0; d--) {
+    strides[d] = total;
+    total *= dimSize;
+  }
+
+  const gx = new Float32Array(total);
+  const gy = new Float32Array(total);
+  const ok = new Uint8Array(total);
+  const args = new Array<number>(D).fill(0);
+  let evals = 0;
+
+  // 下段の変数（d = 0）から順に範囲を評価しながら全格子点を埋める
+  const sampleGrid = (d: number, baseIdx: number) => {
+    const r = plot.ranges[d];
+    const lo = r.loFn(NaN, NaN, args);
+    const hi = r.hiFn(NaN, NaN, args);
+    if (!Number.isFinite(lo) || !Number.isFinite(hi) || lo >= hi) return;
+    const st = strides[d];
+    if (d === D - 1) {
+      for (let i = 0; i <= segs; i++) {
+        args[d] = lo + ((hi - lo) * i) / segs;
+        const x = fx(NaN, NaN, args);
+        const y = fy(NaN, NaN, args);
+        evals += 2;
+        const idx = baseIdx + i * st;
+        if (Number.isFinite(x) && Number.isFinite(y)) {
+          gx[idx] = clampPx(w / 2 + (x - view.cx) * view.scale, w);
+          gy[idx] = clampPx(h / 2 - (y - view.cy) * view.scale, h);
+          ok[idx] = 1;
+        }
+      }
+      return;
+    }
+    for (let i = 0; i <= segs; i++) {
+      args[d] = lo + ((hi - lo) * i) / segs;
+      sampleGrid(d + 1, baseIdx + i * st);
+    }
+  };
+  sampleGrid(0, 0);
+
+  const jumpMax = Math.max(w, h);
+  const triOk = (a: number, b: number, c: number) =>
+    ok[a] &&
+    ok[b] &&
+    ok[c] &&
+    Math.hypot(gx[a] - gx[b], gy[a] - gy[b]) <= jumpMax &&
+    Math.hypot(gx[b] - gx[c], gy[b] - gy[c]) <= jumpMax &&
+    Math.hypot(gx[c] - gx[a], gy[c] - gy[a]) <= jumpMax;
+
+  if (doFill) {
+    let vertCount = 0;
+    const pushQuad = (a: number, b: number, c: number, d: number) => {
+      if (triOk(a, b, d)) {
+        const buf = ensureVecBuf((vertCount + 3) * 2);
+        const o = vertCount * 2;
+        buf[o] = gx[a];
+        buf[o + 1] = gy[a];
+        buf[o + 2] = gx[b];
+        buf[o + 3] = gy[b];
+        buf[o + 4] = gx[d];
+        buf[o + 5] = gy[d];
+        vertCount += 3;
+      }
+      if (triOk(a, d, c)) {
+        const buf = ensureVecBuf((vertCount + 3) * 2);
+        const o = vertCount * 2;
+        buf[o] = gx[a];
+        buf[o + 1] = gy[a];
+        buf[o + 2] = gx[d];
+        buf[o + 3] = gy[d];
+        buf[o + 4] = gx[c];
+        buf[o + 5] = gy[c];
+        vertCount += 3;
+      }
+    };
+
+    // 任意の 2 軸 (d1, d2) の断面四角形をすべて三角形化する（3 変数以上でもどの射影方向でも隙間が出ない）
+    for (let d1 = 0; d1 < D; d1++) {
+      for (let d2 = d1 + 1; d2 < D; d2++) {
+        const s1 = strides[d1];
+        const s2 = strides[d2];
+        const walk = (d: number, baseIdx: number) => {
+          if (d === D) {
+            for (let i = 0; i < segs; i++) {
+              for (let j = 0; j < segs; j++) {
+                const a = baseIdx + i * s1 + j * s2;
+                pushQuad(a, a + s1, a + s2, a + s1 + s2);
+              }
+            }
+            return;
+          }
+          if (d === d1 || d === d2) {
+            walk(d + 1, baseIdx);
+            return;
+          }
+          const st = strides[d];
+          for (let k = 0; k <= segs; k++) walk(d + 1, baseIdx + k * st);
+        };
+        walk(0, 0);
+      }
+    }
+
+    if (vertCount > 0) {
+      let drewGpu = false;
+      if (opts.mode === 'gpu' && typeof ctx.drawImage === 'function') {
+        vecGpu ??= new VectorGpuRenderer();
+        if (vecGpu.available) {
+          const dw = Math.max(1, Math.round(w * opts.dpr));
+          const dh = Math.max(1, Math.round(h * opts.dpr));
+          const canvas = vecGpu.drawTriangles(dw, dh, opts.dpr, vecBuf, vertCount, hexToRgb(plot.color));
+          ctx.globalAlpha = fillOpacity;
+          ctx.drawImage(canvas, 0, 0, w, h);
+          ctx.globalAlpha = 1;
+          drewGpu = true;
+        }
+      }
+      if (!drewGpu) {
+        ctx.globalAlpha = fillOpacity;
+        ctx.fillStyle = plot.color;
+        ctx.beginPath();
+        for (let k = 0; k < vertCount; k += 3) {
+          const o = k * 2;
+          ctx.moveTo(vecBuf[o], vecBuf[o + 1]);
+          ctx.lineTo(vecBuf[o + 2], vecBuf[o + 3]);
+          ctx.lineTo(vecBuf[o + 4], vecBuf[o + 5]);
+          ctx.closePath();
+        }
+        ctx.fill();
+        ctx.globalAlpha = 1;
+      }
+    }
+  }
+
+  // 2 変数のときだけ外周境界線を描く（周期的な継ぎ目には内側の線を引かない）
+  if (doLine && D === 2) {
+    const s0 = strides[0];
+    const s1 = strides[1];
+    const edgeClosed = (idxA: (k: number) => number, idxB: (k: number) => number) => {
+      let checked = 0;
+      for (let k = 0; k <= segs; k += Math.max(1, segs >> 3)) {
+        const a = idxA(k);
+        const b = idxB(k);
+        if (!ok[a] || !ok[b]) continue;
+        checked++;
+        if (Math.hypot(gx[a] - gx[b], gy[a] - gy[b]) > 1.5) return false;
+      }
+      return checked > 0;
+    };
+    const uClosed = edgeClosed((j) => j * s1, (j) => segs * s0 + j * s1);
+    const vClosed = edgeClosed((i) => i * s0, (i) => i * s0 + segs * s1);
+
+    const traceEdge = (idxAt: (k: number) => number) => {
+      let hasPrev = false;
+      let px = 0;
+      let py = 0;
+      for (let k = 0; k <= segs; k++) {
+        const idx = idxAt(k);
+        if (!ok[idx]) {
+          hasPrev = false;
+          continue;
+        }
+        const cx = gx[idx];
+        const cy = gy[idx];
+        if (!hasPrev || Math.hypot(cx - px, cy - py) > jumpMax) ctx.moveTo(cx, cy);
+        else ctx.lineTo(cx, cy);
+        px = cx;
+        py = cy;
+        hasPrev = true;
+      }
+    };
+
+    beginLine(ctx, plot.color, plot.style);
+    ctx.beginPath();
+    if (!vClosed) {
+      traceEdge((i) => i * s0);
+      traceEdge((i) => i * s0 + segs * s1);
+    }
+    if (!uClosed) {
+      traceEdge((j) => j * s1);
+      traceEdge((j) => segs * s0 + j * s1);
+    }
+    ctx.stroke();
+    endLine(ctx);
+  }
+
+  return evals;
+}
 
 // for で生成した大量の陽関数曲線（最大 10 万本）を 1 パス（実線 GPU 時は 1 インスタンス描画）で描く
 function drawExplicitBatch(
@@ -570,6 +785,9 @@ function drawPlots(
             break;
           case 'parametric':
             n = drawParametric(ctx, width, height, view, plot, step);
+            break;
+          case 'parametric-region':
+            n = drawParametricRegion(ctx, width, height, view, plot, opts);
             break;
           case 'point':
             n = drawPoint(ctx, width, height, view, plot);
