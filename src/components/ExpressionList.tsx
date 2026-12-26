@@ -113,7 +113,7 @@ export function ExpressionList(props: Props) {
             }}
           >
             <div
-              className={'expr-gutter' + (canDrag ? ' draggable' : '')}
+              className={'expr-handle' + (canDrag ? ' draggable' : '')}
               draggable={canDrag}
               title={canDrag ? 'ドラッグで行の順番を入れ替え' : undefined}
               onDragStart={(e) => {
@@ -121,23 +121,81 @@ export function ExpressionList(props: Props) {
                 setDragId(row.id);
                 e.dataTransfer.effectAllowed = 'move';
                 e.dataTransfer.setData('text/plain', row.id);
+                // 行全体をドラッグプレビューにする
+                const rowEl = e.currentTarget.closest('.expr-row');
+                if (rowEl) {
+                  const rect = rowEl.getBoundingClientRect();
+                  e.dataTransfer.setDragImage(rowEl, e.clientX - rect.left, e.clientY - rect.top);
+                }
               }}
               onDragEnd={() => {
                 setDragId(null);
                 setDropAt(null);
               }}
             >
-              <span className="expr-index">{i + 1}</span>
-              {!props.readOnly && (folder || canEnter) && (
-                <button
-                  className="expr-style"
-                  title={folder ? 'フォルダーから出す' : 'すぐ上のフォルダーに入れる'}
-                  aria-label={folder ? `${label}をフォルダーから出す` : `${label}をフォルダーに入れる`}
-                  onClick={() => props.onToggleInFolder(row.id)}
-                >
-                  {folder ? '⇤' : '⇥'}
-                </button>
-              )}
+              <div className="expr-gutter">
+                <div className="expr-gutter-top">
+                  {canDrag && (
+                    <svg className="expr-grip" width="8" height="12" viewBox="0 0 8 12" aria-hidden="true">
+                      <circle cx="2" cy="2" r="1.1" fill="currentColor" />
+                      <circle cx="6" cy="2" r="1.1" fill="currentColor" />
+                      <circle cx="2" cy="6" r="1.1" fill="currentColor" />
+                      <circle cx="6" cy="6" r="1.1" fill="currentColor" />
+                      <circle cx="2" cy="10" r="1.1" fill="currentColor" />
+                      <circle cx="6" cy="10" r="1.1" fill="currentColor" />
+                    </svg>
+                  )}
+                  <span className="expr-index">{i + 1}</span>
+                </div>
+                {!props.readOnly && (folder || canEnter) && (
+                  <button
+                    className="expr-style"
+                    title={folder ? 'フォルダーから出す' : 'すぐ上のフォルダーに入れる'}
+                    aria-label={folder ? `${label}をフォルダーから出す` : `${label}をフォルダーに入れる`}
+                    onClick={() => props.onToggleInFolder(row.id)}
+                  >
+                    {folder ? '⇤' : '⇥'}
+                  </button>
+                )}
+              </div>
+              {row.kind === 'folder' ? (
+                <>
+                  <button
+                    className={'folder-eye' + (row.hidden ? ' hidden' : '')}
+                    title={row.hidden ? '中の式を表示する' : '中の式をまとめて非表示にする'}
+                    aria-label={row.hidden ? `${label}のフォルダーの中を表示する` : `${label}のフォルダーの中を非表示にする`}
+                    disabled={props.readOnly}
+                    onClick={() => props.onToggleHidden(row.id)}
+                  >
+                    <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
+                      <path d="M1.5 4 V12.5 H14.5 V5.5 H7.5 L6 4 Z" fill={row.hidden ? 'none' : 'currentColor'} stroke="currentColor" strokeWidth="1.3" strokeLinejoin="round" />
+                    </svg>
+                  </button>
+                  <button
+                    className="folder-toggle"
+                    title={row.collapsed ? '開く' : '閉じる'}
+                    aria-label={row.collapsed ? `${label}のフォルダーを開く` : `${label}のフォルダーを閉じる`}
+                    aria-expanded={!row.collapsed}
+                    onClick={() => props.onToggleCollapsed(row.id)}
+                  >
+                    <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true" style={{ transform: row.collapsed ? 'rotate(-90deg)' : undefined }}>
+                      <path d="M2.5 4 L6 7.5 L9.5 4" fill="none" stroke="currentColor" strokeWidth="1.6" />
+                    </svg>
+                  </button>
+                </>
+              ) : row.kind !== 'note' ? (
+                <RowBadge
+                  row={row}
+                  label={label}
+                  result={result}
+                  warning={warning}
+                  visual={visual}
+                  folderHidden={!!folder?.hidden}
+                  readOnly={props.readOnly}
+                  onToggleHidden={() => props.onToggleHidden(row.id)}
+                  onOpenStyle={canStyle ? () => setStyling(styling === row.id ? null : row.id) : undefined}
+                />
+              ) : null}
             </div>
             {styling === row.id && (
               <StylePopover
@@ -150,49 +208,25 @@ export function ExpressionList(props: Props) {
             )}
 
             {row.kind === 'folder' ? (
-              <>
-                <button
-                  className={'folder-eye' + (row.hidden ? ' hidden' : '')}
-                  title={row.hidden ? '中の式を表示する' : '中の式をまとめて非表示にする'}
-                  aria-label={row.hidden ? `${label}のフォルダーの中を表示する` : `${label}のフォルダーの中を非表示にする`}
-                  disabled={props.readOnly}
-                  onClick={() => props.onToggleHidden(row.id)}
-                >
-                  <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
-                    <path d="M1.5 4 V12.5 H14.5 V5.5 H7.5 L6 4 Z" fill={row.hidden ? 'none' : 'currentColor'} stroke="currentColor" strokeWidth="1.3" strokeLinejoin="round" />
-                  </svg>
-                </button>
-                <button
-                  className="folder-toggle"
-                  title={row.collapsed ? '開く' : '閉じる'}
-                  aria-label={row.collapsed ? `${label}のフォルダーを開く` : `${label}のフォルダーを閉じる`}
-                  aria-expanded={!row.collapsed}
-                  onClick={() => props.onToggleCollapsed(row.id)}
-                >
-                  <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true" style={{ transform: row.collapsed ? 'rotate(-90deg)' : undefined }}>
-                    <path d="M2.5 4 L6 7.5 L9.5 4" fill="none" stroke="currentColor" strokeWidth="1.6" />
-                  </svg>
-                </button>
-                <div className="expr-body">
-                  <PlainInput
-                    className="folder-title"
-                    value={row.latex}
-                    placeholder="フォルダー"
-                    label={`${label}のフォルダーの名前`}
-                    focused={focused}
-                    focusEdge={focused && nav?.id === row.id ? nav.edge : undefined}
-                    focusTick={focused && nav?.id === row.id ? nav.tick : undefined}
-                    readOnly={props.readOnly}
-                    onChange={(v) => props.onChange(row.id, v)}
-                    onEnter={() => props.onInsertAfter(row.id)}
-                    onDeleteEmpty={() => props.onDelete(row.id)}
-                    onMovePrevRow={() => moveRow(row.id, -1)}
-                    onMoveNextRow={() => moveRow(row.id, 1)}
-                    onFocus={() => focusRow(row.id)}
-                  />
-                  <div className="expr-note">{counts.get(row.id) ?? 0} 行{row.hidden ? '・非表示' : ''}</div>
-                </div>
-              </>
+              <div className="expr-body">
+                <PlainInput
+                  className="folder-title"
+                  value={row.latex}
+                  placeholder="フォルダー"
+                  label={`${label}のフォルダーの名前`}
+                  focused={focused}
+                  focusEdge={focused && nav?.id === row.id ? nav.edge : undefined}
+                  focusTick={focused && nav?.id === row.id ? nav.tick : undefined}
+                  readOnly={props.readOnly}
+                  onChange={(v) => props.onChange(row.id, v)}
+                  onEnter={() => props.onInsertAfter(row.id)}
+                  onDeleteEmpty={() => props.onDelete(row.id)}
+                  onMovePrevRow={() => moveRow(row.id, -1)}
+                  onMoveNextRow={() => moveRow(row.id, 1)}
+                  onFocus={() => focusRow(row.id)}
+                />
+                <div className="expr-note">{counts.get(row.id) ?? 0} 行{row.hidden ? '・非表示' : ''}</div>
+              </div>
             ) : row.kind === 'note' ? (
               <div className="expr-body">
                 <PlainInput
@@ -214,42 +248,29 @@ export function ExpressionList(props: Props) {
                 />
               </div>
             ) : (
-              <>
-                <RowBadge
-                  row={row}
-                  label={label}
-                  result={result}
-                  warning={warning}
-                  visual={visual}
-                  folderHidden={!!folder?.hidden}
+              <div className="expr-body">
+                <MathInput
+                  value={row.latex}
+                  focused={focused}
+                  focusEdge={focused && nav?.id === row.id ? nav.edge : undefined}
+                  focusTick={focused && nav?.id === row.id ? nav.tick : undefined}
                   readOnly={props.readOnly}
-                  onToggleHidden={() => props.onToggleHidden(row.id)}
-                  onOpenStyle={canStyle ? () => setStyling(styling === row.id ? null : row.id) : undefined}
+                  words={props.words}
+                  onChange={(latex) => props.onChange(row.id, latex)}
+                  onEnter={() => props.onInsertAfter(row.id)}
+                  onDeleteEmpty={() => props.onDelete(row.id)}
+                  onMovePrevRow={() => moveRow(row.id, -1)}
+                  onMoveNextRow={() => moveRow(row.id, 1)}
+                  onFocus={() => focusRow(row.id)}
                 />
-                <div className="expr-body">
-                  <MathInput
-                    value={row.latex}
-                    focused={focused}
-                    focusEdge={focused && nav?.id === row.id ? nav.edge : undefined}
-                    focusTick={focused && nav?.id === row.id ? nav.tick : undefined}
-                    readOnly={props.readOnly}
-                    words={props.words}
-                    onChange={(latex) => props.onChange(row.id, latex)}
-                    onEnter={() => props.onInsertAfter(row.id)}
-                    onDeleteEmpty={() => props.onDelete(row.id)}
-                    onMovePrevRow={() => moveRow(row.id, -1)}
-                    onMoveNextRow={() => moveRow(row.id, 1)}
-                    onFocus={() => focusRow(row.id)}
-                  />
-                  <ResultLine
-                    label={label}
-                    result={props.results.get(row.id)}
-                    warning={props.warnings.get(row.id)}
-                    readOnly={props.readOnly}
-                    onInterpretChange={props.onInterpretChange ? (v) => props.onInterpretChange!(row.id, v) : undefined}
-                  />
-                </div>
-              </>
+                <ResultLine
+                  label={label}
+                  result={props.results.get(row.id)}
+                  warning={props.warnings.get(row.id)}
+                  readOnly={props.readOnly}
+                  onInterpretChange={props.onInterpretChange ? (v) => props.onInterpretChange!(row.id, v) : undefined}
+                />
+              </div>
             )}
             {!props.readOnly && (
               <div className="expr-actions">

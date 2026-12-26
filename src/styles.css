@@ -254,7 +254,36 @@ input {
   box-shadow: inset 2px 0 0 var(--accent);
 }
 
-/* 行番号と、その下のスタイルのボタン */
+/* 左側のドラッグハンドル（行番号 + アイコンをまとめて掴める） */
+.expr-handle {
+  display: flex;
+  align-items: flex-start;
+  align-self: stretch;
+  flex-shrink: 0;
+  margin: -4px 0 -4px 4px;
+  padding: 4px 4px 4px 0;
+  border-radius: 6px;
+  transition: background 0.12s;
+}
+
+.expr-handle.draggable {
+  cursor: grab;
+}
+
+.expr-handle.draggable:active {
+  cursor: grabbing;
+}
+
+.expr-handle.draggable:hover {
+  background: color-mix(in srgb, var(--border) 42%, transparent);
+}
+
+.expr-handle.draggable:hover .expr-grip {
+  opacity: 0.95;
+  color: var(--strong);
+}
+
+/* 行番号と、その下のフォルダー出入りのボタン */
 .expr-gutter {
   width: 48px;
   flex-shrink: 0;
@@ -262,7 +291,26 @@ input {
   flex-direction: column;
   align-items: flex-end;
   gap: 2px;
-  padding: 10px 10px 0 0;
+  padding: 10px 8px 6px 6px;
+}
+
+.expr-gutter-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  width: 100%;
+}
+
+.expr-grip {
+  color: var(--muted);
+  opacity: 0.22;
+  flex-shrink: 0;
+  transition: opacity 0.12s, color 0.12s;
+}
+
+.expr-row:hover .expr-grip {
+  opacity: 0.55;
 }
 
 .expr-index {
@@ -1461,6 +1509,27 @@ math-field:focus-within::part(virtual-keyboard-toggle) {
 
 .splitter.vertical {
   cursor: col-resize;
+}
+
+.splitter.vertical::before {
+  content: '';
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 3px;
+  height: 36px;
+  border-radius: 2px;
+  background: var(--muted);
+  opacity: 0.35;
+  transform: translate(-50%, -50%);
+  transition: opacity 0.15s, height 0.15s, background 0.15s;
+}
+
+.splitter.vertical:hover::before,
+body.resizing-x .splitter.vertical::before {
+  opacity: 1;
+  height: 48px;
+  background: var(--accent);
 }
 
 .splitter.vertical::after {
