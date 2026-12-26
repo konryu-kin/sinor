@@ -346,6 +346,14 @@ math-field::part(menu-toggle) {
   display: none;
 }
 
+/* 長い式が右端でブツ切れにならないようフェードアウトさせる */
+math-field::part(content) {
+  padding-right: 18px;
+  box-sizing: border-box;
+  -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 24px), transparent 100%);
+  mask-image: linear-gradient(to right, #000 calc(100% - 24px), transparent 100%);
+}
+
 /* 仮想キーボードのボタンは、フォーカスしている段にだけ表示する */
 math-field::part(virtual-keyboard-toggle) {
   opacity: 0;
