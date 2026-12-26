@@ -23,6 +23,7 @@ import {
   type VarDef,
 } from './compiler';
 import { generateShader, GlslUnsupported } from './glsl';
+import { compileFast } from './jsgen';
 import { resolveStyle, type RowStyle, type Style } from './style';
 import { definedWords, parseRowStatements, ParseError } from './parser';
 
@@ -1330,7 +1331,9 @@ function compileRow(
     // for 0 <= t <= 1 があるときだけ媒介変数表示
     const params: Param[] = range ? [{ name: range.name, offset: 0, dim: 1 }] : [];
     const compiled = c.compile(e, params);
-    const dim = compiled.fns.length;
+    const fastFns = !row.hidden && !compiled.pair ? compileFast(c, e, params) : null;
+    const fns = fastFns ?? compiled.fns;
+    const dim = fns.length;
     const deps = c.dependencies(e, range ? [range.name] : []);
 
     if (range) {
@@ -1341,7 +1344,7 @@ function compileRow(
         {
           ...base(compiled.cost),
           kind: 'parametric',
-          fns: compiled.fns,
+          fns,
           tMin: range.lo,
           tMax: range.hi,
           ...(range.dynamic ? { tMinFn: range.loFn, tMaxFn: range.hiFn } : {}),
@@ -1362,23 +1365,23 @@ function compileRow(
       return { kind: 'value', value: evaluate(compiled), interpret: chosen, options };
     }
     if (chosen === 'tone') {
-      const freq = compiled.fns[0];
-      const amp = dim >= 2 ? compiled.fns[1] : () => 0.5;
+      const freq = fns[0];
+      const amp = dim >= 2 ? fns[1] : () => 0.5;
       if (!row.hidden) program.tones.push({ key, rowId: row.id, freq, amp });
       program.animated = true;
       return { kind: 'plot', message: `${label}（▶ 再生で鳴ります）`, visual: 'tone', interpret: chosen, options };
     }
     const space = COLOR_SPACES[chosen];
     if (space) {
-      addField(program, row, compiled, e, deps, space);
+      addField(program, row, fastFns ? { ...compiled, fns: fastFns } : compiled, e, deps, space);
       const visual: RowVisual = space === 'alpha' ? 'color-alpha' : space === 'gray' ? 'color-gray' : 'color-multi';
       return { kind: 'plot', message: label, visual, interpret: chosen, options };
     }
     if (chosen === 'explicit-y') {
-      push({ ...base(compiled.cost), kind: 'explicit-y', fn: compiled.fns[0] }, deps);
+      push({ ...base(compiled.cost), kind: 'explicit-y', fn: fns[0] }, deps);
       return { kind: 'plot', message: label, visual: 'line', interpret: chosen, options };
     }
-    push({ ...base(compiled.cost), kind: 'point', fns: compiled.fns }, deps);
+    push({ ...base(compiled.cost), kind: 'point', fns }, deps);
     return { kind: 'plot', message: label, visual: 'point', interpret: chosen, options };
   }
 
@@ -1393,7 +1396,8 @@ function compileRow(
     const isVar = (n: Node, name: string) => n.k === 'var' && n.name === name;
     const explicit = (kind: 'explicit-y' | 'explicit-x', body: Node): RowOutcome => {
       const { fn, cost } = c.compileScalar(body, [], kind === 'explicit-y' ? 'y = … の右辺' : 'x = … の右辺');
-      push({ ...base(cost), kind, fn }, c.dependencies(body));
+      const fast = !row.hidden ? compileFast(c, body, [])?.[0] : null;
+      push({ ...base(cost), kind, fn: fast ?? fn }, c.dependencies(body));
       return { kind: 'plot', message: kind === 'explicit-y' ? 'y = f(x)' : 'x = g(y)', visual: 'line' };
     };
     if (isVar(lhs, 'y') && !c.dependencies(rhs).has('y')) return explicit('explicit-y', rhs);
@@ -1409,9 +1413,10 @@ function compileRow(
     const flip = op === '<' || op === '<=';
     const body = flip ? bin('-', b, a) : bin('-', a, b);
     const numeric = c.compileScalar(body, [], '陰関数・不等式の両辺');
+    const fast = !row.hidden ? compileFast(c, body, [])?.[0] : null;
     cost += numeric.cost;
     const rel: ImplicitRel = op === '=' ? '=' : op === '<' || op === '>' ? '>' : '>=';
-    return { g: c.compileIntervalScalar(body, []), fn: numeric.fn, rel };
+    return { g: c.compileIntervalScalar(body, []), fn: fast ?? numeric.fn, rel };
   });
   push({ ...base(cost), kind: 'implicit', conds }, deps);
   const isEq = ops.every((o) => o === '=');
