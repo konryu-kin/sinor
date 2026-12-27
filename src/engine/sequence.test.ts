@@ -22,7 +22,7 @@ describe('数列', () => {
     expect(value(b, 'b_{10}')).toBe(10);
     expect(value(b, 'b_{11}')).toBeNaN();
     expect(value(b, 'b_{2.5}')).toBeNaN();
-    expect(value(b, '\\operatorname{len}\\left(b\\right)')).toBe(10);
+    expect(value(b, '\\left|b\\right|')).toBe(10);
     expect(result(b)).toEqual({ status: 'definition', message: '数列 b_{n}（10 項）' });
     // ... なし・減っていく列
     expect(value('b_{n}=1,4,9', 'b_{2}')).toBe(4);
@@ -39,7 +39,7 @@ describe('数列', () => {
     // 2つの列は同じ番号の項どうし（短い方に合わせる）
     expect(values(b, 'c_{n}=10,20', 'b+c')).toEqual([11, 22]);
     // ∑ では添字で項を取り出す
-    expect(value(b, '\\sum_{k=1}^{\\operatorname{len}\\left(b\\right)}b_{k}')).toBe(6);
+    expect(value(b, '\\sum_{k=1}^{\\left|b\\right|}b_{k}')).toBe(6);
   });
 
   it('定義の中で列の名前だけを書くとエラー（添字で取り出すように案内する）', () => {
@@ -61,13 +61,15 @@ describe('数列', () => {
 });
 
 describe('点の成分と点列', () => {
-  it('点 p = (a, b, c) の p_1、p_2、…（範囲外は未定義、添字は式でもよい）', () => {
-    const p = 'p=\\left(4,5,6\\right)';
+  it('連鎖等式 a = b = 1 と点のタプル分解 p = (p_1, p_2, p_3) = (1, 2, 3) が使える', () => {
+    expect(value('a=b=5', 'a+b')).toBe(10);
+    const p = 'p=\\left(p_{1},p_{2},p_{3}\\right)=\\left(4,5,6\\right)';
     expect(value(p, 'p_{1}')).toBe(4);
     expect(value(p, 'p_{3}')).toBe(6);
-    expect(value(p, 'p_{4}')).toBeNaN();
-    expect(value(p, '\\sum_{k=1}^{3}p_{k}')).toBe(15);
-    expect(value(p, '\\operatorname{len}\\left(p\\right)')).toBe(3);
+    expect(value(p, 'p_{1}+p_{2}+p_{3}')).toBe(15);
+    expect(value(p, '\\left\\|p\\right\\|')).toBeCloseTo(Math.hypot(4, 5, 6));
+    // 暗黙の点成分アクセスは廃止（定義していない添字はエラー）
+    expect(result('q=\\left(4,5,6\\right)', 'q_{1}').status).toBe('error');
   });
 
   it('点列 P_n = (1, 2), (3, 4), (5, 6)', () => {
@@ -79,7 +81,7 @@ describe('点の成分と点列', () => {
     // 項は点。添字の数は定義と同じ（成分を取り出す添字は足せない）
     expect(result(P, 'P_{2}')).toMatchObject({ status: 'plot', message: '2 次元の点' });
     expect(result(P, 'P_{2,1}').status).toBe('error');
-    expect(value(P, '\\operatorname{len}\\left(P\\right)')).toBe(3);
+    expect(value(P, '\\left|P\\right|')).toBe(3);
   });
 
   it('関数列も同じ書き方: f_n(x) = x, x^2, x^3', () => {
@@ -90,8 +92,8 @@ describe('点の成分と点列', () => {
     expect(value('g_{n}\\left(x\\right)=x^{n}', 'g_{4}\\left(2\\right)')).toBe(16);
   });
 
-  it('GPU でも添字で成分を取り出せる', () => {
-    const p = build('p=\\left(1,2,3\\right)', '\\sum_{k=1}^{3}p_{k}\\sin\\left(kxy\\right)');
+  it('GPU でもタプル分解した成分を取り出せる', () => {
+    const p = build('p=\\left(p_{1},p_{2},p_{3}\\right)=\\left(1,2,3\\right)', 'p_{1}\\sin\\left(x\\right)+p_{2}\\cos\\left(y\\right)+p_{3}');
     expect(p.shaderError).toBeNull();
   });
 });

@@ -278,7 +278,7 @@ export const INTERVAL_BUILTINS: Record<string, (...args: Iv[]) => Iv> = {
   sgn: (a) => step(Math.sign, a),
   exp: (a) => clamp(increasing(Math.exp, a), 0, Infinity),
   ln: (a) => increasing(Math.log, a, 0),
-  log: (a) => increasing(Math.log10, a, 0),
+  log: (a) => increasing(Math.log, a, 0),
   logb: (b, x) => div(increasing(Math.log, x, 0), increasing(Math.log, b, 0)),
   sqrt: (a) => clamp(increasing(Math.sqrt, a, 0), 0, Infinity),
   nthroot: (n, x) => (n.lo === n.hi ? pow(x, div(point(1), n)) : UNKNOWN),

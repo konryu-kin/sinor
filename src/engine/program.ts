@@ -5,7 +5,7 @@
 //   4. 残りの行を「何を描くか」に分類する（陽関数、陰関数、点、色、音 …）
 //   5. 描画する式をコンパイルする
 
-import { bin, children, fnKey, num, substitute, type Clause, type CmpOp, type ListSpec, type Node, type Statement } from './ast';
+import { bin, children, fnKey, num, subBindKey, substitute, type Clause, type CmpOp, type Cond, type ListSpec, type Node, type Statement } from './ast';
 import { CONSTANTS } from './builtins';
 import {
   COMPLEX,
@@ -464,10 +464,27 @@ export function buildProgram(sourceFiles: SourceFile[], activeName: string, opti
     const vars = new Map<string, VarDef & { file: string }>();
     const subEntries: SubEntry[] = [];
     const others: Parsed[] = [];
+    let zeroPowZeroNode: { node: Node; rowId: string; isActive: boolean } | null = null;
     for (const name of order) {
       const isActive = name === activeName;
       const fnsHere = new Set<string>();
       for (const p of parsedFiles.get(name)!) {
+        // 0^0 = 定数 のユーザー定義（既定は未定義 NaN）
+        if (
+          p.stmt.ops.length === 1 &&
+          p.stmt.ops[0] === '=' &&
+          p.stmt.clauses.length === 0 &&
+          !p.stmt.rhsList &&
+          p.stmt.items[0].k === 'bin' &&
+          p.stmt.items[0].op === '^' &&
+          p.stmt.items[0].a.k === 'num' &&
+          p.stmt.items[0].a.v === 0 &&
+          p.stmt.items[0].b.k === 'num' &&
+          p.stmt.items[0].b.v === 0
+        ) {
+          zeroPowZeroNode = { node: p.stmt.items[1], rowId: p.row.id, isActive };
+          continue;
+        }
         try {
           const handled = collectDefinition(p, fns, vars, subEntries, knownSubs, fnsHere, reserved);
           if (!handled && isActive) others.push(p);
@@ -482,7 +499,7 @@ export function buildProgram(sourceFiles: SourceFile[], activeName: string, opti
         }
       }
     }
-    return { fns, vars, subEntries, others };
+    return { fns, vars, subEntries, others, zeroPowZeroNode };
   };
 
   let knownSubs: SubEntry[] = [];
@@ -494,7 +511,7 @@ export function buildProgram(sourceFiles: SourceFile[], activeName: string, opti
     if (sig === prevSig) break;
     prevSig = sig;
   }
-  const { fns, vars, subEntries, others } = runCollect(knownSubs, true);
+  const { fns, vars, subEntries, others, zeroPowZeroNode } = runCollect(knownSubs, true);
 
   // 出力インポートされた別タブ（tab(x, y) -> (r, g, b, a)）とメディア等の外部サンプラーを関数として登録する
   const renderStack = options._renderStack ?? new Set<string>([activeName]);
@@ -599,7 +616,9 @@ export function buildProgram(sourceFiles: SourceFile[], activeName: string, opti
                 items: cl.items.map((f) =>
                   f.kind === 'list'
                     ? { ...f, list: { ...f.list, items: f.list.items.map(resolve) } }
-                    : { ...f, lo: resolve(f.lo), hi: resolve(f.hi) },
+                    : f.kind === 'cond'
+                      ? { ...f, cond: { ...f.cond, items: f.cond.items.map(resolve) } }
+                      : { ...f, lo: resolve(f.lo), hi: resolve(f.hi) },
                 ),
               },
         ),
@@ -607,7 +626,22 @@ export function buildProgram(sourceFiles: SourceFile[], activeName: string, opti
     }
   }
 
-  const compiler = new Compiler(fns, vars, options.maxDepth ?? DEFAULT_MAX_DEPTH, program.tolerance);
+  let zeroPowZero = NaN;
+  if (zeroPowZeroNode) {
+    const tmp = new Compiler(fns, vars, options.maxDepth ?? DEFAULT_MAX_DEPTH, program.tolerance, NaN);
+    try {
+      const resolved = subEntries.length > 0 ? resolveSubscripts(zeroPowZeroNode.node, subEntries) : zeroPowZeroNode.node;
+      if (tmp.dependencies(resolved).size > 0) throw new CompileError('0^0 の定義は定数にしてください');
+      zeroPowZero = tmp.compileScalar(resolved, [], '0^0 の定義').fn(NaN, NaN, []);
+      if (zeroPowZeroNode.isActive) {
+        results.set(zeroPowZeroNode.rowId, { status: 'definition', message: `定義（0^0 = ${fmt(zeroPowZero)}）` });
+      }
+    } catch (e) {
+      if (zeroPowZeroNode.isActive) results.set(zeroPowZeroNode.rowId, { status: 'error', message: errorMessage(e) });
+    }
+  }
+
+  const compiler = new Compiler(fns, vars, options.maxDepth ?? DEFAULT_MAX_DEPTH, program.tolerance, zeroPowZero);
 
   // 定義そのものにエラーがないか確かめる（表示中のファイルの行だけ報告する）
   const isActiveRow = new Set(active.rows.map((r) => r.id));
@@ -660,12 +694,15 @@ export function buildProgram(sourceFiles: SourceFile[], activeName: string, opti
     }
   }
   const rowsById = new Map(active.rows.map((r) => [r.id, r]));
+  const varRowDone = new Set<string>();
   for (const def of vars.values()) {
     if (!isActiveRow.has(def.rowId)) continue;
     try {
       const deps = compiler.dependencies(def.body);
       const compiled = compiler.compile(def.body, []);
       const dim = compiled.fns.length;
+      if (varRowDone.has(def.rowId)) continue;
+      varRowDone.add(def.rowId);
       if (deps.has('x') || deps.has('y')) {
         results.set(def.rowId, { status: 'definition', message: `定義（${[...deps].join(', ')} に依存する式）` });
         continue;
@@ -715,7 +752,7 @@ export function buildProgram(sourceFiles: SourceFile[], activeName: string, opti
       let interpret: ResolvedInterpret | undefined;
       let options: InterpretOption[] | undefined;
       for (const [i, inst] of instances.entries()) {
-        const r = compileRow(inst.items, p.stmt.ops, inst.ranges, p.row, `${p.row.id}#${i}`, compiler, program);
+        const r = compileRow(inst.items, p.stmt.ops, inst.ranges, inst.conds, p.row, `${p.row.id}#${i}`, compiler, program);
         if (r.interpret) interpret = r.interpret;
         if (r.options) options = r.options;
         if (r.kind === 'value') values.push(r.value);
@@ -824,7 +861,10 @@ function validateClauses(clauses: Clause[]) {
 
   for (const cl of clauses) {
     const here = new Set<string>();
-    const names = cl.kind === 'where' ? cl.defs.map((d) => d.name) : cl.items.map((f) => f.name);
+    const names =
+      cl.kind === 'where'
+        ? cl.defs.map((d) => d.name)
+        : cl.items.filter((f): f is Extract<typeof f, { kind: 'list' | 'range' }> => f.kind !== 'cond').map((f) => f.name);
     for (const name of names) {
       if (upper.has(name) || here.has(name)) {
         throw new CompileError(`where / for で "${name}" が2回定義されています`);
@@ -839,6 +879,8 @@ function validateClauses(clauses: Clause[]) {
       for (const f of cl.items) {
         if (f.kind === 'list') {
           exprs.push(...f.list.items);
+        } else if (f.kind === 'cond') {
+          exprs.push(...f.cond.items);
         } else {
           rangeCount++;
           if (rangeCount > 8) throw new CompileError('連続した範囲の for（媒介変数）は 8 つまでです');
@@ -880,11 +922,17 @@ function applyWhere(stmt: ExprStatement): ExprStatement {
   }
 
   const lhs = stmt.items[0];
+  const isDefEq = stmt.ops.length >= 1 && stmt.ops.every((o) => o === '=');
   const shadow =
     stmt.ops.length === 1 && stmt.ops[0] === '=' && lhs.k === 'apply'
-      ? [...(lhs.sub ?? []), ...(lhs.args ?? [])].flatMap((a) => (a.k === 'var' ? [a.name] : []))
+      ? [...(lhs.sub ?? []), ...(lhs.args ?? [])].flatMap((a) => {
+          if (a.k === 'var') return [a.name];
+          const sk = subBindKey(a);
+          return sk ? [sk] : [];
+        })
       : [];
-  const items = stmt.items.map((n, i) => (i === 0 && shadow.length ? n : substitute(n, env, shadow)));
+  const lastIdx = stmt.items.length - 1;
+  const items = stmt.items.map((n, i) => (isDefEq && i < lastIdx ? n : substitute(n, env, shadow)));
   const rhsList = stmt.rhsList && { ...stmt.rhsList, items: stmt.rhsList.items.map((n) => substitute(n, env, shadow)) };
   return rhsList ? { ...stmt, items, clauses: [], rhsList } : { ...stmt, items, clauses: [] };
 }
@@ -991,6 +1039,40 @@ const canDefineApply = (lhs: Extract<Node, { k: 'apply' }>, reserved: Set<string
 // 既に定義された名前の再定義エラー（方程式として解釈するクイックフィックスを案内する）
 class DuplicateDefError extends CompileError {}
 
+// 左辺の変数パターン（a、p_1、p_x、(p_1, p_2, p_3) 等）かどうか
+function isVarPattern(n: Node, reserved: Set<string>): boolean {
+  if (n.k === 'var') return !reserved.has(n.name);
+  if (n.k === 'apply') return canDefineApply(n, reserved) && !n.args && subBindKey(n) !== null;
+  if (n.k === 'tuple') return n.items.length >= 2 && n.items.every((it) => isVarPattern(it, reserved));
+  return false;
+}
+
+// 関数の仮引数パターン（x、または (p_x, p_y) のようなタプル分解）かどうか
+function isArgPattern(n: Node): boolean {
+  if (n.k === 'var') return true;
+  if (n.k === 'apply') return !n.args && subBindKey(n) !== null;
+  if (n.k === 'tuple') return n.items.length >= 2 && n.items.every(isArgPattern);
+  return false;
+}
+
+// 仮引数パターンを置換マップに展開する（タプル分解 L((p_x, p_y)) 用）
+function bindArgPattern(pat: Node, val: Node, map: Map<string, Node>) {
+  if (pat.k === 'var') {
+    map.set(pat.name, val);
+    return;
+  }
+  const sk = subBindKey(pat);
+  if (sk) {
+    map.set(sk, val);
+    return;
+  }
+  if (pat.k === 'tuple') {
+    for (let i = 0; i < pat.items.length; i++) {
+      bindArgPattern(pat.items[i], { k: 'member', a: val, index: i }, map);
+    }
+  }
+}
+
 // 定義の行（または1式枠内の複数定義グループ）なら fns / vars に登録して true を返す
 function collectDefinition(
   p: Parsed,
@@ -1008,9 +1090,58 @@ function collectDefinition(
   }
   const { row, file } = p;
   let stmt = p.stmt;
-  if (stmt.ops.length !== 1 || stmt.ops[0] !== '=') return false;
-  const rawLhs = stmt.items[0];
+  if (stmt.ops.length === 0 || !stmt.ops.every((o) => o === '=')) return false;
   const hasFor = stmt.clauses.some((cl) => cl.kind === 'for');
+
+  // 連鎖等式（a = b = 1、p = (p_1, p_2, p_3) = (1, 2, 3)）またはタプル分解（(p_x, p_y) = P）
+  const lhsList = stmt.items.slice(0, -1);
+  if ((stmt.ops.length >= 2 || stmt.items[0].k === 'tuple') && lhsList.every((it) => isVarPattern(it, reserved))) {
+    if (hasFor) throw new CompileError('定義の行には for を使えません');
+    if (stmt.rhsList) throw new CompileError('複数定義の右辺にカンマ列は書けません');
+    stmt = applyWhere(stmt);
+    const rhs = stmt.items[stmt.items.length - 1];
+    const registerVar = (name: string, body: Node, subInfo?: { base: string; pattern: string[] }) => {
+      const prev = vars.get(name) ?? fns.get(name);
+      if (prev && prev.file === file) throw new DuplicateDefError(`"${name}" は既に定義されています`);
+      fns.delete(name);
+      vars.set(name, { name, body, rowId: row.id, file });
+      if (subInfo) registerSubEntry(subEntries, subInfo.base, subInfo.pattern, name);
+    };
+    const bindPattern = (pat: Node, val: Node) => {
+      if (pat.k === 'var') {
+        registerVar(pat.name, val);
+        return;
+      }
+      if (pat.k === 'apply' && pat.sub) {
+        const labels: string[] = [];
+        for (let i = 0; i < pat.sub.length; i++) {
+          const raw = pat.subRaw?.[i];
+          if (raw) labels.push(raw);
+          else if (pat.sub[i].k === 'num') labels.push(String((pat.sub[i] as { v: number }).v));
+          else if (pat.sub[i].k === 'var') labels.push((pat.sub[i] as { name: string }).name);
+          else throw new CompileError('定義の左辺の添字に式は書けません');
+        }
+        const canonical = canonicalName(pat.name, labels);
+        registerVar(canonical, val, { base: pat.name, pattern: labels });
+        return;
+      }
+      if (pat.k === 'tuple') {
+        if (val.k === 'tuple') {
+          if (pat.items.length !== val.items.length) {
+            throw new CompileError(`左辺（${pat.items.length} 成分）と右辺（${val.items.length} 成分）の数が合いません`);
+          }
+          for (let i = 0; i < pat.items.length; i++) bindPattern(pat.items[i], val.items[i]);
+        } else {
+          for (let i = 0; i < pat.items.length; i++) bindPattern(pat.items[i], { k: 'member', a: val, index: i });
+        }
+      }
+    };
+    for (let i = 0; i < stmt.items.length - 1; i++) bindPattern(stmt.items[i], rhs);
+    return true;
+  }
+
+  if (stmt.ops.length !== 1) return false;
+  const rawLhs = stmt.items[0];
   const canDef =
     (rawLhs.k === 'var' && !reserved.has(rawLhs.name)) ||
     (rawLhs.k === 'apply' && canDefineApply(rawLhs, reserved));
@@ -1019,11 +1150,12 @@ function collectDefinition(
   }
   const isDefLhs =
     (rawLhs.k === 'var' && !reserved.has(rawLhs.name)) ||
-    (rawLhs.k === 'apply' && canDefineApply(rawLhs, reserved) && (rawLhs.args ?? []).every((a) => a.k === 'var'));
+    (rawLhs.k === 'apply' && canDefineApply(rawLhs, reserved) && (rawLhs.args ?? []).every(isArgPattern));
   if (!isDefLhs) return false;
 
   stmt = applyWhere(stmt);
-  const [lhs, rhs] = stmt.items;
+  const [lhs, rawRhs] = stmt.items;
+  let rhs = rawRhs;
 
   if (lhs.k === 'var' && !reserved.has(lhs.name)) {
     const prev = vars.get(lhs.name) ?? fns.get(lhs.name);
@@ -1035,8 +1167,15 @@ function collectDefinition(
 
   if (lhs.k !== 'apply' || !canDefineApply(lhs, reserved)) return false;
   const args = lhs.args ?? [];
-  if (!args.every((a) => a.k === 'var')) return false;
-  const argParams = args.map((a) => (a as { name: string }).name);
+  if (!args.every(isArgPattern)) return false;
+  const argBindMap = new Map<string, Node>();
+  const argParams = args.map((a, idx) => {
+    if (a.k === 'var') return a.name;
+    const pname = `$arg${idx}`;
+    bindArgPattern(a, { k: 'var', name: pname }, argBindMap);
+    return pname;
+  });
+  if (argBindMap.size > 0) rhs = substitute(rhs, argBindMap);
   const { pattern, subParams } = classifySubscripts(lhs, rhs, argParams, !!stmt.rhsList, knownSubs);
   const canonical = canonicalName(lhs.name, pattern);
 
@@ -1299,20 +1438,26 @@ function expandLists(instances: ExpandedInstance[], c: Compiler): ExpandedInstan
     if (out.length + len > MAX_INSTANCES) throw new CompileError(`列が長すぎます（${MAX_INSTANCES} 個まで描けます）`);
     for (let k = 1; k <= len; k++) {
       const map = new Map<string, Node>([...lists.keys()].map((name) => [name, { k: 'apply', name, sub: [num(k)], args: null }]));
-      out.push({ items: inst.items.map((n) => substitute(n, map)), ranges: inst.ranges });
+      out.push({
+        items: inst.items.map((n) => substitute(n, map)),
+        ranges: inst.ranges,
+        conds: inst.conds.map((cd) => ({ items: cd.items.map((n) => substitute(n, map)), ops: cd.ops })),
+      });
     }
   }
   return out;
 }
 
-// 式の中の「添字のない列の名前」と、その列の長さを集める。∑ の添字などで隠れた名前と、len(b) の中は除く
+// 式の中の「添字のない列の名前」と、その列の長さを集める。∑ の添字などで隠れた名前と、|b| の中は除く
 function collectBareLists(n: Node, c: Compiler, bound: string[], out: Map<string, number>) {
   if (n.k === 'var') {
     const len = bound.includes(n.name) ? null : c.listLength(n.name);
     if (len !== null) out.set(n.name, len);
     return;
   }
-  if (n.k === 'call' && n.name === 'len') return;
+  if (n.k === 'call' && n.name === 'abs' && n.args.length === 1 && n.args[0].k === 'var' && c.listLength(n.args[0].name) !== null) {
+    return;
+  }
   if (n.k === 'bigop' || n.k === 'integral') {
     collectBareLists(n.lo, c, bound, out);
     collectBareLists(n.hi, c, bound, out);
@@ -1351,16 +1496,17 @@ interface ParamRange {
 interface ExpandedInstance {
   items: Node[];
   ranges: ParamRange[];
+  conds: Cond[];
 }
 
 // where / for の補足節を「下の段が上の段を補足する」向き（下から上）に展開する
 function expandClauses(stmt: ExprStatement, c: Compiler): ExpandedInstance[] {
-  if (stmt.clauses.length === 0) return [{ items: stmt.items, ranges: [] }];
+  if (stmt.clauses.length === 0) return [{ items: stmt.items, ranges: [], conds: [] }];
   validateClauses(stmt.clauses);
 
   type RawRange = { name: string; lo: Node; hi: Node };
-  type State = { env: Map<string, Node>; ranges: RawRange[] };
-  let states: State[] = [{ env: new Map(), ranges: [] }];
+  type State = { env: Map<string, Node>; ranges: RawRange[]; conds: Cond[] };
+  let states: State[] = [{ env: new Map(), ranges: [], conds: [] }];
 
   for (let k = stmt.clauses.length - 1; k >= 0; k--) {
     const cl = stmt.clauses[k];
@@ -1377,6 +1523,7 @@ function expandClauses(stmt: ExprStatement, c: Compiler): ExpandedInstance[] {
 
     const listItems = cl.items.filter((f): f is Extract<typeof f, { kind: 'list' }> => f.kind === 'list');
     const rangeItems = cl.items.filter((f): f is Extract<typeof f, { kind: 'range' }> => f.kind === 'range');
+    const condItems = cl.items.filter((f): f is Extract<typeof f, { kind: 'cond' }> => f.kind === 'cond');
     const nextStates: State[] = [];
 
     for (const st of states) {
@@ -1391,8 +1538,18 @@ function expandClauses(stmt: ExprStatement, c: Compiler): ExpandedInstance[] {
               })),
             ]
           : st.ranges;
+      const conds =
+        condItems.length > 0
+          ? [
+              ...st.conds,
+              ...condItems.map((ci) => ({
+                items: st.env.size > 0 ? ci.cond.items.map((n) => substitute(n, st.env)) : ci.cond.items,
+                ops: ci.cond.ops,
+              })),
+            ]
+          : st.conds;
       if (listItems.length === 0) {
-        nextStates.push({ env: st.env, ranges });
+        nextStates.push({ env: st.env, ranges, conds });
         continue;
       }
       // 同じ for 行内のカンマ区切りは並列に st.env で評価し、直積をとる
@@ -1418,7 +1575,7 @@ function expandClauses(stmt: ExprStatement, c: Compiler): ExpandedInstance[] {
         }
         combos = grown;
       }
-      for (const env of combos) nextStates.push({ env, ranges });
+      for (const env of combos) nextStates.push({ env, ranges, conds });
     }
     states = nextStates;
   }
@@ -1434,6 +1591,10 @@ function expandClauses(stmt: ExprStatement, c: Compiler): ExpandedInstance[] {
     return {
       items: st.env.size > 0 ? stmt.items.map((n) => substitute(n, st.env)) : stmt.items,
       ranges: compiledRanges,
+      conds: st.conds.map((cd) => ({
+        items: st.env.size > 0 ? cd.items.map((n) => substitute(n, st.env)) : cd.items,
+        ops: cd.ops,
+      })),
     };
   });
 }
@@ -1460,6 +1621,18 @@ function constant(n: Node, c: Compiler): number {
 }
 
 function listValues(list: { items: Node[]; dotsAt: number | null }, c: Compiler): number[] {
+  // for k = b（定義済みの有限数列をそのまま渡す）
+  if (list.dotsAt === null && list.items.length === 1 && list.items[0].k === 'var') {
+    const name = list.items[0].name;
+    const len = c.listLength(name);
+    if (len !== null) {
+      const out: number[] = [];
+      for (let k = 1; k <= len; k++) {
+        out.push(constant({ k: 'apply', name, sub: [num(k)], args: null }, c));
+      }
+      return out;
+    }
+  }
   const vals = list.items.map((n) => constant(n, c));
   if (list.dotsAt === null) return vals;
   // [a ... b] は 1 刻み、[a, b ... c] は (b - a) 刻み
@@ -1494,6 +1667,7 @@ function tryCompileParameterizedFor(
     if (cl.kind !== 'for') continue;
     for (const f of cl.items) {
       if (f.kind === 'list') hasListFor = true;
+      else if (f.kind === 'cond') return null;
       else rangeCount++;
     }
   }
@@ -1535,6 +1709,18 @@ function tryCompileParameterizedFor(
     const prevStride = varNames.length;
     const itemFns = listItems.map((f) => {
       const nodes = whereEnv.size > 0 ? f.list.items.map((n) => substitute(n, whereEnv)) : f.list.items;
+      // for k = b（定義済みの有限数列参照）
+      if (f.list.dotsAt === null && nodes.length === 1 && nodes[0].k === 'var') {
+        const seqName = nodes[0].name;
+        const seqLen = c.listLength(seqName);
+        if (seqLen !== null) {
+          const seqVals: number[] = [];
+          for (let idx = 1; idx <= seqLen; idx++) {
+            seqVals.push(constant({ k: 'apply', name: seqName, sub: [num(idx)], args: null }, c));
+          }
+          return { name: f.name, dotsAt: null as number | null, fns: [] as Evaluator[], fixed: seqVals };
+        }
+      }
       const fns = nodes.map((n) => {
         const deps = c.dependencies(n, varNames);
         if (deps.has('x') || deps.has('y') || deps.has('t')) {
@@ -1542,7 +1728,7 @@ function tryCompileParameterizedFor(
         }
         return compileFast(c, n, prevParams)?.[0] ?? c.compileScalar(n, prevParams, '範囲やリストの値').fn;
       });
-      return { name: f.name, dotsAt: f.list.dotsAt, fns };
+      return { name: f.name, dotsAt: f.list.dotsAt, fns, fixed: null as number[] | null };
     });
 
     const addCount = listItems.length;
@@ -1553,6 +1739,7 @@ function tryCompileParameterizedFor(
     const argBuf = new Array<number>(prevStride);
 
     const evalOneList = (item: (typeof itemFns)[number]): number[] => {
+      if (item.fixed) return item.fixed;
       const vals = item.fns.map((fn) => fn(NaN, NaN, argBuf));
       if (item.dotsAt === null) return vals;
       const before = vals.slice(0, item.dotsAt);
@@ -1976,11 +2163,21 @@ function resolveInterpret(
   return { chosen, options };
 }
 
+// 式に for の条件（定義域制限）を重ねる
+function wrapWithConds(node: Node, conds: Cond[]): Node {
+  let cur = node;
+  for (let i = conds.length - 1; i >= 0; i--) {
+    cur = { k: 'piecewise', branches: [{ cond: conds[i], value: cur }], otherwise: null };
+  }
+  return cur;
+}
+
 // 1つの式（for を展開した後）を分類してコンパイルし、program に追加する
 function compileRow(
   items: Node[],
   ops: CmpOp[],
   ranges: ParamRange[],
+  forConds: Cond[],
   row: Row,
   key: string,
   c: Compiler,
@@ -1995,11 +2192,12 @@ function compileRow(
   };
   const range = ranges.length === 1 ? ranges[0] : null;
   if (program.space) {
-    return compileRow3d(items, ops, range, row, key, c, base, push, program);
+    const wrapped = ops.length === 0 && forConds.length > 0 ? [wrapWithConds(items[0], forConds)] : items;
+    return compileRow3d(wrapped, ops, range, row, key, c, base, push, program);
   }
 
   if (ops.length === 0) {
-    const e = items[0];
+    const e = forConds.length > 0 ? wrapWithConds(items[0], forConds) : items[0];
 
     // 2 変数以上の媒介変数表示 (u_0, ..., u_{d-1}) -> (x, y)（像の領域を塗る）
     if (ranges.length >= 2) {
@@ -2130,31 +2328,40 @@ function compileRow(
   }
 
   if (ranges.length > 0) throw new Unsupported('連続した範囲の for（媒介変数表示）は、点 (a, b) の式にだけ使えます');
-  if (ops.includes('!=')) throw new Unsupported('≠ は条件分岐の中でだけ使えます');
-  const deps = new Set(items.flatMap((n) => [...c.dependencies(n)]));
+  if (ops.includes('!=') || forConds.some((cd) => cd.ops.includes('!='))) throw new Unsupported('≠ は条件分岐の中でだけ使えます');
+  const deps = new Set([
+    ...items.flatMap((n) => [...c.dependencies(n)]),
+    ...forConds.flatMap((cd) => cd.items.flatMap((n) => [...c.dependencies(n)])),
+  ]);
   if (!deps.has('x') && !deps.has('y')) throw new Unsupported('x か y を含む式にしてください');
 
   if (ops.length === 1 && ops[0] === '=') {
     const [lhs, rhs] = items;
-    // y = f(x) の形なら速い陽関数として描く
+    const condDeps = new Set(forConds.flatMap((cd) => cd.items.flatMap((n) => [...c.dependencies(n)])));
+    // y = f(x) の形なら速い陽関数として描く（for 条件が従属変数を含まない場合）
     const isVar = (n: Node, name: string) => n.k === 'var' && n.name === name;
     const explicit = (kind: 'explicit-y' | 'explicit-x', body: Node): RowOutcome => {
-      const { fn, cost } = c.compileScalar(body, [], kind === 'explicit-y' ? 'y = … の右辺' : 'x = … の右辺');
-      const fast = !row.hidden ? compileFast(c, body, [])?.[0] : null;
-      push({ ...base(cost), kind, fn: fast ?? fn }, c.dependencies(body));
+      const restricted = forConds.length > 0 ? wrapWithConds(body, forConds) : body;
+      const { fn, cost } = c.compileScalar(restricted, [], kind === 'explicit-y' ? 'y = … の右辺' : 'x = … の右辺');
+      const fast = !row.hidden ? compileFast(c, restricted, [])?.[0] : null;
+      push({ ...base(cost), kind, fn: fast ?? fn }, c.dependencies(restricted));
       return { kind: 'plot', message: kind === 'explicit-y' ? 'y = f(x)' : 'x = g(y)', visual: 'line' };
     };
-    if (isVar(lhs, 'y') && !c.dependencies(rhs).has('y')) return explicit('explicit-y', rhs);
-    if (isVar(rhs, 'y') && !c.dependencies(lhs).has('y')) return explicit('explicit-y', lhs);
-    if (isVar(lhs, 'x') && !c.dependencies(rhs).has('x')) return explicit('explicit-x', rhs);
-    if (isVar(rhs, 'x') && !c.dependencies(lhs).has('x')) return explicit('explicit-x', lhs);
+    if (isVar(lhs, 'y') && !c.dependencies(rhs).has('y') && !condDeps.has('y')) return explicit('explicit-y', rhs);
+    if (isVar(rhs, 'y') && !c.dependencies(lhs).has('y') && !condDeps.has('y')) return explicit('explicit-y', lhs);
+    if (isVar(lhs, 'x') && !c.dependencies(rhs).has('x') && !condDeps.has('x')) return explicit('explicit-x', rhs);
+    if (isVar(rhs, 'x') && !c.dependencies(lhs).has('x') && !condDeps.has('x')) return explicit('explicit-x', lhs);
   }
 
-  // 陰関数・不等式: 隣り合う2項ごとに「g rel 0」の形にそろえる（< は左右を入れ替える）
+  // 陰関数・不等式: 隣り合う2項ごと（および for 条件）を「g rel 0」の形にそろえる（< は左右を入れ替える）
   let cost = 0;
   const glslConds: { node: Node; rel: ImplicitRel }[] = [];
-  const conds = ops.map((op, i) => {
-    const [a, b] = [items[i], items[i + 1]];
+  const allPairs: { a: Node; b: Node; op: CmpOp }[] = [];
+  for (let i = 0; i < ops.length; i++) allPairs.push({ a: items[i], b: items[i + 1], op: ops[i] });
+  for (const cd of forConds) {
+    for (let i = 0; i < cd.ops.length; i++) allPairs.push({ a: cd.items[i], b: cd.items[i + 1], op: cd.ops[i] });
+  }
+  const conds = allPairs.map(({ a, b, op }) => {
     const flip = op === '<' || op === '<=';
     const body = flip ? bin('-', b, a) : bin('-', a, b);
     const numeric = c.compileScalar(body, [], '陰関数・不等式の両辺');

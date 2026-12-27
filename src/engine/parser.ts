@@ -11,7 +11,7 @@
 //   基本   数値, 変数, (式), (a, b), {条件: 値, …}, \frac, \sqrt, |式|, 関数呼び出し
 
 import type { Clause, CmpOp, Cond, ForClause, ListSpec, Node, Statement } from './ast';
-import { bin, num } from './ast';
+import { bin, num, subBindKey } from './ast';
 import { CMD_FUNCTIONS, INVERSE, PLAIN_FUNCTIONS } from './builtins';
 import { LatexError, tokenize, type Token } from './lexer';
 
@@ -24,8 +24,7 @@ const GREEK = new Set([
 const CMP_OPS = new Set(['=', '<', '>', '<=', '>=', '!=']);
 const TEXT_CMDS = new Set(['operatorname', 'mathrm', 'text', 'textrm', 'mathit']);
 // \operatorname{Re} などで書く複素数の関数（名前 → 関数）
-// （列・点の長さ len もここで読む）
-const COMPLEX_WORDS: Record<string, string> = { Re: 're', Im: 'im', re: 're', im: 'im', arg: 'arg', conj: 'conj', len: 'len' };
+const COMPLEX_WORDS: Record<string, string> = { Re: 're', Im: 'im', re: 're', im: 'im', arg: 'arg', conj: 'conj' };
 const KEYWORDS = ['where', 'for'] as const;
 
 export class ParseError extends Error {}
@@ -220,8 +219,8 @@ function markKeywords(toks: Token[]): Token[] {
   for (let i = 0; i < toks.length; i++) {
     const t = toks[i];
     if (t.t === 'sym') {
-      if (['(', '[', '{', 'lbrace', 'labs', 'lfloor', 'lceil'].includes(t.v)) depth++;
-      if ([')', ']', '}', 'rbrace', 'rabs', 'rfloor', 'rceil'].includes(t.v)) depth--;
+      if (['(', '[', '{', 'lbrace', 'labs', 'lnorm', 'lfloor', 'lceil'].includes(t.v)) depth++;
+      if ([')', ']', '}', 'rbrace', 'rabs', 'rnorm', 'rfloor', 'rceil'].includes(t.v)) depth--;
     }
     if (depth === 0) {
       // \text{ where }、\operatorname{\mathrm{for}}
@@ -248,6 +247,8 @@ class Parser {
   private pos = 0;
   // 「|」だけで書かれた絶対値の中にいるか（中にいるとき「|」は閉じ記号とみなす）
   private absDepth = 0;
+  // 「\|」だけで書かれたノルムの中にいるか
+  private normDepth = 0;
   // ∫ の中にいるか（中にいるとき「dx」で積分の中身が終わる）
   private intDepth = 0;
 
@@ -319,7 +320,7 @@ class Parser {
         const defs: { name: string; value: Node }[] = [];
         do {
           if (this.isSym(',')) this.next();
-          defs.push(this.binding());
+          defs.push(...this.bindings());
         } while (this.isSym(','));
         clauses.push({ kind: 'where', defs });
       } else {
@@ -337,37 +338,99 @@ class Parser {
     return rhsList ? { kind: 'expr', items, ops, clauses, rhsList } : { kind: 'expr', items, ops, clauses };
   }
 
-  // where S = nm
-  private binding(): { name: string; value: Node } {
-    const lhs = this.expr();
-    if (lhs.k !== 'var') throw new ParseError('where の後ろは「名前 = 式」の形にしてください');
-    this.expectSym('=');
-    return { name: lhs.name, value: this.expr() };
+  // where S = nm、where a = b = 1、where p = (p_1, p_2) = (1, 2)、where (p_x, p_y) = P
+  private bindings(): { name: string; value: Node }[] {
+    const chain = [this.expr()];
+    if (!this.isSym('=')) throw new ParseError('where の後ろは「名前 = 式」の形にしてください');
+    while (this.isSym('=')) {
+      this.next();
+      chain.push(this.expr());
+    }
+    const rhs = chain[chain.length - 1];
+    const out: { name: string; value: Node }[] = [];
+    const bindPattern = (pat: Node, val: Node) => {
+      if (pat.k === 'var') {
+        out.push({ name: pat.name, value: val });
+        return;
+      }
+      const sk = subBindKey(pat);
+      if (sk) {
+        out.push({ name: sk, value: val });
+        return;
+      }
+      if (pat.k === 'tuple') {
+        if (val.k === 'tuple') {
+          if (pat.items.length !== val.items.length) {
+            throw new ParseError(`左辺（${pat.items.length} 成分）と右辺（${val.items.length} 成分）の数が合いません`);
+          }
+          for (let i = 0; i < pat.items.length; i++) bindPattern(pat.items[i], val.items[i]);
+        } else {
+          for (let i = 0; i < pat.items.length; i++) bindPattern(pat.items[i], { k: 'member', a: val, index: i });
+        }
+        return;
+      }
+      throw new ParseError('where の左辺は変数名または組 (a, b) にしてください');
+    };
+    for (let i = 0; i < chain.length - 1; i++) bindPattern(chain[i], rhs);
+    return out;
   }
 
-  // for k = [1...5]（とびとびの値）または for 0 <= t <= 1（連続した範囲）
+  // 現在位置が「変数 =」で始まるか（for k = 1, 2, ... の判定用）
+  private isVarAssignAhead(): boolean {
+    const saved = this.pos;
+    try {
+      const t0 = this.peek();
+      if (t0.t !== 'id' && t0.t !== 'cmd' && !isSym(t0, '{')) return false;
+      const lhs = this.primary();
+      return lhs.k === 'var' && this.isSym('=');
+    } catch {
+      return false;
+    } finally {
+      this.pos = saved;
+    }
+  }
+
+  // 現在位置が比較演算子を含む条件・範囲（for x^2 < 1 や for 0 <= t <= 2pi）で始まるか
+  private isCondAhead(): boolean {
+    const saved = this.pos;
+    try {
+      this.expr();
+      return this.isCmp();
+    } catch {
+      return false;
+    } finally {
+      this.pos = saved;
+    }
+  }
+
+  // for k = 1, 2, ..., 10（順序つきの列）、for k = b（数列参照）、for 0 <= t <= 1（連続範囲）、for x^2 < 1（定義域制限）
   private forClause(): ForClause {
-    const usage = 'for の後ろは「変数 = [リスト]」か「下限 ≤ 変数 ≤ 上限」の形にしてください';
-    const t0 = this.peek();
-    const t1 = this.peek(1);
-    if ((t0.t === 'id' || t0.t === 'cmd') && this.isSym('=', t1)) {
+    const usage = 'for の後ろは「変数 = 1, 2, …, 10」「下限 ≤ 変数 ≤ 上限」「条件（x > 0 など）」の形にしてください';
+    if (this.isVarAssignAhead()) {
       const lhs = this.primary();
       if (lhs.k !== 'var') throw new ParseError(usage);
       this.expectSym('=');
-      return { kind: 'list', name: lhs.name, list: this.list() };
+      return { kind: 'list', name: lhs.name, list: this.listItems() };
     }
     const c = this.cond();
-    const [a, v, b] = c.items;
-    if (c.items.length !== 3 || v.k !== 'var') throw new ParseError(usage);
-    const up = c.ops.every((o) => o === '<' || o === '<=');
-    const down = c.ops.every((o) => o === '>' || o === '>=');
-    if (!up && !down) throw new ParseError(usage);
-    return { kind: 'range', name: v.name, lo: up ? a : b, hi: up ? b : a };
+    if (c.ops.length === 0) throw new ParseError(usage);
+    if (c.items.length === 3 && c.items[1].k === 'var') {
+      const [a, v, b] = c.items;
+      const up = c.ops.every((o) => o === '<' || o === '<=');
+      const down = c.ops.every((o) => o === '>' || o === '>=');
+      // x, y, z は座標変数なので 0 < x < 1 等は媒介変数ではなく定義域制限（cond）として扱う
+      if ((up || down) && v.name !== 'x' && v.name !== 'y' && v.name !== 'z') {
+        return { kind: 'range', name: v.name, lo: up ? a : b, hi: up ? b : a };
+      }
+    }
+    return { kind: 'cond', cond: c };
   }
 
-  // [1, 2, 3]、[1...5]、[0, 0.5 ... 3]
-  private list(): ListSpec {
-    this.expectSym('[');
+  // 角括弧なしの列: 1, 2, 3 や 1, 2, ..., 10 や 0, 0.5, ..., 3 や b（数列参照）
+  private listItems(): ListSpec {
+    if (this.isSym('[')) {
+      throw new ParseError('for の列は角括弧 [ ] なしで「for k = 1, 2, …, 10」のように書いてください');
+    }
     const items: Node[] = [];
     let dotsAt: number | null = null;
     for (;;) {
@@ -379,12 +442,18 @@ class Parser {
         continue;
       }
       items.push(this.expr());
+      if (this.isSym('...')) continue;
       if (this.isSym(',')) {
+        // カンマの直後が次の for 項目（別の変数代入や条件・範囲）なら、この列をここで終える
+        const saved = this.pos;
         this.next();
+        const nextIsClause = !this.isSym('...') && (this.isVarAssignAhead() || this.isCondAhead());
+        if (nextIsClause) {
+          this.pos = saved;
+          break;
+        }
         continue;
       }
-      if (this.isSym('...')) continue;
-      this.expectSym(']');
       break;
     }
     if (dotsAt !== null && dotsAt >= items.length) throw new ParseError('「...」の後ろに終わりの値が必要です');
@@ -448,13 +517,6 @@ class Parser {
       if (this.isSym('!')) {
         this.next();
         node = { k: 'call', name: 'factorial', args: [node] };
-      } else if (this.isSym('.')) {
-        // P.x、P.y、P.z、P.w
-        this.next();
-        const t = this.next();
-        const index = t.t === 'id' ? ['x', 'y', 'z', 'w'].indexOf(t.v) : -1;
-        if (index < 0) throw new ParseError('点の成分は .x .y .z .w で取り出します');
-        node = { k: 'member', a: node, index };
       } else {
         return node;
       }
@@ -489,7 +551,8 @@ class Parser {
         return tok.v !== 'end';
       case 'sym':
         if (tok.v === '|') return this.absDepth === 0;
-        return ['(', '[', '{', 'labs', 'lbrace', 'lfloor', 'lceil'].includes(tok.v);
+        if (tok.v === '||') return this.normDepth === 0;
+        return ['(', '[', '{', 'labs', 'lnorm', 'lfloor', 'lceil'].includes(tok.v);
       default:
         return false;
     }
@@ -519,7 +582,9 @@ class Parser {
         }
         case '[': {
           const e = this.expr();
-          if (this.isSym(',') || this.isSym('...')) throw new ParseError('リスト [ … ] は for の後ろでだけ使えます');
+          if (this.isSym(',') || this.isSym('...')) {
+            throw new ParseError('列は角括弧 [ ] なしで「for k = 1, 2, …, 10」のように書いてください');
+          }
           this.expectSym(']');
           return e;
         }
@@ -548,8 +613,20 @@ class Parser {
           this.expectSym('|');
           return { k: 'call', name: 'abs', args: [e] };
         }
+        case 'lnorm': {
+          const e = this.expr();
+          this.expectSym('rnorm');
+          return { k: 'call', name: 'abs', args: [e] };
+        }
+        case '||': {
+          this.normDepth++;
+          const e = this.expr();
+          this.normDepth--;
+          this.expectSym('||');
+          return { k: 'call', name: 'abs', args: [e] };
+        }
         case 'lbrace':
-          return this.piecewise();
+          throw new ParseError('条件分岐は cases（\\begin{cases} … \\end{cases}）、定義域の制限は for 条件 を使ってください');
         case 'lfloor':
         case 'lceil': {
           const e = this.expr();
@@ -1038,6 +1115,7 @@ class Parser {
       }
       return this.identifier(word);
     }
+    if (name === 'Gamma') return this.functionApp('gamma');
     if (CMD_FUNCTIONS.has(name)) return this.functionApp(name);
     if (name === 'pi' || name === 'tau') return { k: 'var', name };
     if (GREEK.has(name)) return this.identifier(name);

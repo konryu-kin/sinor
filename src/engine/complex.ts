@@ -43,7 +43,8 @@ export function csqrt(a: C): C {
 }
 
 // z^w = exp(w ln z)。指数が小さい整数ならかけ算をくり返す（正確で速い）
-export function cpow(a: C, w: C): C {
+export function cpow(a: C, w: C, zeroPowZero = NaN): C {
+  if (a[0] === 0 && a[1] === 0 && w[0] === 0 && w[1] === 0) return [zeroPowZero, 0];
   if (w[1] === 0 && Number.isInteger(w[0]) && Math.abs(w[0]) <= 64) {
     let n = Math.abs(w[0]);
     let base = a;
@@ -70,10 +71,7 @@ export const ctanh = (a: C): C => cdiv(csinh(a), ccosh(a));
 export const COMPLEX_FNS: Record<string, (a: C) => C> = {
   exp: cexp,
   ln: clog,
-  log: (a) => {
-    const l = clog(a);
-    return [l[0] / Math.LN10, l[1] / Math.LN10];
-  },
+  log: clog,
   sqrt: csqrt,
   sin: csin,
   cos: ccos,

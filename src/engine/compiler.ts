@@ -258,6 +258,8 @@ export class Compiler {
     readonly maxDepth = DEFAULT_MAX_DEPTH,
     // 許容誤差。比較でこれ以内のずれなら成り立つとみなす（0 なら丸め誤差だけ）
     readonly tolerance = 0,
+    // 0^0 の値（既定は未定義 NaN。ユーザーが 0^0 = 1 等を定義できる）
+    readonly zeroPowZero = NaN,
   ) {}
 
   // ---- 依存関係 ----
@@ -289,9 +291,6 @@ export class Compiler {
             if (f.general) walkBody(f.general);
             f.cases.forEach(walkBody);
           } else if (!f && !n.sub) {
-            walk({ k: 'var', name: n.name });
-          } else if (!f && n.sub?.length === 1 && !n.args) {
-            // 添字で成分を取り出す p_1: 元の点に依存する
             walk({ k: 'var', name: n.name });
           }
           return;
@@ -458,14 +457,12 @@ export class Compiler {
   }
 
   // len(…) の値: 有限の列なら項の数、点なら成分の数
-  lengthOf(arg: Node, params: Param[]): number {
+  // |b| が有限列の長さ（濃度）として評価できるならその要素数を返す。そうでなければ null
+  finiteListLength(arg: Node, params: Param[]): number | null {
     if (arg.k === 'var' && !findParam(params, arg.name)) {
-      const len = this.listLength(arg.name);
-      if (len !== null) return len;
+      return this.listLength(arg.name);
     }
-    const s = this.shape(arg, params);
-    if (s !== null && s >= 2) return s;
-    throw new ShapeError('len は、有限の列（b_n = 1, 2, 3 のように項を並べた列）か点に使います');
+    return null;
   }
 
   // i が虚数単位か。引数（∑ の添字など）や自分で定義した変数 i があれば、そちらが優先
@@ -802,8 +799,10 @@ export class Compiler {
         return fromPair((x, y, p) => cmul(pa(x, y, p), pb(x, y, p)), cost + COMPLEX_COST.mul);
       case '/':
         return fromPair((x, y, p) => cdiv(pa(x, y, p), pb(x, y, p)), cost + COMPLEX_COST.div);
-      case '^':
-        return fromPair((x, y, p) => cpow(pa(x, y, p), pb(x, y, p)), cost + COMPLEX_COST.fn);
+      case '^': {
+        const z00 = this.zeroPowZero;
+        return fromPair((x, y, p) => cpow(pa(x, y, p), pb(x, y, p), z00), cost + COMPLEX_COST.fn);
+      }
     }
   }
 
@@ -918,17 +917,18 @@ export class Compiler {
           case '^': {
             if (da !== 1 || db !== 1) throw new ShapeError('点の累乗はできません');
             const [fa, fb] = [a.fns[0], b.fns[0]];
-            return one((x, y, p) => pow(fa(x, y, p), fb(x, y, p)), cost + 8);
+            const z00 = this.zeroPowZero;
+            return one((x, y, p) => pow(fa(x, y, p), fb(x, y, p), z00), cost + 8);
           }
         }
         break;
       }
 
       case 'call': {
-        // len(b): 有限の列の項の数、点の成分の数（列や点を値にせず、長さだけを数にする）
-        if (node.name === 'len' && node.args.length === 1) {
-          const len = this.lengthOf(node.args[0], params);
-          return one(() => len);
+        // |b|: 有限の列の項の数（濃度）
+        if (node.name === 'abs' && node.args.length === 1) {
+          const listLen = this.finiteListLength(node.args[0], params);
+          if (listLen !== null) return one(() => listLen);
         }
         const b = BUILTINS[node.name];
         if (!b) throw new CompileError(`"${node.name}" はこの場所では使えません`);
@@ -1056,13 +1056,13 @@ export class Compiler {
       }
 
       case 'member': {
-        // 添字で取り出す p_k は、まだ定義されていない名前なら「数列がない」と伝える
-        if (node.at && node.a.k === 'var' && !findParam(params, node.a.name) && !this.vars.has(node.a.name)) {
+        // 添字で取り出す p_k / p_x は、まだ定義されていない名前なら「数列がない」と伝える
+        if (node.a.k === 'var' && !findParam(params, node.a.name) && !this.vars.has(node.a.name)) {
           throw new CompileError(`数列 ${node.a.name}_{…}（添字 1 個）が定義されていません`);
         }
         const a = this.compile(node.a, params);
         if (a.pair) throw new ShapeError('複素数の実部・虚部は Re z、Im z で取り出してください');
-        if (a.fns.length === 1) throw new ShapeError(node.at ? '数には添字をつけられません（点や列にだけ使えます）' : '.x などの成分は点にだけ使えます');
+        if (a.fns.length === 1) throw new ShapeError('数には添字をつけられません（点や列にだけ使えます）');
         if (node.at) {
           // p_k: 1 から数えた k 番目の成分。範囲外や整数でない k は未定義
           const fs = a.fns;
@@ -1277,10 +1277,6 @@ export class Compiler {
         // 関数でなければ掛け算: a(x+1) → a * (x+1)、k(1, 2) → k * (1, 2)
         const b: Node = node.args.length === 1 ? node.args[0] : { k: 'tuple', items: node.args };
         return { kind: 'multiply', node: { k: 'bin', op: '*', a: { k: 'var', name: node.name }, b } };
-      }
-      // 点 p = (a, b, c) の p_1 = a、p_2 = b、…（添字で成分を取り出す）
-      if (node.sub && !node.args && subCount === 1) {
-        return { kind: 'multiply', node: { k: 'member', a: { k: 'var', name: node.name }, index: 0, at: node.sub[0] } };
       }
       if (node.sub) throw new CompileError(`数列 ${node.name}_{…}（添字 ${subCount} 個）が定義されていません`);
       throw new CompileError(`"${node.name}" は関数として定義されていません`);
@@ -1648,9 +1644,12 @@ export class Compiler {
       }
 
       case 'call': {
-        if (node.name === 'len' && node.args.length === 1) {
-          const len = iv.point(this.lengthOf(node.args[0], params));
-          return [() => len];
+        if (node.name === 'abs' && node.args.length === 1) {
+          const listLen = this.finiteListLength(node.args[0], params);
+          if (listLen !== null) {
+            const len = iv.point(listLen);
+            return [() => len];
+          }
         }
         const args = node.args.map((a) => this.compileInterval(a, params));
         if (args.length === 1 && args[0].pair) {
@@ -2080,8 +2079,9 @@ function union(cands: Iv[], complete: boolean): Iv {
   return { lo, hi, def, cont };
 }
 
-// 負の数の分数乗を、分母が奇数なら実数で返す（(-8)^(1/3) = -2）
-export function pow(a: number, b: number): number {
+// 負の数の分数乗を、分母が奇数なら実数で返す（(-8)^(1/3) = -2）。0^0 は zeroPowZero（既定 NaN）
+export function pow(a: number, b: number, zeroPowZero = NaN): number {
+  if (a === 0 && b === 0) return zeroPowZero;
   if (a < 0 && !Number.isInteger(b)) {
     for (let q = 3; q <= 15; q += 2) {
       const p = Math.round(b * q);

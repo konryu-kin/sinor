@@ -99,8 +99,9 @@ describe('式の評価', () => {
     expect(value('a_{n}=n', 'n=2', 'm=3', 'a_{nm}')).toBe(6);
     // ローマン体の関数を含む式はインデックス
     expect(value('a_{n}=n', 'a_{\\operatorname{floor}\\left(2.5\\right)}')).toBe(2);
-    // 点 p の成分 p_1 より、直接定義された変数 p_1 を優先
-    expect(value('p=(4,5,6)', 'p_{1}=10', 'p_{1}+p_{2}')).toBe(15);
+    // 点 p だけを定義しても p_2 は暗黙には定義されない（明示的にタプル分解した成分を使う）
+    expect(status('p=(4,5,6)', 'p_{1}=10', 'p_{1}+p_{2}')).toBe('error');
+    expect(value('p=(p_{1},p_{2},p_{3})=(4,5,6)', 'p_{1}+p_{2}')).toBe(9);
     // 同じ添字を別関数のラベルとして呼ぶときはラベルのまま（書く順番に関係なく）
     expect(value('z_{\\mathrm{lo}}(x)=x+1', 'h_{\\mathrm{lo}}(x)=2z_{\\mathrm{lo}}(x)', 'h_{\\mathrm{lo}}(3)')).toBe(8);
     expect(value('h_{\\mathrm{lo}}(x)=2z_{\\mathrm{lo}}(x)', 'z_{\\mathrm{lo}}(x)=x+1', 'h_{\\mathrm{lo}}(3)')).toBe(8);
@@ -127,26 +128,28 @@ describe('式の評価', () => {
 });
 
 describe('条件分岐', () => {
-  it('Desmos 形式の分岐', () => {
-    expect(evalAt(-2, 'y=\\left\\{x<0:-x,x\\right\\}')).toBe(2);
-    expect(evalAt(3, 'y=\\left\\{x<0:-x,x\\right\\}')).toBe(3);
-    expect(evalAt(5, 'y=\\{x<0:1,x<4:2,3\\}')).toBe(3);
-    expect(evalAt(2, 'y=\\{x<0:1,x<4:2,3\\}')).toBe(2);
+  it('Desmos 形式の {条件: 値} は廃止されエラーになる', () => {
+    expect(status('y=\\left\\{x<0:-x,x\\right\\}')).toBe('error');
+    expect(status('y=x^{2}\\left\\{x>0\\right\\}')).toBe('error');
   });
 
-  it('値のない条件は定義域の制限になる', () => {
-    expect(evalAt(2, 'y=x^{2}\\left\\{x>0\\right\\}')).toBe(4);
-    expect(evalAt(-2, 'y=x^{2}\\left\\{x>0\\right\\}')).toBeNaN();
+  it('for 条件で定義域を制限できる（x^2 < 1 や 0 < x < 1 など）', () => {
+    expect(evalAt(2, 'y=x^{2}\\operatorname{for}x>0')).toBe(4);
+    expect(evalAt(-2, 'y=x^{2}\\operatorname{for}x>0')).toBeNaN();
+    expect(evalAt(0.5, 'y=x\\operatorname{for}x^{2}<1')).toBe(0.5);
+    expect(evalAt(2, 'y=x\\operatorname{for}x^{2}<1')).toBeNaN();
+    expect(evalAt(0.5, 'y=x\\operatorname{for}0<x<1')).toBe(0.5);
+    expect(evalAt(2, 'y=x\\operatorname{for}0<x<1')).toBeNaN();
   });
 
   it('連鎖した比較と ≠', () => {
-    expect(evalAt(0.5, 'y=\\{0<x<1:1,0\\}')).toBe(1);
-    expect(evalAt(2, 'y=\\{0<x<1:1,0\\}')).toBe(0);
-    expect(evalAt(1, 'y=\\{x\\ne1:1,0\\}')).toBe(0);
+    expect(evalAt(0.5, 'y=\\begin{cases}1&0<x<1\\\\0&\\operatorname{otherwise}\\end{cases}')).toBe(1);
+    expect(evalAt(2, 'y=\\begin{cases}1&0<x<1\\\\0&\\operatorname{otherwise}\\end{cases}')).toBe(0);
+    expect(evalAt(1, 'y=\\begin{cases}1&x\\ne1\\\\0&\\operatorname{otherwise}\\end{cases}')).toBe(0);
   });
 
   it('選ばれなかった枝は評価しない（再帰が止まる）', () => {
-    expect(value('f(n)=\\{n\\le1:1,nf(n-1)\\}', 'f(5)')).toBe(120);
+    expect(value('f(n)=\\begin{cases}1&n\\le1\\\\nf(n-1)&\\operatorname{otherwise}\\end{cases}', 'f(5)')).toBe(120);
   });
 
   it('無限再帰はエラーになる', () => {
@@ -190,7 +193,8 @@ describe('数列・関数列', () => {
   });
 
   it('仕様の例: 片方だけ増やす再帰と where', () => {
-    const def = 'f_{\\mathrm{p},n,m}(x,y)=\\left\\{n=m:x^{n}+y^{n}+S,f_{\\mathrm{p},n+1,m}(x,y)\\right\\}\\text{ where }S=nm';
+    const def =
+      'f_{\\mathrm{p},n,m}(x,y)=\\begin{cases}x^{n}+y^{n}+S&n=m\\\\f_{\\mathrm{p},n+1,m}(x,y)&\\operatorname{otherwise}\\end{cases}\\text{ where }S=nm';
     // n=1, m=3 → n=3 まで進んで x^3 + y^3 + 9
     const p = build(def, 'f_{\\mathrm{p},1,3}(x,2)');
     const plot = p.plots[0];
@@ -221,7 +225,7 @@ describe('where と for', () => {
 
   it('where と for を混ぜても下の段が上の段を補足する', () => {
     // 下の for k が上の where a を補足する
-    expect(values('a\n\\operatorname{where}a=k+1\n\\operatorname{for}k=[1...3]')).toEqual([2, 3, 4]);
+    expect(values('a\n\\operatorname{where}a=k+1\n\\operatorname{for}k=1,2,3')).toEqual([2, 3, 4]);
     // 下の媒介変数 for a が上の where r を補足する
     const p = build('(r\\cos a,r\\sin a)\n\\operatorname{where}r=2+\\cos a\n\\operatorname{for}0\\le a\\le2\\pi');
     const pl = p.plots[0];
@@ -229,11 +233,13 @@ describe('where と for', () => {
     if (pl.kind === 'parametric') expect(pl.fns[0](NaN, NaN, [0])).toBeCloseTo(3);
   });
 
-  it('for で複数描く', () => {
-    const p = build('y=x+k\\text{ for }k=\\left[1...5\\right]');
+  it('for で複数描く（順序つきの列と数列参照）', () => {
+    const p = build('y=x+k\\text{ for }k=1,\\ldots,5');
     expect(p.plots.length).toBe(5);
-    expect(values('k^{2}\\text{ for }k=[1,3...7]')).toEqual([1, 9, 25, 49]);
-    expect(values('k for k=[0.5,1,2]')).toEqual([0.5, 1, 2]);
+    expect(values('k^{2}\\text{ for }k=1,3,\\ldots,7')).toEqual([1, 9, 25, 49]);
+    expect(values('k for k=0.5,1,2')).toEqual([0.5, 1, 2]);
+    // 定義済みの有限数列をそのまま渡せる
+    expect(values('b_{n}=2,4,8', 'k+1\\operatorname{for}k=b')).toEqual([3, 5, 9]);
   });
 });
 
@@ -282,22 +288,22 @@ describe('点と媒介変数表示', () => {
     expect(pl2.kind === 'parametric' && pl2.tMax).toBeCloseTo(2 * Math.PI);
 
     // 他の for リストの変数を媒介変数の範囲に使える
-    const p3 = build('(\\cos a,\\sin a)\n\\operatorname{for}0\\le a\\le k\n\\operatorname{for}k=\\left[1...3\\right]');
+    const p3 = build('(\\cos a,\\sin a)\n\\operatorname{for}0\\le a\\le k\n\\operatorname{for}k=1,2,3');
     expect(p3.plots.length).toBe(3);
     expect(p3.plots.map((pl) => (pl.kind === 'parametric' ? pl.tMax : null))).toEqual([1, 2, 3]);
   });
 
   it('複数の for リストは下の段が上の段を補足する向きで展開される', () => {
-    const p = build('\\left|\\left(x,y\\right)-\\left(i,j\\right)\\right|<1\n\\operatorname{for}i=\\left[1...j\\right]\n\\operatorname{for}j=\\left[1...10\\right]');
+    const p = build('\\left|\\left(x,y\\right)-\\left(i,j\\right)\\right|<1\n\\operatorname{for}i=1,\\ldots,j\n\\operatorname{for}j=1,\\ldots,10');
     expect(p.plots.length).toBe(55);
     expect(p.plots.every((pl) => pl.kind === 'implicit')).toBe(true);
 
     // 同じ行のカンマ区切り同士の参照はエラー
-    expect(status('i+j\n\\operatorname{for}i=\\left[1...10\\right],j=\\left[1...i\\right]')).toBe('error');
+    expect(status('i+j\n\\operatorname{for}i=1,\\ldots,10,j=1,\\ldots,i')).toBe('error');
     // 上の段を下の段が参照する逆向きはエラー
-    expect(status('i+j\n\\operatorname{for}j=\\left[1...10\\right]\n\\operatorname{for}i=\\left[1...j\\right]')).toBe('error');
+    expect(status('i+j\n\\operatorname{for}j=1,\\ldots,10\n\\operatorname{for}i=1,\\ldots,j')).toBe('error');
     // 循環している for もエラー
-    expect(status('x+i+j\n\\operatorname{for}i=\\left[1...j\\right]\n\\operatorname{for}j=\\left[1...i\\right]')).toBe('error');
+    expect(status('x+i+j\n\\operatorname{for}i=1,\\ldots,j\n\\operatorname{for}j=1,\\ldots,i')).toBe('error');
   });
 
   it('3次元の点', () => {
@@ -322,33 +328,43 @@ describe('点の計算', () => {
     expect(pointAt('P=(1,2)', 'Q=(3,5)', '\\frac{P+Q}{2}')).toEqual([2, 3.5]);
   });
 
-  it('内積・長さ・成分', () => {
+  it('内積・長さ・成分（明示的なタプル分解）', () => {
     expect(value('P=(1,2)', 'Q=(3,4)', 'P\\cdot Q')).toBe(11);
     expect(value('P=(3,4)', '\\left|P\\right|')).toBe(5);
-    expect(value('P=(3,4)', 'P.y')).toBe(4);
+    expect(value('P=(3,4)', '\\left\\|P\\right\\|')).toBe(5);
     expect(value('P=(1,2)', 'Q=(4,6)', '\\left|P-Q\\right|')).toBe(5);
+    // 連鎖等式とタプル分解（トップレベル・where・関数引数）
+    expect(value('a=b=7', 'a+b')).toBe(14);
+    expect(value('P=(P_{x},P_{y},P_{z})=(3,4,5)', 'P_{x}+P_{y}+P_{z}')).toBe(12);
+    expect(value('P=(3,4)', '(u,v)=P', 'u+v')).toBe(7);
+    expect(value('p_{1}+p_{2}\\operatorname{where}p=(p_{1},p_{2})=(3,4)')).toBe(7);
+    expect(value('p_{x}+p_{y}\\operatorname{where}(p_{x},p_{y})=(3,4)')).toBe(7);
+    expect(value('L((P_{x},P_{y}))=\\sqrt{P_{x}^{2}+P_{y}^{2}}', 'L((6,8))')).toBe(10);
+    // 暗黙の成分アクセス（未定義の P_1 / P_x）はエラーになる
+    expect(status('P=(3,4)', 'P_{1}')).toBe('error');
+    expect(status('P=(3,4)', 'P_{x}')).toBe('error');
   });
 
   it('点を受け取り・返す関数', () => {
     expect(pointAt('m(A,B)=\\frac{A+B}{2}', 'm((0,0),(2,4))')).toEqual([1, 2]);
     expect(pointAt('r(s)=(\\cos s,\\sin s)', '2r(0)')).toEqual([2, 0]);
-    expect(value('L(P)=\\sqrt{P.x^{2}+P.y^{2}}', 'L((6,8))')).toBe(10);
+    expect(value('L((p_{1},p_{2}))=\\sqrt{p_{1}^{2}+p_{2}^{2}}', 'L((6,8))')).toBe(10);
   });
 
   it('点を使った陰関数と for', () => {
     const p = build('C=(1,0)', '\\left|(x,y)-C\\right|=2');
     expect(p.plots.find((pl) => pl.rowId === '1')?.kind).toBe('implicit');
-    expect(build('k(1,1) for k=[1...3]').plots.length).toBe(3);
+    expect(build('k(1,1) for k=1,2,3').plots.length).toBe(3);
   });
 
   it('再帰で点を返す', () => {
-    expect(pointAt('f(n)=\\{n=0:(0,0),f(n-1)+(1,2)\\}', 'f(3)')).toEqual([3, 6]);
+    expect(pointAt('f(n)=\\begin{cases}(0,0)&n=0\\\\f(n-1)+(1,2)&\\operatorname{otherwise}\\end{cases}', 'f(3)')).toEqual([3, 6]);
   });
 
   it('形の誤り', () => {
     expect(status('(1,2)+3')).toBe('error');
     expect(status('\\frac{3}{(1,2)}')).toBe('error');
-    expect(status('(1,2,3).w')).toBe('error');
+    expect(status('P=(1,2,3)', 'P.x')).toBe('error');
   });
 });
 
@@ -407,10 +423,10 @@ describe('許容誤差', () => {
 
   it('条件分岐の比較', () => {
     // 0.1 + 0.2 は浮動小数点数では 0.3 にならない
-    expect(withTol(0, '\\{0.1+0.2=0.3:1,0\\}')).toMatchObject({ status: 'value', values: [0] });
-    expect(withTol(1e-12, '\\{0.1+0.2=0.3:1,0\\}')).toMatchObject({ status: 'value', values: [1] });
-    expect(withTol(0.5, '\\{1<0.8:1,0\\}')).toMatchObject({ status: 'value', values: [1] });
-    expect(withTol(0.1, '\\{1<0.8:1,0\\}')).toMatchObject({ status: 'value', values: [0] });
+    expect(withTol(0, '\\begin{cases}1&0.1+0.2=0.3\\\\0&\\operatorname{otherwise}\\end{cases}')).toMatchObject({ status: 'value', values: [0] });
+    expect(withTol(1e-12, '\\begin{cases}1&0.1+0.2=0.3\\\\0&\\operatorname{otherwise}\\end{cases}')).toMatchObject({ status: 'value', values: [1] });
+    expect(withTol(0.5, '\\begin{cases}1&1<0.8\\\\0&\\operatorname{otherwise}\\end{cases}')).toMatchObject({ status: 'value', values: [1] });
+    expect(withTol(0.1, '\\begin{cases}1&1<0.8\\\\0&\\operatorname{otherwise}\\end{cases}')).toMatchObject({ status: 'value', values: [0] });
   });
 
   it('陰関数・不等式の判定', () => {
@@ -428,7 +444,7 @@ describe('許容誤差', () => {
   });
 
   it('GPU のコードにも反映される', () => {
-    const p = buildProgram([{ name: 'main', rows: rows('\\{x=y:1,0\\}') }], 'main', { tolerance: 0.01 });
+    const p = buildProgram([{ name: 'main', rows: rows('\\begin{cases}1&x=y\\\\0&\\operatorname{otherwise}\\end{cases}') }], 'main', { tolerance: 0.01 });
     expect(p.shader).toContain('abs(x - y) <= 0.01');
   });
 });
@@ -556,7 +572,7 @@ describe('陰関数の描画（画面なしで数える）', () => {
 
   it('急に何桁も変わる式（マンデルブロ集合）でも、外側に点をばらまかない', () => {
     const z =
-      'z_{n}\\left(c\\right)=\\left\\lbrace n=0:\\left(0,0\\right),\\left(z_{n-1}\\left(c\\right).x^2-z_{n-1}\\left(c\\right).y^2,2z_{n-1}\\left(c\\right).x\\cdot z_{n-1}\\left(c\\right).y\\right)+c\\right\\rbrace';
+      'z_{n}\\left(c\\right)=\\begin{cases}\\left(0,0\\right)&n=0\\\\\\left(u^{2}-v^{2},2u\\cdot v\\right)+c&\\operatorname{otherwise}\\end{cases}\\operatorname{where}\\left(u,v\\right)=z_{n-1}\\left(c\\right)';
     const cells: number[][] = [];
     (globalThis as { Path2D?: unknown }).Path2D = class {
       rect(x: number, y: number, w: number, h: number) {
@@ -616,26 +632,26 @@ describe('大きな画像の陰関数・不等式', () => {
 
 describe('漸化式をループで計算する', () => {
   const Z =
-    'z_{n}\\left(c\\right)=\\left\\lbrace n=0:\\left(0,0\\right),\\left(z_{n-1}\\left(c\\right).x^2-z_{n-1}\\left(c\\right).y^2,2z_{n-1}\\left(c\\right).x\\cdot z_{n-1}\\left(c\\right).y\\right)+c\\right\\rbrace';
+    'z_{n}\\left(c\\right)=\\begin{cases}\\left(0,0\\right)&n=0\\\\\\left(u^{2}-v^{2},2u\\cdot v\\right)+c&\\operatorname{otherwise}\\end{cases}\\operatorname{where}\\left(u,v\\right)=z_{n-1}\\left(c\\right)';
 
   it('1つ前の項だけで決まる形を見分ける（2つ前を使う形はループにしない）', () => {
     // ループにできる形だけが GPU で計算できる（再帰は GPU では計算できない）
     const gpu = (...latex: string[]) => build(...latex).shaderError === null;
     expect(gpu('a_{0}=1\na_{n}=2a_{n-1}', '\\sin\\left(a_{3}x\\right)+y')).toBe(true);
     expect(gpu('f_{0}=0\nf_{1}=1\nf_{n}=f_{n-1}+f_{n-2}', '\\sin\\left(f_{5}x\\right)+y')).toBe(false);
-    expect(gpu('a_{n}=\\left\\lbrace n=0:1,a_{n-2}\\right\\rbrace', '\\sin\\left(a_{4}x\\right)+y')).toBe(false);
+    expect(gpu('a_{n}=\\begin{cases}1&n=0\\\\a_{n-2}&\\operatorname{otherwise}\\end{cases}', '\\sin\\left(a_{4}x\\right)+y')).toBe(false);
   });
 
   it('再帰と同じ値になる。初期値の式は、添字を初期値の添字にして計算する', () => {
     expect(value('a_{0}=1\na_{n}=2a_{n-1}', 'a_{10}')).toBe(1024);
-    expect(value('a_{n}=\\left\\lbrace n=1:n+4,a_{n-1}+n\\right\\rbrace', 'a_{3}')).toBe(5 + 2 + 3);
+    expect(value('a_{n}=\\begin{cases}n+4&n=1\\\\a_{n-1}+n&\\operatorname{otherwise}\\end{cases}', 'a_{3}')).toBe(5 + 2 + 3);
     // z_3(c) を直接計算した値と比べる
     const c = [0.3, -0.4];
     let zx = 0;
     let zy = 0;
     for (let i = 0; i < 3; i++) [zx, zy] = [zx * zx - zy * zy + c[0], 2 * zx * zy + c[1]];
-    expect(value(Z, 'z_{3}\\left(\\left(0.3,-0.4\\right)\\right).x')).toBeCloseTo(zx, 12);
-    expect(value(Z, 'z_{3}\\left(\\left(0.3,-0.4\\right)\\right).y')).toBeCloseTo(zy, 12);
+    expect(value(Z, '\\left(r_{x},r_{y}\\right)=z_{3}\\left(\\left(0.3,-0.4\\right)\\right)', 'r_{x}')).toBeCloseTo(zx, 12);
+    expect(value(Z, '\\left(r_{x},r_{y}\\right)=z_{3}\\left(\\left(0.3,-0.4\\right)\\right)', 'r_{y}')).toBeCloseTo(zy, 12);
   });
 
   it('再帰の深さの上限より大きい添字も計算できる', () => {
@@ -643,7 +659,7 @@ describe('漸化式をループで計算する', () => {
   });
 
   it('GPU（シェーダー）でもループで計算する', () => {
-    const p = build(Z, '\\left\\lbrace\\left|z_{20}\\left(\\left(x,y\\right)\\right)\\right|\\le2:1,0\\right\\rbrace');
+    const p = build(Z, '\\begin{cases}1&\\left|z_{20}\\left(\\left(x,y\\right)\\right)\\right|\\le2\\\\0&\\operatorname{otherwise}\\end{cases}');
     expect(p.shaderError).toBeNull();
     expect(p.shader).toContain('for (int i = 0;');
   });
@@ -653,7 +669,7 @@ describe('再帰のメモ', () => {
   it('覚えた数が上限を超えても覚え続ける（引数が毎回変わる再帰が途中から指数的に重くならない）', () => {
     // z_{n-1}(c) を 4 回呼ぶ式。メモがなければ 1 回の計算で 4^20 回の呼び出しになる
     const p = build(
-      'z_{n}\\left(c\\right)=\\left\\lbrace n=0:\\left(0,0\\right),\\left(z_{n-1}\\left(c\\right).x^2-z_{n-1}\\left(c\\right).y^2,2z_{n-1}\\left(c\\right).x\\cdot z_{n-1}\\left(c\\right).y\\right)+c\\right\\rbrace',
+      'z_{n}\\left(c\\right)=\\begin{cases}\\left(0,0\\right)&n=0\\\\\\left(u^{2}-v^{2},2u\\cdot v\\right)+c&\\operatorname{otherwise}\\end{cases}\\operatorname{where}\\left(u,v\\right)=z_{n-1}\\left(c\\right)',
       '\\left|z_{20}\\left(\\left(x,y\\right)\\right)\\right|',
     );
     // 色マッピングの1画素ぶんの計算。12000 点 × 20 段 × 2 成分で、メモの上限（20 万）を超える
@@ -671,7 +687,7 @@ describe('再帰のメモ', () => {
 
 describe('再帰の深さの上限', () => {
   it('設定で変えられる', () => {
-    const rows2 = rows('f(n)=\\{n=0:0,f(n-1)+1\\}', 'f(500)');
+    const rows2 = rows('f(n)=\\begin{cases}0&n=0\\\\f(n-1)+1&\\operatorname{otherwise}\\end{cases}', 'f(500)');
     const p1 = buildProgram([{ name: 'main', rows: rows2 }], 'main', { maxDepth: 100 });
     expect(p1.results.get('1')!.status).toBe('error');
     const p2 = buildProgram([{ name: 'main', rows: rows2 }], 'main', { maxDepth: 1000 });
@@ -703,14 +719,14 @@ describe('色マッピング', () => {
   });
 
   it('再帰を含む式は GPU では描けない', () => {
-    const p = build('f(n)=\\{n\\le0:0,f(n-1)+1\\}', 'f(3)x/y');
+    const p = build('f(n)=\\begin{cases}0&n\\le0\\\\f(n-1)+1&\\operatorname{otherwise}\\end{cases}', 'f(3)x/y');
     expect(p.fields.length).toBe(1);
     expect(p.shader).toBeNull();
     expect(p.shaderError).toContain('再帰');
   });
 
-  it('(0,0,0){条件} の定義域制限は GPU でも 0*NaN に畳み込まれず条件分岐になる', () => {
-    const p = build('(0,0,0)\\left\\{x^{2}+(y-i)^{2}\\le1\\right\\}\n\\operatorname{for}i=[1...3]');
+  it('(0,0,0) for 条件 の定義域制限は GPU でも条件分岐になる', () => {
+    const p = build('(0,0,0)\\operatorname{for}x^{2}+(y-i)^{2}\\le1\n\\operatorname{for}i=1,2,3');
     expect(p.fields.length).toBe(3);
     expect(p.shaderError).toBeNull();
     expect(p.shader).toContain('? 0.0 : P_NAN');
@@ -756,7 +772,7 @@ describe('時間・音・解釈の切り替え', () => {
           name: 'main',
           rows: [
             { id: 'r0', latex: '440', color: '#000', interpret: 'tone' },
-            { id: 'r1', latex: '(220k,0.1)\\text{ for }k=[1...3]', color: '#000', interpret: 'tone' },
+            { id: 'r1', latex: '(220k,0.1)\\text{ for }k=1,2,3', color: '#000', interpret: 'tone' },
           ],
         },
       ],
@@ -847,14 +863,15 @@ describe('時間・音・解釈の切り替え', () => {
 
 describe('ドキュメントの例', () => {
   it('for の組み合わせと刻み', () => {
-    expect(build('y=ax+b\\text{ for }a=[1,2],b=[0,1]').plots.length).toBe(4);
-    expect(build('(k,k^{2})\\text{ for }k=[0,0.5...3]').plots.length).toBe(7);
-    expect(values('k^{2}\\text{ for }k=[1...4]')).toEqual([1, 4, 9, 16]);
+    expect(build('y=ax+b\\text{ for }a=1,2,b=0,1').plots.length).toBe(4);
+    expect(build('(k,k^{2})\\text{ for }k=0,0.5,\\ldots,3').plots.length).toBe(7);
+    expect(values('k^{2}\\text{ for }k=1,\\ldots,4')).toEqual([1, 4, 9, 16]);
   });
 
   it('条件つきの陰関数（上半分の円）', () => {
-    const plot = build('x^{2}+y^{2}=4\\left\\{y>0\\right\\}').plots[0];
+    const plot = build('x^{2}+y^{2}=4\\operatorname{for}y>0').plots[0];
     expect(plot.kind).toBe('implicit');
+    if (plot.kind === 'implicit') expect(plot.conds.length).toBe(2);
   });
 
   it('標準ライブラリの midi で和音', () => {
@@ -863,7 +880,7 @@ describe('ドキュメントの例', () => {
         { name: 'prelude', rows: [{ id: 'p', latex: '\\operatorname{midi}\\left(n\\right)=440\\cdot2^{\\frac{n-69}{12}}', color: '#000' }] },
         {
           name: 'main',
-          rows: [{ id: 'm', latex: '(\\operatorname{midi}(60+k),0.2)\\text{ for }k=[0,4,7]', color: '#000', interpret: 'tone' }],
+          rows: [{ id: 'm', latex: '(\\operatorname{midi}(60+k),0.2)\\text{ for }k=0,4,7', color: '#000', interpret: 'tone' }],
         },
       ],
       'main',
@@ -872,7 +889,8 @@ describe('ドキュメントの例', () => {
   });
 
   it('n > m から始めた仕様の例は再帰エラーになる', () => {
-    const def = 'f_{\\mathrm{p},n,m}(x,y)=\\left\\{n=m:x^{n}+y^{n}+S,f_{\\mathrm{p},n+1,m}(x,y)\\right\\}\\text{ where }S=nm';
+    const def =
+      'f_{\\mathrm{p},n,m}(x,y)=\\begin{cases}x^{n}+y^{n}+S&n=m\\\\f_{\\mathrm{p},n+1,m}(x,y)&\\operatorname{otherwise}\\end{cases}\\text{ where }S=nm';
     const p = build(def, 'f_{\\mathrm{p},5,3}(x,2)');
     const plot = p.plots[0];
     expect(plot.kind).toBe('explicit-y');
@@ -882,12 +900,8 @@ describe('ドキュメントの例', () => {
 
 describe('MathLive が実際に出す書き方', () => {
   it('入れ子の \\operatorname{\\mathrm{…}}', () => {
-    expect(values('k\\operatorname{\\mathrm{for}}k=[1...3]')).toEqual([1, 2, 3]);
+    expect(values('k\\operatorname{\\mathrm{for}}k=1,2,3')).toEqual([1, 2, 3]);
     expect(value('\\operatorname{\\mathrm{sq}}(v)=v^{2}', '\\operatorname{\\mathrm{sq}}(4)')).toBe(16);
-  });
-
-  it('閉じていない \\lbrace', () => {
-    expect(evalAt(-1, 'y=\\lbrace x<0:1,2')).toBe(1);
   });
 
   it('中括弧を省いた \\frac12 や \\sqrt2 も読める', () => {
@@ -1060,7 +1074,7 @@ describe('合成モード (blend)', () => {
   });
 
   it('for の点群・値リストは 100 万個まで 1 回のコンパイルで生成できる', () => {
-    const pPts = build('\\left(\\cos k,\\sin k\\right)\\operatorname{for}k=\\left[1...100000\\right]');
+    const pPts = build('\\left(\\cos k,\\sin k\\right)\\operatorname{for}k=1,\\ldots,100000');
     expect(pPts.plots.length).toBe(1);
     const pc = pPts.plots[0];
     expect(pc.kind).toBe('point-cloud');
@@ -1070,7 +1084,7 @@ describe('合成モード (blend)', () => {
       expect(pc.gpuPointShader).toContain('in vec4 a_p;');
     }
 
-    const pVals = build('k^{2}\\operatorname{for}k=\\left[1...100000\\right]');
+    const pVals = build('k^{2}\\operatorname{for}k=1,\\ldots,100000');
     expect(pVals.results.get('0')).toMatchObject({
       status: 'value',
       totalCount: 100000,
@@ -1081,14 +1095,14 @@ describe('合成モード (blend)', () => {
       expect(res.values.slice(0, 4)).toEqual([1, 4, 9, 16]);
     }
 
-    const pExp = build('y=\\sin\\left(x+0.01k\\right)\\operatorname{for}k=\\left[1...5000\\right]');
+    const pExp = build('y=\\sin\\left(x+0.01k\\right)\\operatorname{for}k=1,\\ldots,5000');
     expect(pExp.plots.length).toBe(1);
     expect(pExp.plots[0].kind).toBe('explicit-batch');
     if (pExp.plots[0].kind === 'explicit-batch') {
       expect(pExp.plots[0].count).toBe(5000);
     }
 
-    const pPar = build('\\left(k\\cos s,k\\sin s\\right)\\operatorname{for}0\\le s\\le2\\pi\n\\operatorname{for}k=\\left[1...5000\\right]');
+    const pPar = build('\\left(k\\cos s,k\\sin s\\right)\\operatorname{for}0\\le s\\le2\\pi\n\\operatorname{for}k=1,\\ldots,5000');
     expect(pPar.plots.length).toBe(1);
     expect(pPar.plots[0].kind).toBe('parametric-batch');
     if (pPar.plots[0].kind === 'parametric-batch') {
@@ -1147,5 +1161,17 @@ describe('合成モード (blend)', () => {
     expect(pSub.words).toContain('v_max');
     expect(pSub.words).toContain('x_1');
     expect(pSub.words).toContain('f_base');
+  });
+
+  it('0^0 は既定で未定義でユーザー定義でき、n! は非負整数のみ・\\Gamma(x) と自然対数 \\log が使える', () => {
+    expect(value('0^{0}')).toBeNaN();
+    expect(value('0^{0}=1', '0^{0}')).toBe(1);
+    expect(value('5!')).toBe(120);
+    expect(value('0!')).toBe(1);
+    expect(value('0.5!')).toBeNaN();
+    expect(value('\\Gamma(5)')).toBeCloseTo(24, 8);
+    expect(value('\\Gamma(0.5)')).toBeCloseTo(Math.sqrt(Math.PI), 8);
+    expect(value('\\log(e)')).toBeCloseTo(1, 10);
+    expect(value('\\log_{10}(100)')).toBeCloseTo(2, 10);
   });
 });

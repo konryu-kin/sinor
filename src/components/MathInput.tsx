@@ -39,8 +39,6 @@ const BASE_SHORTCUTS: Record<string, string> = {
   Im: '\\operatorname{Im}',
   conj: '\\operatorname{conj}',
   arg: '\\arg',
-  // 列・点の長さ
-  len: '\\operatorname{len}',
 };
 
 // ローマン体の名前。MathLive は \operatorname{\mathrm{speed}} のように入れ子で出す
@@ -356,22 +354,20 @@ interface LineProps {
   onFocus: () => void;
 }
 
-// 補完候補に出す組み込み・標準ライブラリ関数
+// 補完候補に出す組み込み関数・キーワード（標準ライブラリやユーザー定義は program.words から自動追加される）
 const AC_BUILTINS = [
-  'sin', 'cos', 'tan', 'asin', 'acos', 'atan', 'atan2',
-  'sinh', 'cosh', 'tanh', 'asinh', 'acosh', 'atanh',
-  'sqrt', 'cbrt', 'exp', 'ln', 'log', 'abs', 'sign',
-  'floor', 'ceil', 'round', 'trunc', 'mod', 'min', 'max', 'hypot',
-  'clamp', 'lerp', 'mix', 'smoothstep', 'step', 'fract',
-  'hash', 'hash_2',
-  'arg', 'conj', 're', 'im',
-  'rgb', 'hsl', 'hsv', 'oklch',
-  'where', 'for', 'otherwise', 'cases', 'tone',
+  'sin', 'cos', 'tan', 'sec', 'csc', 'cot',
+  'arcsin', 'arccos', 'arctan',
+  'sinh', 'cosh', 'tanh', 'arcsinh', 'arccosh', 'arctanh',
+  'sqrt', 'exp', 'ln', 'log', 'abs', 'sign', 'sgn',
+  'floor', 'ceil', 'round', 'mod', 'min', 'max', 'gcd', 'lcm', 'binom', 'Gamma',
+  'arg', 'conj', 'Re', 'Im',
+  'where', 'for', 'otherwise', 'cases',
 ];
 
 const TEX_CMDS = new Set([
-  'sin', 'cos', 'tan', 'ln', 'log', 'exp', 'min', 'max', 'arg',
-  'arcsin', 'arccos', 'arctan', 'sinh', 'cosh', 'tanh',
+  'sin', 'cos', 'tan', 'sec', 'csc', 'cot', 'ln', 'log', 'exp', 'min', 'max', 'gcd', 'arg',
+  'arcsin', 'arccos', 'arctan', 'sinh', 'cosh', 'tanh', 'Gamma',
 ]);
 
 interface AcTarget {

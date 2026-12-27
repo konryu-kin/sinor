@@ -228,7 +228,7 @@ const SAMPLE_ROWS = (): Row[] =>
     '\\cos x\\ge1',
     'y=\\begin{cases}-x&x<0\\\\\\frac{x^{2}}{2}&\\operatorname{otherwise}\\end{cases}',
     'a_{0}=4\na_{n}=\\frac{a_{n-1}}{2}+1',
-    '\\left(n,a_{n}\\right)\\operatorname{for}n=\\left[0...6\\right]',
+    '\\left(n,a_{n}\\right)\\operatorname{for}n=0,1,\\ldots,6',
     '\\left(3\\cos t,2\\sin3t\\right)\\operatorname{for}0\\le t\\le2\\pi',
     ['\\left(\\frac{\\operatorname{atan}_{2}\\left(y,x\\right)}{2\\pi},\\frac{1}{1+0.1\\left(x^{2}+y^{2}\\right)}\\right)', true, 'color-hv'],
     ['\\left(220+110\\sin\\left(2t\\right),0.2\\right)', true, 'tone'],

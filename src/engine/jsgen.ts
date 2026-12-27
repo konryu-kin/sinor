@@ -55,7 +55,7 @@ const DIRECT_MATH: Record<string, string> = {
   arctanh: 'Math.atanh',
   exp: 'Math.exp',
   ln: 'Math.log',
-  log: 'Math.log10',
+  log: 'Math.log',
   log2: 'Math.log2',
   sqrt: 'Math.sqrt',
   cbrt: 'Math.cbrt',
@@ -305,7 +305,7 @@ class JsGenerator {
             case '/':
               return cx(`H.cdiv(${pa}, ${pb})`);
             case '^':
-              return cx(`H.cpow(${pa}, ${pb})`);
+              return cx(`H.cpow(${pa}, ${pb}, ${lit(this.c.zeroPowZero)})`);
           }
         }
         switch (node.op) {
@@ -328,12 +328,15 @@ class JsGenerator {
               const t = `_s${this.tmpSeq++}`;
               return [`((${t}) => ${t} * ${t} * ${t})(${a[0]})`];
             }
-            return [`H.pow(${a[0]}, ${b[0]})`];
+            return [`H.pow(${a[0]}, ${b[0]}, ${lit(this.c.zeroPowZero)})`];
         }
         break;
       }
       case 'call': {
-        if (node.name === 'len' && node.args.length === 1) return [lit(this.c.lengthOf(node.args[0], params))];
+        if (node.name === 'abs' && node.args.length === 1) {
+          const listLen = this.c.finiteListLength(node.args[0], params);
+          if (listLen !== null) return [lit(listLen)];
+        }
         const parts = node.args.map((a) => this.expr(a, params));
         if (parts.length === 1 && parts[0].complex) {
           const v = parts[0][0];

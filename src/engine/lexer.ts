@@ -31,6 +31,9 @@ const CMD_TO_SYM: Record<string, string> = {
   vert: '|',
   lvert: '|',
   rvert: '|',
+  Vert: '||',
+  lVert: '||',
+  rVert: '||',
   mid: '|',
   ne: '!=',
   neq: '!=',
@@ -149,6 +152,9 @@ export function tokenize(raw: string): Token[] {
     if (pendingSide && tok.t === 'sym' && tok.v === '|') {
       // \left| と \right| は絶対値の開き・閉じとして区別できる
       out.push({ t: 'sym', v: pendingSide === 'left' ? 'labs' : 'rabs' });
+    } else if (pendingSide && tok.t === 'sym' && tok.v === '||') {
+      // \left\| と \right\| はノルムの開き・閉じとして区別できる
+      out.push({ t: 'sym', v: pendingSide === 'left' ? 'lnorm' : 'rnorm' });
     } else {
       out.push(tok);
     }
@@ -204,7 +210,7 @@ export function tokenize(raw: string): Token[] {
       i += 2;
       if (next === '{') push({ t: 'sym', v: 'lbrace' });
       else if (next === '}') push({ t: 'sym', v: 'rbrace' });
-      else if (next === '|') push({ t: 'sym', v: '|' });
+      else if (next === '|') push({ t: 'sym', v: '||' });
       else if (next === '\\') push({ t: 'sym', v: '\\\\' });
       else if (pendingSide && next === '.') pendingSide = null;
       continue;
@@ -220,13 +226,6 @@ export function tokenize(raw: string): Token[] {
     if (src.startsWith('...', i)) {
       push({ t: 'sym', v: '...' });
       i += 3;
-      continue;
-    }
-
-    // P.x の「.」（点の成分）
-    if (c === '.' && /[a-zA-Z]/.test(src[i + 1] ?? '')) {
-      push({ t: 'sym', v: '.' });
-      i++;
       continue;
     }
 

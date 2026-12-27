@@ -71,7 +71,7 @@ describe('複素数の計算', () => {
     let zx = 0;
     let zy = 0;
     for (let k = 0; k < 3; k++) [zx, zy] = [zx * zx - zy * zy + c[0], 2 * zx * zy + c[1]];
-    const z = 'z_{n}\\left(c\\right)=\\left\\lbrace n=0:0,z_{n-1}\\left(c\\right)^2+c\\right\\rbrace';
+    const z = 'z_{n}\\left(c\\right)=\\begin{cases}0&n=0\\\\z_{n-1}\\left(c\\right)^2+c&\\operatorname{otherwise}\\end{cases}';
     close(cval(z, 'z_{3}\\left(0.3-0.4i\\right)'), zx, zy);
     // 再帰の深さの上限より大きい添字も、ループで計算できる
     expect(Number.isFinite(rval(z, '\\left|z_{3000}\\left(-1\\right)\\right|'))).toBe(true);
@@ -86,7 +86,7 @@ describe('複素数の計算', () => {
 
   it('点と複素数は混ぜられない。複素数の大小は比べられない', () => {
     expect(result('\\left(1,2\\right)+i').status).toBe('error');
-    expect(result('\\left\\lbrace i<2:1,0\\right\\rbrace').status).toBe('error');
+    expect(result('\\begin{cases}1&i<2\\\\0&\\operatorname{otherwise}\\end{cases}').status).toBe('error');
   });
 });
 
@@ -120,7 +120,7 @@ describe('複素数の不等式と GPU', () => {
   });
 
   it('複素数で書いたマンデルブロ集合', () => {
-    const z = 'z_{n}\\left(c\\right)=\\left\\lbrace n=0:0,z_{n-1}\\left(c\\right)^2+c\\right\\rbrace';
+    const z = 'z_{n}\\left(c\\right)=\\begin{cases}0&n=0\\\\z_{n-1}\\left(c\\right)^2+c&\\operatorname{otherwise}\\end{cases}';
     const painted = paint([z, '\\left|z_{10}\\left(x+iy\\right)\\right|\\le2'], { cx: -0.75, cy: 0, scale: 20 }, 70, 50);
     expect(painted(0, 0)).toBe(true);
     expect(painted(-1, 0)).toBe(true);
@@ -134,7 +134,10 @@ describe('複素数の不等式と GPU', () => {
     expect(p.shaderError).toBeNull();
     expect(p.shader).toContain('p_domain');
     expect(p.shader).toContain('c_div');
-    const m = build('z_{n}\\left(c\\right)=\\left\\lbrace n=0:0,z_{n-1}\\left(c\\right)^2+c\\right\\rbrace', '\\left\\lbrace\\left|z_{50}\\left(x+iy\\right)\\right|\\le2:1,0\\right\\rbrace');
+    const m = build(
+      'z_{n}\\left(c\\right)=\\begin{cases}0&n=0\\\\z_{n-1}\\left(c\\right)^2+c&\\operatorname{otherwise}\\end{cases}',
+      '\\begin{cases}1&\\left|z_{50}\\left(x+iy\\right)\\right|\\le2\\\\0&\\operatorname{otherwise}\\end{cases}',
+    );
     expect(m.shaderError).toBeNull();
     expect(m.shader).toMatch(/vec2 f\d+\(float x, float y/);
   });

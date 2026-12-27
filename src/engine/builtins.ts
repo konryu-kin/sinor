@@ -8,15 +8,18 @@ export interface Builtin {
   fn: (...args: number[]) => number;
 }
 
+// 階乗（非負整数のみ。実数への拡張は \Gamma(x) を使う）
 const factorial = (n: number): number => {
-  if (n < 0 || !Number.isInteger(n)) return gamma(n + 1);
+  if (n < 0 || !Number.isInteger(n)) return NaN;
   let r = 1;
   for (let i = 2; i <= n; i++) r *= i;
   return r;
 };
 
-// Lanczos 近似によるガンマ関数（非整数の階乗用）
+// Lanczos 近似によるガンマ関数（\Gamma(x) 用）
 function gamma(z: number): number {
+  if (!Number.isFinite(z)) return NaN;
+  if (z <= 0 && Number.isInteger(z)) return NaN;
   if (z < 0.5) return Math.PI / (Math.sin(Math.PI * z) * gamma(1 - z));
   const g = 7;
   const c = [
@@ -45,7 +48,7 @@ export const BUILTINS: Record<string, Builtin> = {
   tanh: { arity: 1, cost: 12, fn: Math.tanh },
   exp: { arity: 1, cost: 8, fn: Math.exp },
   ln: { arity: 1, cost: 8, fn: Math.log },
-  log: { arity: 1, cost: 8, fn: Math.log10 },
+  log: { arity: 1, cost: 8, fn: Math.log },
   // log_b(x) はパーサーが logb(b, x) に変換する
   logb: { arity: 2, cost: 16, fn: (b, x) => Math.log(x) / Math.log(b) },
   sqrt: { arity: 1, cost: 4, fn: Math.sqrt },
@@ -64,6 +67,7 @@ export const BUILTINS: Record<string, Builtin> = {
   min: { arity: 'variadic', cost: 1, fn: Math.min },
   max: { arity: 'variadic', cost: 1, fn: Math.max },
   factorial: { arity: 1, cost: 10, fn: factorial },
+  gamma: { arity: 1, cost: 20, fn: gamma },
   arcsinh: { arity: 1, cost: 12, fn: Math.asinh },
   arccosh: { arity: 1, cost: 12, fn: Math.acosh },
   arctanh: { arity: 1, cost: 12, fn: Math.atanh },
@@ -96,7 +100,7 @@ function binom(n: number, k: number): number {
     for (let i = 1; i <= k; i++) r = (r * (n - k + i)) / i;
     return Math.round(r);
   }
-  return factorial(n) / (factorial(k) * factorial(n - k));
+  return gamma(n + 1) / (gamma(k + 1) * gamma(n - k + 1));
 }
 
 // LaTeX の \sin などのコマンドとして来る関数名

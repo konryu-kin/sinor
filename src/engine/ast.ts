@@ -43,10 +43,11 @@ export interface ListSpec {
   dotsAt: number | null;
 }
 
-// for k = [1...5]（とびとびの値）か、for 0 <= t <= 1（連続した範囲 = 媒介変数表示）
+// for k = 1, 2, ..., 5（順序つきの列）、for 0 <= t <= 1（連続した範囲 = 媒介変数）、for x^2 < 1（定義域制限）
 export type ForClause =
   | { kind: 'list'; name: string; list: ListSpec }
-  | { kind: 'range'; name: string; lo: Node; hi: Node };
+  | { kind: 'range'; name: string; lo: Node; hi: Node }
+  | { kind: 'cond'; cond: Cond };
 
 // 式に続く補足節（where / for の 1 段）。下の段が上の段を補足し、同じ段のカンマ区切りは並列・独立
 export type Clause =
@@ -65,6 +66,24 @@ export type Statement = {
 
 export const num = (v: number): Node => ({ k: 'num', v });
 export const bin = (op: '+' | '-' | '*' | '/' | '^', a: Node, b: Node): Node => ({ k: 'bin', op, a, b });
+
+// 添字つき変数パターン（p_1, p_x など）の束縛キーを作る（例: "p_{1}", "p_{x}"）。該当しなければ null
+export function subBindKey(n: Node): string | null {
+  if (n.k !== 'apply' || !n.sub || n.sub.length === 0 || n.args) return null;
+  const parts: string[] = [];
+  for (let i = 0; i < n.sub.length; i++) {
+    const raw = n.subRaw?.[i];
+    if (raw) {
+      parts.push(raw);
+      continue;
+    }
+    const s = n.sub[i];
+    if (s.k === 'num') parts.push(String(s.v));
+    else if (s.k === 'var') parts.push(s.name);
+    else return null;
+  }
+  return `${n.name}_{${parts.join(',')}}`;
+}
 
 // 子ノードをたどる（読み取り専用の走査用）
 export function children(n: Node): Node[] {
@@ -120,13 +139,17 @@ export function substitute(n: Node, map: Map<string, Node>, shadow: string[] = [
       return { ...n, a: s(n.a) };
     case 'call':
       return { ...n, args: n.args.map(s) };
-    case 'apply':
+    case 'apply': {
+      // where や関数引数の分解で定義した添字つき変数（p_1, p_x 等）を置き換える
+      const sk = subBindKey(n);
+      if (sk && map.has(sk) && !shadow.includes(sk)) return map.get(sk)!;
       // k(1, 2) の k を置き換えるときは、掛け算 値 × (1, 2) になる
       if (!n.sub && n.args && map.has(n.name) && !shadow.includes(n.name)) {
         const args = n.args.map(s);
         return bin('*', map.get(n.name)!, args.length === 1 ? args[0] : { k: 'tuple', items: args });
       }
       return { ...n, sub: n.sub?.map(s) ?? null, args: n.args?.map(s) ?? null };
+    }
     case 'piecewise':
       return {
         ...n,

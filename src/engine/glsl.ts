@@ -43,7 +43,7 @@ out vec4 outColor;
 
 float p_pow(float a, float b) {
   if (a > 0.0) return pow(a, b);
-  if (a == 0.0) return b > 0.0 ? 0.0 : (b == 0.0 ? 1.0 : P_INF);
+  if (a == 0.0) return b > 0.0 ? 0.0 : (b == 0.0 ? P_Z00 : P_INF);
   if (b == floor(b)) {
     float r = pow(-a, b);
     return mod(b, 2.0) == 0.0 ? r : -r;
@@ -66,6 +66,22 @@ float p_fact(float n) {
   }
   return r;
 }
+float p_gamma_pos(float z) {
+  float x = 0.99999999999980993
+    + 676.5203681218851 / z
+    - 1259.1392167224028 / (z + 1.0)
+    + 771.32342877765313 / (z + 2.0)
+    - 176.61502916214059 / (z + 3.0)
+    + 12.507343278686905 / (z + 4.0)
+    - 0.13857109526572012 / (z + 5.0);
+  float t = z + 5.5;
+  return 2.5066282746310005 * pow(t, z - 0.5) * exp(-t) * x;
+}
+float p_gamma(float z) {
+  if (z <= 0.0 && z == floor(z)) return P_NAN;
+  if (z < 0.5) return 3.141592653589793 / (sin(3.141592653589793 * z) * p_gamma_pos(1.0 - z));
+  return p_gamma_pos(z);
+}
 vec3 p_hsv(float h, float s, float v) {
   vec3 k = mod(vec3(5.0, 3.0, 1.0) + h * 6.0, 6.0);
   return v - v * s * clamp(min(k, 4.0 - k), 0.0, 1.0);
@@ -86,6 +102,7 @@ vec2 c_exp(vec2 a) { return exp(a.x) * vec2(cos(a.y), sin(a.y)); }
 vec2 c_log(vec2 a) { return vec2(log(length(a)), atan(a.y, a.x)); }
 vec2 c_sqrt(vec2 a) { float r = length(a); float im = sqrt(max(0.0, (r - a.x) * 0.5)); return vec2(sqrt(max(0.0, (r + a.x) * 0.5)), a.y < 0.0 ? -im : im); }
 vec2 c_pow(vec2 a, vec2 b) {
+  if (a == vec2(0.0) && b == vec2(0.0)) return vec2(P_Z00, 0.0);
   if (b.y == 0.0 && b.x == floor(b.x) && abs(b.x) <= 64.0) {
     vec2 r = vec2(1.0, 0.0); vec2 s = a; int n = int(abs(b.x));
     for (int i = 0; i < 7; i++) { if ((n & 1) == 1) r = c_mul(r, s); s = c_mul(s, s); n >>= 1; if (n == 0) break; }
@@ -112,7 +129,7 @@ vec3 p_domain(vec2 z) {
 const COMPLEX_GLSL: Record<string, (a: string) => string> = {
   exp: (a) => `c_exp(${a})`,
   ln: (a) => `c_log(${a})`,
-  log: (a) => `(c_log(${a})*0.4342944819032518)`,
+  log: (a) => `c_log(${a})`,
   sqrt: (a) => `c_sqrt(${a})`,
   sin: (a) => `c_sin(${a})`,
   cos: (a) => `c_cos(${a})`,
@@ -144,14 +161,16 @@ const UNARY: Record<string, (a: string) => string> = {
   tanh: (a) => `tanh(${a})`,
   exp: (a) => `exp(${a})`,
   ln: (a) => `log(${a})`,
-  log: (a) => `(log(${a})*0.4342944819032518)`,
+  log: (a) => `log(${a})`,
   sqrt: (a) => `sqrt(${a})`,
   abs: (a) => `abs(${a})`,
   floor: (a) => `floor(${a})`,
   ceil: (a) => `ceil(${a})`,
   round: (a) => `floor(${a}+0.5)`,
   sign: (a) => `sign(${a})`,
+  sgn: (a) => `sign(${a})`,
   factorial: (a) => `p_fact(${a})`,
+  gamma: (a) => `p_gamma(${a})`,
   // 実数を複素数とみたときの実部・虚部・共役・偏角
   re: (a) => `(${a})`,
   im: (a) => `(0.0 * ${a})`,
@@ -200,6 +219,11 @@ class Generator {
   private samplers: string[] = [];
   private samplerDecls: string[] = [];
   private samplerHelpers = new Set<string>();
+
+  private glslHeader(): string {
+    const z00 = Number.isFinite(this.c.zeroPowZero) ? lit(this.c.zeroPowZero) : 'P_NAN';
+    return HEADER.replace('#define P_INF uintBitsToFloat(0x7f800000u)', `#define P_INF uintBitsToFloat(0x7f800000u)\n#define P_Z00 (${z00})`);
+  }
 
   private samplerHeader(): string {
     if (this.samplers.length === 0) return '';
@@ -298,7 +322,7 @@ class Generator {
         return `  { ${decl} if (!(${nan})) acc = p_blend_${f.blend}(acc, ${faded}); }`;
       })
       .join('\n');
-    return `${HEADER}
+    return `${this.glslHeader()}
 ${this.samplerHeader()}${this.protos.join('\n')}
 ${this.defs.join('\n')}
 void main() {
@@ -525,7 +549,10 @@ ${body}
         break;
       }
       case 'call': {
-        if (node.name === 'len' && node.args.length === 1) return [lit(this.c.lengthOf(node.args[0], params))];
+        if (node.name === 'abs' && node.args.length === 1) {
+          const listLen = this.c.finiteListLength(node.args[0], params);
+          if (listLen !== null) return [lit(listLen)];
+        }
         const parts = node.args.map((a) => this.expr(a, params));
         if (parts.length === 1 && parts[0].complex) {
           const v = parts[0][0];
@@ -795,7 +822,7 @@ ${body}
     lines.push('  outColor = vec4(col * a, a);');
     lines.push('}');
 
-    return [HEADER, this.samplerHeader(), ...this.protos, ...this.defs, ...lines].join('\n');
+    return [this.glslHeader(), this.samplerHeader(), ...this.protos, ...this.defs, ...lines].join('\n');
   }
 
   pointCloudVertexShader(pointNode: Node, varNames: string[]): string {
@@ -816,7 +843,7 @@ ${body}
     if (this.samplers.length > 0) throw new GlslUnsupported('点群の頂点シェーダーでは外部サンプラーを使えません');
     if (out.complex || out.length < 2) throw new GlslUnsupported('2 次元以上の点が必要です');
 
-    const vsHeader = HEADER.replace('out vec4 outColor;\n', '') +
+    const vsHeader = this.glslHeader().replace('out vec4 outColor;\n', '') +
       `in vec4 a_p;\nuniform float u_radius;\n`;
     const unpack = varNames.map((_, i) => `  float a${i} = a_p.${'xyzw'[i]};`);
     const main = [
