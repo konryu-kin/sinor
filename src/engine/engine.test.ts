@@ -1141,5 +1141,11 @@ describe('合成モード (blend)', () => {
     // \mathrm{for} 20 \le f のようなキーワード直後の数字は結合しない
     const pFor = build('(f, 0.5)\\mathrm{for}20\\le f\\le 100');
     expect(pFor.results.get('0')?.status).not.toBe('error');
+
+    // 下付き添字ラベル付きの定義も補完候補（program.words）に含まれる
+    const pSub = build('v_{\\mathrm{max}}=7', 'x_{1}=2', 'f_{base}(u)=u^{2}');
+    expect(pSub.words).toContain('v_max');
+    expect(pSub.words).toContain('x_1');
+    expect(pSub.words).toContain('f_base');
   });
 });

@@ -130,7 +130,16 @@ function autoSubscriptMode(mf: MathfieldElement): 'new' | 'append' | null {
   const after = mf.getValue(pos, mf.lastOffset, 'latex');
   // べき乗（x^{|} や x_1^{|}）の直後にいるときは添字にしない
   if (countCarets(before) + countCarets(after) < countCarets(mf.value)) return null;
+  // MathLive は下付き添字の中（a_{x|} や a_{1|}）でも閉じた LaTeX "a_{x}" を返す。
+  // 次の 1 ステップが「下付きから抜けるだけ」（LaTeX が変わらない）か、前後結合で構造がズレるなら下付きの中にいる
+  const insideSub =
+    (pos < mf.lastOffset && mf.getValue(0, pos + 1, 'latex') === before) ||
+    (/_(?:\{[^{}]*\}|[^\s{])$/.test(before) && after.length > 0 && before + after !== mf.value);
+  if (insideSub) return null;
+  // 数字添字の外側直後（x_{1}| + 2 → x_{12}）だけは追記する
   if (/(?:_[0-9]|_\{[0-9]+\})$/.test(before)) return 'append';
+  // それ以外の添字直後（a_{x}| など）では自動で下付きを作らない
+  if (/_(?:\{[^{}]*\}|[^\s{])$/.test(before)) return null;
   // 1 つ前の原子が空なら、空の分数・平方根・括弧の先頭などにいるので添字にしない
   const prevAtom = mf.getValue(pos - 1, pos, 'latex');
   if (!prevAtom) return null;
@@ -365,12 +374,164 @@ const TEX_CMDS = new Set([
   'arcsin', 'arccos', 'arctan', 'sinh', 'cosh', 'tanh',
 ]);
 
-// カーソル直前の連続した英小文字（2文字以上）を返す。LaTeX 命令 (\sin など) の途中は無視する
-function trailingAsciiWord(mf: MathfieldElement): string | null {
-  if (!mf.selectionIsCollapsed || mf.mode !== 'math' || mf.readOnly) return null;
+interface AcTarget {
+  kind: 'plain' | 'roman' | 'sub' | 'sub-outer';
+  prefix: string;
+  // 置換対象となるカーソル直前の LaTeX 部分文字列（selection 範囲の特定に使う）
+  rawMatch: string;
+  deleteCount: number;
+  base?: string;
+  subPrefix?: string;
+}
+
+// カーソル直前の入力から補完対象を抽出する。
+// - 下付き添字の途中（a_{m|} / a_{|}）および直後（t_1| / t_{12}|）
+// - \mathrm / \operatorname / \text / {\rm …} の中・直後（分割された \mathrm{media}22 も結合して拾う）
+// - 通常入力（2文字以上の英数字）
+function trailingCompletion(mf: MathfieldElement): AcTarget | null {
+  if (!mf.selectionIsCollapsed || mf.mode === 'latex' || mf.readOnly) return null;
+  const pos = mf.position;
+  const before = mf.getValue(0, pos, 'latex');
+  if (!before) return null;
+
+  // 1. 下付き添字の中（例: a_{m|} や \operatorname{hash}_{2|} や a_{|}）
+  const atSubInside =
+    inSubscript(before) ||
+    (pos < mf.lastOffset && mf.getValue(0, pos + 1, 'latex') === before && /_(?:\{[^{}]*\}|[^\s{])$/.test(before));
+  if (atSubInside) {
+    const sm = before.match(/(?:\\(?:mathrm|operatorname)\{([a-zA-Z][a-zA-Z0-9]*)\}|([a-zA-Z]))_\{?([a-zA-Z0-9,]*)\}?$/);
+    if (sm) {
+      const base = sm[1] ?? sm[2];
+      const subPrefix = sm[3] ?? '';
+      return {
+        kind: 'sub',
+        base,
+        subPrefix,
+        prefix: `${base}_${subPrefix}`,
+        rawMatch: subPrefix,
+        deleteCount: subPrefix.length,
+      };
+    }
+  }
+
+  // 1b. 下付き添字の外側直後（例: t_1| や t_{12}| や \operatorname{hash}_2|）
+  const subOut = before.match(/((?:\\(?:mathrm|operatorname)\{([a-zA-Z][a-zA-Z0-9]*)\}|([a-zA-Z]))_(?:\{([a-zA-Z0-9,]+)\}|([a-zA-Z0-9])))$/);
+  if (subOut) {
+    const base = subOut[2] ?? subOut[3];
+    const subPrefix = subOut[4] ?? subOut[5] ?? '';
+    return {
+      kind: 'sub-outer',
+      base,
+      subPrefix,
+      prefix: `${base}_${subPrefix}`,
+      rawMatch: subOut[1],
+      deleteCount: base.length + 1 + subPrefix.length,
+    };
+  }
+
+  // 2. \mathrm / \operatorname / \text / {\rm …} の中・直後（数字で分割された \mathrm{media}22\mathrm{AM} にも対応）
+  const splitRoman = before.match(/((?:\\(?:mathrm|text|textrm)\{[a-zA-Z0-9]+\}|\{\\rm\s+[a-zA-Z0-9]+\}|[0-9]+)+)$/);
+  if (splitRoman && /\\(?:mathrm|text|textrm)\{|\\rm\b/.test(splitRoman[1])) {
+    const joined = splitRoman[1]
+      .replace(/\\(?:mathrm|text|textrm)\{([a-zA-Z0-9]+)\}/g, '$1')
+      .replace(/\{\\rm\s+([a-zA-Z0-9]+)\}/g, '$1');
+    if (/^[a-zA-Z][a-zA-Z0-9]{1,23}$/.test(joined)) {
+      return { kind: 'roman', prefix: joined, rawMatch: splitRoman[1], deleteCount: joined.length };
+    }
+  }
+  const rm = before.match(/(\\(?:mathrm|operatorname|text|textrm)\{(?:\\mathrm\{)?([a-zA-Z][a-zA-Z0-9]{1,23})\}?\}?)$/);
+  if (rm) {
+    return { kind: 'roman', prefix: rm[2], rawMatch: rm[1], deleteCount: rm[2].length };
+  }
+  const rmOld = before.match(/(\{\\rm\s+([a-zA-Z][a-zA-Z0-9]{1,23})\}?|\\rm\s+([a-zA-Z][a-zA-Z0-9]{1,23}))$/);
+  if (rmOld) {
+    const word = rmOld[2] ?? rmOld[3];
+    return { kind: 'roman', prefix: word, rawMatch: rmOld[1], deleteCount: word.length };
+  }
+
+  // 3. 通常の英数字入力（LaTeX 命令 \sin などの途中は無視）
+  const m = before.match(/(^|[^\\a-zA-Z])([a-zA-Z][a-zA-Z0-9]{1,23})$/);
+  if (m) return { kind: 'plain', prefix: m[2], rawMatch: m[2], deleteCount: m[2].length };
+  return null;
+}
+
+function filterAcItems(target: AcTarget, words: string[]): string[] {
+  const pool = Array.from(new Set([...words, ...AC_BUILTINS]));
+  const low = target.prefix.toLowerCase();
+  if ((target.kind === 'sub' || target.kind === 'sub-outer') && target.base) {
+    const baseLow = target.base.toLowerCase() + '_';
+    const subLow = (target.subPrefix ?? '').toLowerCase();
+    return pool
+      .filter((w) => {
+        const wl = w.toLowerCase();
+        if (target.kind === 'sub-outer' && wl === low) return false;
+        return wl.startsWith(baseLow) && wl.slice(baseLow.length).startsWith(subLow);
+      })
+      .slice(0, 6);
+  }
+  const exact: string[] = [];
+  const starts: string[] = [];
+  const loose: string[] = [];
+  for (const w of pool) {
+    const wl = w.toLowerCase();
+    if (wl === low) {
+      // 通常入力で既に完全一致している単語も Tab で \operatorname に確定できるよう先頭に出す
+      if (target.kind === 'plain' || (target.kind === 'roman' && w !== target.prefix)) exact.push(w);
+    } else if (wl.startsWith(low)) {
+      starts.push(w);
+    } else if (w.includes('_') && wl.replace(/_/g, '').startsWith(low)) {
+      loose.push(w);
+    }
+  }
+  return [...exact, ...starts, ...loose].slice(0, 6);
+}
+
+// end から左へオフセットをたどり、getValue(start, end, 'latex') が rawMatch に一致する開始位置を返す
+function findRangeStart(mf: MathfieldElement, end: number, rawMatch: string): number {
+  if (!rawMatch) return end;
+  const maxScan = Math.min(end, rawMatch.length + 12);
+  for (let d = 1; d <= maxScan; d++) {
+    const start = end - d;
+    const v = mf.getValue(start, end, 'latex');
+    if (v === rawMatch) return start;
+  }
+  return -1;
+}
+
+function applyAcChoice(mf: MathfieldElement, target: AcTarget, choice: string): void {
   const before = mf.getValue(0, mf.position, 'latex');
-  const m = before.match(/(^|[^\\a-zA-Z])([a-zA-Z][a-zA-Z0-9_]{1,15})$/);
-  return m ? m[2] : null;
+  if (target.kind === 'sub' && choice.includes('_')) {
+    const subPart = choice.slice(choice.indexOf('_') + 1);
+    const end = mf.position;
+    const start = target.rawMatch ? findRangeStart(mf, end, target.rawMatch) : end;
+    if (start >= 0) {
+      mf.selection = { ranges: [[start, end]] };
+      mf.insert(subPart, { insertionMode: 'replaceSelection', selectionMode: 'after' });
+    } else {
+      for (let i = 0; i < target.deleteCount; i++) mf.executeCommand('deleteBackward');
+      mf.insert(subPart, { selectionMode: 'after' });
+    }
+    if (mf.position < mf.lastOffset) mf.executeCommand('moveToNextChar');
+    return;
+  }
+
+  // \mathrm{med|} や \text{med|} の内側にいるときは閉じ境界の 1 ステップ先まで含めて置換する
+  let end = mf.position;
+  if (target.kind === 'roman') {
+    while (end < mf.lastOffset && mf.getValue(0, end + 1, 'latex') === before) end++;
+  }
+  const start = findRangeStart(mf, end, target.rawMatch);
+  if (start >= 0) {
+    if (mf.mode === 'text') mf.executeCommand(['switchMode', 'math']);
+    mf.selection = { ranges: [[start, end]] };
+    mf.insert(formatAcInsert(choice), { insertionMode: 'replaceSelection', selectionMode: 'after' });
+    return;
+  }
+
+  // フォールバック
+  for (let i = 0; i < target.deleteCount; i++) mf.executeCommand('deleteBackward');
+  if (mf.mode === 'text') mf.executeCommand(['switchMode', 'math']);
+  mf.insert(formatAcInsert(choice), { selectionMode: 'after' });
 }
 
 function formatAcInsert(name: string): string {
@@ -378,7 +539,9 @@ function formatAcInsert(name: string): string {
   if (name === 'cases') return '\\begin{cases}#?&#?\\\\#?&#?\\end{cases}';
   if (TEX_CMDS.has(name)) return `\\${name}`;
   if (name.includes('_')) {
-    const [base, sub] = name.split('_');
+    const idx = name.indexOf('_');
+    const base = name.slice(0, idx);
+    const sub = name.slice(idx + 1);
     return base.length === 1 ? `${base}_{${sub}}` : `\\operatorname{${base}}_{${sub}}`;
   }
   return `\\operatorname{${name}}`;
@@ -387,7 +550,7 @@ function formatAcInsert(name: string): string {
 function MathLine(props: LineProps) {
   const host = useRef<HTMLDivElement>(null);
   const field = useRef<MathfieldElement | null>(null);
-  const [ac, setAc] = useState<{ prefix: string; items: string[]; idx: number } | null>(null);
+  const [ac, setAc] = useState<{ target: AcTarget; items: string[]; idx: number } | null>(null);
   const acRef = useRef(ac);
   acRef.current = ac;
   // イベントリスナーは1回しか登録しないので、最新の props は ref 経由で読む
@@ -398,8 +561,7 @@ function MathLine(props: LineProps) {
     const mf = field.current;
     const cur = acRef.current;
     if (!mf || !cur) return;
-    for (let i = 0; i < cur.prefix.length; i++) mf.executeCommand('deleteBackward');
-    mf.insert(formatAcInsert(choice), { selectionMode: 'after' });
+    applyAcChoice(mf, cur.target, choice);
     setAc(null);
     latest.current.onChange(mf.value);
     mf.focus();
@@ -409,6 +571,15 @@ function MathLine(props: LineProps) {
     const mf = new MathfieldElement();
     mf.value = latest.current.value;
     mf.mathVirtualKeyboardPolicy = 'manual';
+    const refreshAc = () => {
+      const target = trailingCompletion(mf);
+      if (target) {
+        const items = filterAcItems(target, latest.current.words);
+        setAc(items.length > 0 ? { target, items, idx: 0 } : null);
+      } else {
+        setAc(null);
+      }
+    };
     mf.addEventListener('input', () => {
       const normalized = normalizeDifferentialD(mf.value);
       if (normalized !== mf.value) {
@@ -418,17 +589,7 @@ function MathLine(props: LineProps) {
         const delta = mf.lastOffset - prevLast;
         mf.position = Math.max(0, Math.min(prevPos + delta, mf.lastOffset));
       }
-      const prefix = trailingAsciiWord(mf);
-      if (prefix) {
-        const low = prefix.toLowerCase();
-        const pool = Array.from(new Set([...latest.current.words, ...AC_BUILTINS]));
-        const items = pool
-          .filter((w) => w.toLowerCase().startsWith(low) && w !== prefix)
-          .slice(0, 6);
-        setAc(items.length > 0 ? { prefix, items, idx: 0 } : null);
-      } else {
-        setAc(null);
-      }
+      refreshAc();
       latest.current.onChange(mf.value);
     });
     mf.addEventListener('focus', () => latest.current.onFocus());
@@ -507,6 +668,7 @@ function MathLine(props: LineProps) {
             e.preventDefault();
             e.stopPropagation();
             mf.insert(`_{${e.key}}`, { selectionMode: 'after' });
+            refreshAc();
             latest.current.onChange(mf.value);
           } else if (mode === 'append') {
             e.preventDefault();
@@ -514,6 +676,7 @@ function MathLine(props: LineProps) {
             mf.executeCommand('moveToPreviousChar');
             mf.insert(e.key, { selectionMode: 'after' });
             mf.executeCommand('moveToNextChar');
+            refreshAc();
             latest.current.onChange(mf.value);
           }
         } else if (e.key === 'Backspace' && mf.selectionIsCollapsed && mf.position === 0 && (mf.value === '' || latest.current.canMoveUp)) {
@@ -589,17 +752,15 @@ function MathLine(props: LineProps) {
     if (mf) mf.readOnly = !!props.readOnly;
   }, [props.readOnly]);
 
-  const wordsKey = props.words.join(',');
   useEffect(() => {
     const mf = field.current;
     if (!mf) return;
     const next = { ...mf.inlineShortcuts, ...BASE_SHORTCUTS };
     // デフォルトの "th" → \operatorname{th} があると otherwise の途中で変換されてしまうので外す
     delete next.th;
-    for (const w of props.words) next[w] = `\\operatorname{${w}}`;
+    // ユーザー定義名は inlineShortcuts に入れると "test123" の途中で "test" が確定してしまうため、補完（Tab）で確定させる
     mf.inlineShortcuts = next;
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [wordsKey]);
+  }, []);
 
   return (
     <div
@@ -645,7 +806,7 @@ export function CompactMathField(props: {
 }) {
   const host = useRef<HTMLDivElement>(null);
   const field = useRef<MathfieldElement | null>(null);
-  const [ac, setAc] = useState<{ prefix: string; items: string[]; idx: number } | null>(null);
+  const [ac, setAc] = useState<{ target: AcTarget; items: string[]; idx: number } | null>(null);
   const acRef = useRef(ac);
   acRef.current = ac;
   const latest = useRef(props);
@@ -655,8 +816,7 @@ export function CompactMathField(props: {
     const mf = field.current;
     const cur = acRef.current;
     if (!mf || !cur) return;
-    for (let i = 0; i < cur.prefix.length; i++) mf.executeCommand('deleteBackward');
-    mf.insert(formatAcInsert(choice), { selectionMode: 'after' });
+    applyAcChoice(mf, cur.target, choice);
     setAc(null);
     latest.current.onChange(mf.value);
     mf.focus();
@@ -670,6 +830,15 @@ export function CompactMathField(props: {
     const quote = () => {
       if (!mf.readOnly) onQuote(mf);
     };
+    const refreshAc = () => {
+      const target = trailingCompletion(mf);
+      if (target) {
+        const items = filterAcItems(target, latest.current.words);
+        setAc(items.length > 0 ? { target, items, idx: 0 } : null);
+      } else {
+        setAc(null);
+      }
+    };
     mf.addEventListener('input', () => {
       const normalized = normalizeDifferentialD(mf.value);
       if (normalized !== mf.value) {
@@ -679,17 +848,7 @@ export function CompactMathField(props: {
         const delta = mf.lastOffset - prevLast;
         mf.position = Math.max(0, Math.min(prevPos + delta, mf.lastOffset));
       }
-      const prefix = trailingAsciiWord(mf);
-      if (prefix) {
-        const low = prefix.toLowerCase();
-        const pool = Array.from(new Set([...latest.current.words, ...AC_BUILTINS]));
-        const items = pool
-          .filter((w) => w.toLowerCase().startsWith(low) && w !== prefix)
-          .slice(0, 6);
-        setAc(items.length > 0 ? { prefix, items, idx: 0 } : null);
-      } else {
-        setAc(null);
-      }
+      refreshAc();
       latest.current.onChange(mf.value);
     });
     mf.addEventListener('blur', () => setAc(null));
@@ -745,6 +904,7 @@ export function CompactMathField(props: {
             e.preventDefault();
             e.stopPropagation();
             mf.insert(`_{${e.key}}`, { selectionMode: 'after' });
+            refreshAc();
             latest.current.onChange(mf.value);
           } else if (mode === 'append') {
             e.preventDefault();
@@ -752,6 +912,7 @@ export function CompactMathField(props: {
             mf.executeCommand('moveToPreviousChar');
             mf.insert(e.key, { selectionMode: 'after' });
             mf.executeCommand('moveToNextChar');
+            refreshAc();
             latest.current.onChange(mf.value);
           }
         }
@@ -796,16 +957,13 @@ export function CompactMathField(props: {
     mf.executeCommand('selectAll');
   }, [props.focusTick]);
 
-  const wordsKey = props.words.join(',');
   useEffect(() => {
     const mf = field.current;
     if (!mf) return;
     const next = { ...mf.inlineShortcuts, ...BASE_SHORTCUTS };
     delete next.th;
-    for (const w of props.words) next[w] = `\\operatorname{${w}}`;
     mf.inlineShortcuts = next;
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [wordsKey]);
+  }, []);
 
   return (
     <div className="compact-math-wrap">

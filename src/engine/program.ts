@@ -416,7 +416,7 @@ export function buildProgram(sourceFiles: SourceFile[], activeName: string, opti
   const active = byName.get(activeName);
   if (!active) return program;
 
-  // 1. ローマン体の複数文字の名前を全ファイルから集める（入力欄で自動でローマン体にするのに使う）
+  // 1. ローマン体の複数文字の名前を全ファイルから集める（補完候補に使う）
   const words = new Set<string>();
   for (const f of files) for (const r of f.rows) definedWords(r.latex).forEach((w) => words.add(w));
   program.words = [...words];
@@ -561,6 +561,20 @@ export function buildProgram(sourceFiles: SourceFile[], activeName: string, opti
         });
       }
       if (sampler.name.length >= 2) words.add(sampler.name);
+    }
+  }
+  for (const v of vars.keys()) {
+    if (v.length >= 2 && /^[a-zA-Z][a-zA-Z0-9]*$/.test(v)) words.add(v);
+  }
+  for (const def of fns.values()) {
+    if (def.name.length >= 2 && /^[a-zA-Z][a-zA-Z0-9]*$/.test(def.name)) words.add(def.name);
+  }
+  // 下付き添字ラベル付きの定義（例: v_{max}, x_1, hash_2）も補完候補に出す
+  for (const e of subEntries) {
+    const labels = e.pattern.filter((p): p is string => p !== null);
+    if (labels.length > 0 && /^[a-zA-Z][a-zA-Z0-9]*$/.test(e.base)) {
+      const sub = labels.join(',');
+      if (/^[a-zA-Z0-9,]+$/.test(sub)) words.add(`${e.base}_${sub}`);
     }
   }
   program.words = [...words];
