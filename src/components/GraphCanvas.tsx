@@ -27,6 +27,7 @@ interface Props {
   // 書き出し用の1枚を描く関数をここに入れる（画像・動画の書き出しで使う）
   snapshotRef: RefObject<SnapshotFn | null>;
   onStats: (s: RenderStats, size: { w: number; h: number }) => void;
+  onHoverCoord?: (coord: { x: number; y: number } | null) => void;
 }
 
 // Worker で描けるか（OffscreenCanvas から画像を取り出せる必要がある）
@@ -49,7 +50,7 @@ interface Frame {
 }
 
 export function GraphCanvas(props: Props) {
-  const { view, view3d, onViewChange, program, source, mediaEntries, step, dark, mode, t, graph, canvasRef, snapshotRef, onStats } = props;
+  const { view, view3d, onViewChange, program, source, mediaEntries, step, dark, mode, t, graph, canvasRef, snapshotRef, onStats, onHoverCoord } = props;
   const wrap = useRef<HTMLDivElement>(null);
   const canvas = canvasRef;
   const [size, setSize] = useState({ w: 0, h: 0 });
@@ -328,6 +329,13 @@ export function GraphCanvas(props: Props) {
     drag.current = { x: e.clientX, y: e.clientY };
   };
   const onPointerMove = (e: React.PointerEvent) => {
+    const el = canvas.current;
+    if (el && onHoverCoord) {
+      const rect = el.getBoundingClientRect();
+      const mx = e.clientX - rect.left - rect.width / 2;
+      const my = e.clientY - rect.top - rect.height / 2;
+      onHoverCoord({ x: view.cx + mx / view.scale, y: view.cy - my / view.scale });
+    }
     if (!drag.current) return;
     const dx = e.clientX - drag.current.x;
     const dy = e.clientY - drag.current.y;
@@ -336,6 +344,9 @@ export function GraphCanvas(props: Props) {
   };
   const onPointerUp = () => {
     drag.current = null;
+  };
+  const onPointerLeave = () => {
+    onHoverCoord?.(null);
   };
 
   return (
@@ -348,6 +359,7 @@ export function GraphCanvas(props: Props) {
         onPointerMove={onPointerMove}
         onPointerUp={onPointerUp}
         onPointerCancel={onPointerUp}
+        onPointerLeave={onPointerLeave}
       />
     </div>
   );

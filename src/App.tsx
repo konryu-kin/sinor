@@ -114,6 +114,7 @@ export function App() {
   const tEndRef = useRef(tEnd);
   tEndRef.current = tEnd;
   const [stats, setStats] = useState<RenderStats | null>(null);
+  const [hoverCoord, setHoverCoord] = useState<{ x: number; y: number } | null>(null);
   const [canvasSize, setCanvasSize] = useState({ w: 0, h: 0 });
   const [focusId, setFocusId] = useState<string | null>(null);
   // コピーした行・フォルダーのフォールバック保持（クリップボード読み取り不可時にも貼り付けられるように）
@@ -1023,6 +1024,7 @@ export function App() {
             canvasRef={canvasRef}
             snapshotRef={snapshotRef}
             onStats={onStats}
+            onHoverCoord={setHoverCoord}
           />
         )}
           <div className="graph-tools">
@@ -1312,10 +1314,10 @@ export function App() {
       stats={stats}
       program={program}
       throughput={throughput.current}
-      mode="gpu"
       step={step}
-      tolExp={tolExp}
       graph={graph}
+      cursor={activeFile.dim === '3d' ? null : hoverCoord}
+      viewScale={shownView.scale}
       onExport={() => setExporting('image')}
     />
     </div>

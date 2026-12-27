@@ -148,21 +148,7 @@ export function MetaPanel(p: Props) {
         </div>
       </section>
 
-      {/* 3. 書き出し */}
-      <section className="meta-section">
-        <div className="meta-heading">書き出し</div>
-        <div className="meta-controls">
-          <button onClick={p.onExportImage} title="範囲と大きさを選んで画像に（RGB は PNG、CMYK は TIFF）">
-            画像（{p.graph.colorMode === 'cmyk' ? 'CMYK TIFF' : 'PNG'}）
-          </button>
-          <button onClick={p.onExportVideo} title="MP4（音つき）か GIF に">
-            動画（MP4 / GIF）
-          </button>
-          <button onClick={p.onTimelapse}>タイムラプス</button>
-        </div>
-      </section>
-
-      {/* 4. 計測・内訳 */}
+      {/* 3. 計測・内訳 */}
       <section className="meta-section">
         <div className="meta-heading">計測・内訳</div>
         <dl className="meta-stats">
@@ -185,10 +171,6 @@ export function MetaPanel(p: Props) {
           >
             <dt>時間のオーダー</dt>
             <dd>{p.stats ? timeOrder(p.stats.cpuOps / p.throughput.opsPerMs) : '—'}</dd>
-          </div>
-          <div title="描画の計算をしたスレッド。Worker なら重い式でも画面の操作は止まりません">
-            <dt>スレッド</dt>
-            <dd>{p.stats?.thread === 'worker' ? 'Worker' : p.stats ? 'メイン' : '—'}</dd>
           </div>
           <div title="ユーザー定義の関数・数列を呼んだ回数（再帰の重さの目安）">
             <dt>関数呼び出し</dt>
@@ -215,6 +197,20 @@ export function MetaPanel(p: Props) {
         {p.stats && p.stats.perRow.size > 0 && (
           <CostBreakdown stats={p.stats} rowIds={p.rowIds} program={p.program} opsPerMs={p.throughput.opsPerMs} />
         )}
+      </section>
+
+      {/* 4. 書き出し */}
+      <section className="meta-section">
+        <div className="meta-heading">書き出し</div>
+        <div className="meta-controls">
+          <button onClick={p.onExportImage} title="範囲と大きさを選んで画像に（RGB は PNG、CMYK は TIFF）">
+            画像（{p.graph.colorMode === 'cmyk' ? 'CMYK TIFF' : 'PNG'}）
+          </button>
+          <button onClick={p.onExportVideo} title="MP4（音つき）か GIF に">
+            動画（MP4 / GIF）
+          </button>
+          <button onClick={p.onTimelapse}>タイムラプス</button>
+        </div>
       </section>
     </div>
   );

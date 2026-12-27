@@ -494,6 +494,57 @@ function findRangeStart(mf: MathfieldElement, end: number, rawMatch: string): nu
   return -1;
 }
 
+// \mathrm{…} / {\rm …} / " テキストモードの末尾で → キーを押したとき、\operatorname{…} に確定して外へ抜ける
+function exitRomanAtEnd(mf: MathfieldElement): boolean {
+  if (!mf.selectionIsCollapsed || mf.mode === 'latex' || mf.readOnly) return false;
+  const pos = mf.position;
+  const before = mf.getValue(0, pos, 'latex');
+  const after = mf.getValue(pos, mf.lastOffset, 'latex');
+
+  if (mf.mode === 'text') {
+    const nextAtom = pos < mf.lastOffset ? mf.getValue(pos, pos + 1, 'latex') : '';
+    if (nextAtom && /^\\text\{[a-zA-Z0-9]\}$/.test(nextAtom)) return false;
+    onQuote(mf);
+    return true;
+  }
+
+  if (!before) return false;
+  // \mathrm の途中（右に \mathrm の文字が続く）なら通常の右移動に任せる
+  const nextAtom = pos < mf.lastOffset ? mf.getValue(pos, pos + 1, 'latex') : '';
+  if (nextAtom && /^\\mathrm\{[a-zA-Z0-9]\}$/.test(nextAtom)) return false;
+  if (/^(?:\\mathrm\{|\{\\rm\b)/.test(after)) return false;
+
+  // \mathrm{...} または数字で分割された \mathrm{media}22\mathrm{AM}、あるいは {\rm ...} の末尾を検出
+  let rawMatch = '';
+  let word = '';
+  const split = before.match(/((?:\\mathrm\{[a-zA-Z0-9]+\}|\{\\rm\s+[a-zA-Z0-9]+\}|[0-9]+)+)$/);
+  if (split && (/\\mathrm\{|\\rm\b/.test(split[1]))) {
+    const joined = split[1]
+      .replace(/\\mathrm\{([a-zA-Z0-9]+)\}/g, '$1')
+      .replace(/\{\\rm\s+([a-zA-Z0-9]+)\}/g, '$1');
+    if (/^[a-zA-Z][a-zA-Z0-9]*$/.test(joined)) {
+      rawMatch = split[1];
+      word = joined;
+    }
+  }
+  if (!rawMatch) {
+    const m = before.match(/(\\(?:mathrm)\{([a-zA-Z][a-zA-Z0-9]*)\}?|\{\\rm\s+([a-zA-Z][a-zA-Z0-9]*)\}?)$/);
+    if (m) {
+      rawMatch = m[1];
+      word = m[2] ?? m[3];
+    }
+  }
+  if (!rawMatch || !word) return false;
+
+  let end = pos;
+  while (end < mf.lastOffset && mf.getValue(0, end + 1, 'latex') === before) end++;
+  const start = findRangeStart(mf, end, rawMatch);
+  if (start < 0) return false;
+  mf.selection = { ranges: [[start, end]] };
+  mf.insert(`\\operatorname{${word}}`, { insertionMode: 'replaceSelection', selectionMode: 'after' });
+  return true;
+}
+
 function applyAcChoice(mf: MathfieldElement, target: AcTarget, choice: string): void {
   const before = mf.getValue(0, mf.position, 'latex');
   if (target.kind === 'sub' && choice.includes('_')) {
@@ -675,10 +726,24 @@ function MathLine(props: LineProps) {
             refreshAc();
             latest.current.onChange(mf.value);
           }
+        } else if (e.key === 'ArrowRight' && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey) {
+          if (exitRomanAtEnd(mf)) {
+            e.preventDefault();
+            e.stopPropagation();
+            setAc(null);
+            latest.current.onChange(mf.value);
+          }
         } else if (e.key === 'Backspace' && mf.selectionIsCollapsed && mf.position === 0 && (mf.value === '' || latest.current.canMoveUp)) {
           e.preventDefault();
           e.stopPropagation();
           latest.current.onBackspaceStart(mf.value);
+        } else if (e.key === 'ArrowRight' && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey) {
+          if (exitRomanAtEnd(mf)) {
+            e.preventDefault();
+            e.stopPropagation();
+            setAc(null);
+            latest.current.onChange(mf.value);
+          }
         } else if (e.key === '"' && !e.ctrlKey && !e.metaKey && !e.altKey) {
           // 「"」で囲んだ文字をローマン体の名前にする（MathLive の同じキーの動作は英語配列だけなので自前で扱う）
           e.preventDefault();
@@ -881,6 +946,13 @@ export function CompactMathField(props: {
           e.preventDefault();
           e.stopPropagation();
           latest.current.onEscape?.();
+        } else if (e.key === 'ArrowRight' && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey) {
+          if (exitRomanAtEnd(mf)) {
+            e.preventDefault();
+            e.stopPropagation();
+            setAc(null);
+            latest.current.onChange(mf.value);
+          }
         } else if (e.key === '"' && !e.ctrlKey && !e.metaKey && !e.altKey) {
           e.preventDefault();
           e.stopPropagation();

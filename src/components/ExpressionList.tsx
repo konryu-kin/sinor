@@ -1023,9 +1023,7 @@ function ConstSlider(p: {
   const min = p.slider ? p.slider.min : defaultMin;
   const max = p.slider ? p.slider.max : defaultMax;
   const step = p.slider?.step;
-  const span = Math.max(1e-9, max - min);
   const clamped = Math.min(Math.max(p.value, min), max);
-  const pct = ((clamped - min) / span) * 100;
 
   return (
     <div className="const-slider">
@@ -1046,7 +1044,6 @@ function ConstSlider(p: {
         step={step ?? 'any'}
         disabled={p.readOnly}
         value={clamped}
-        style={{ '--pct': `${pct}%` } as CSSProperties}
         onChange={(e) => {
           const v = Number(e.target.value);
           if (Number.isFinite(v)) p.onValueChange(step ? Math.round(v / step) * step : Math.round(v * 1000) / 1000);
