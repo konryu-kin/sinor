@@ -139,6 +139,21 @@ export interface TabView3D {
   yaw: number;
   pitch: number;
   range: number;
+  target?: [number, number, number];
+  fov?: number;
+  ortho?: boolean;
+  clip?: boolean;
+  showBox?: boolean;
+  showAxes?: boolean;
+  showGrid?: boolean;
+}
+
+export type ExportTarget = 'camPos' | 'camTarget' | 'camFov' | 'viewRange' | 'viewCenter' | 'viewScale';
+
+export interface ExportBinding {
+  target: ExportTarget;
+  varName: string;
+  enabled?: boolean;
 }
 
 export interface SourceFile {
@@ -148,6 +163,8 @@ export interface SourceFile {
   imports?: string[];
   // 描画結果を関数 tab(x, y) -> (r, g, b, a) として読み込む別ファイルの名前
   renderImports?: string[];
+  // 数式の変数をカメラ・表示範囲などの外部パラメータへ出力する対応付け（UI の export 欄で管理）
+  exports?: ExportBinding[];
   // タブごとの次元モード（既定は '2d'）
   dim?: '2d' | '3d';
   // タブ固有の視点（出力インポート時もこの視点の範囲で固定描画する）
@@ -249,8 +266,14 @@ export type Plot =
       // 座標計算ごと WebGL2 頂点シェーダーで並列実行できるときのシェーダー
       gpuPointShader?: string | null;
     })
-  // 3次元の曲面 z = f(x, y)（photon3D だけ）
-  | (PlotBase & { kind: 'surface'; fn: Evaluator });
+  // 3次元の陽関数曲面 z = f(x, y) / x = f(y, z) / y = f(x, z)
+  | (PlotBase & { kind: 'surface'; axis?: 'z' | 'x' | 'y'; fn: Evaluator })
+  // 3次元の媒介変数曲面 (u, v) -> (x, y, z)
+  | (PlotBase & {
+      kind: 'parametric-surface';
+      fns: Evaluator[];
+      ranges: { loFn: Evaluator; hiFn: Evaluator }[];
+    });
 
 // 色マッピング（x, y を含む式、または定数・t の式を色として解釈したもの）
 export interface ColorField {
@@ -362,6 +385,11 @@ export interface Program {
   tabDeps: TabDep[];
   // このプログラムが参照する外部サンプラー（id -> ExternalSampler）
   externalSamplers: Map<string, ExternalSampler>;
+  // export 欄で紐付けた外部パラメータ評価関数（カメラ位置・注視点・表示範囲など）
+  exportFns: Map<ExportTarget, Evaluator[]>;
+  exportErrors: Map<ExportTarget, string>;
+  // export 欄の候補に出す定義済み変数名（表示用）
+  exportCandidates: string[];
 }
 
 const RESERVED = new Set(['x', 'y', 't', ...Object.keys(CONSTANTS)]);
@@ -410,6 +438,9 @@ export function buildProgram(sourceFiles: SourceFile[], activeName: string, opti
     space: !!options.space,
     tabDeps: [],
     externalSamplers: new Map(),
+    exportFns: new Map(),
+    exportErrors: new Map(),
+    exportCandidates: [],
   };
   const reserved = program.space ? RESERVED_3D : RESERVED;
   const byName = new Map(files.map((f) => [f.name, f]));
@@ -643,6 +674,59 @@ export function buildProgram(sourceFiles: SourceFile[], activeName: string, opti
 
   const compiler = new Compiler(fns, vars, options.maxDepth ?? DEFAULT_MAX_DEPTH, program.tolerance, zeroPowZero);
 
+  // export 候補の変数名を集め、紐付けられた export ターゲットを評価関数にコンパイルする
+  const candidateNames = new Set<string>();
+  for (const name of vars.keys()) {
+    // 内部表記 v_{max} をユーザー向けの v_max にも見せる
+    const m = /^([a-zA-Z][a-zA-Z0-9]*)_\{([a-zA-Z0-9,]+)\}$/.exec(name);
+    candidateNames.add(m ? `${m[1]}_${m[2]}` : name);
+  }
+  program.exportCandidates = [...candidateNames];
+
+  const EXPORT_DIMS: Record<ExportTarget, { dim: number; label: string }> = {
+    camPos: { dim: 3, label: '3 次元の点 (x, y, z)' },
+    camTarget: { dim: 3, label: '3 次元の点 (x, y, z)' },
+    camFov: { dim: 1, label: '数（ラジアン）' },
+    viewRange: { dim: 1, label: '正の数' },
+    viewCenter: { dim: 2, label: '2 次元の点 (x, y)' },
+    viewScale: { dim: 1, label: '正の数' },
+  };
+  for (const b of active.exports ?? []) {
+    if (b.enabled === false) continue;
+    const rawName = b.varName.trim();
+    if (!rawName) continue;
+    const parsedVar = parseExportVarName(rawName);
+    if (!parsedVar) {
+      program.exportErrors.set(b.target, 'export には変数名のみ指定できます');
+      continue;
+    }
+    const subM = /^([a-zA-Z][a-zA-Z0-9]*)_([a-zA-Z0-9,]+)$/.exec(rawName);
+    const canonical = subM ? `${subM[1]}_{${subM[2]}}` : parsedVar;
+    const vdef = vars.get(parsedVar) ?? vars.get(rawName) ?? vars.get(canonical);
+    if (!vdef) {
+      program.exportErrors.set(b.target, `変数 "${parsedVar}" が定義されていません`);
+      continue;
+    }
+    try {
+      const deps = compiler.dependencies(vdef.body);
+      if (deps.has('x') || deps.has('y') || deps.has('z')) {
+        program.exportErrors.set(b.target, 'export に指定する変数は x, y, z を含まない式にしてください');
+        continue;
+      }
+      const compiled = compiler.compile(vdef.body, []);
+      const exp = EXPORT_DIMS[b.target];
+      if (compiled.pair || compiled.fns.length !== exp.dim) {
+        program.exportErrors.set(b.target, `${exp.label} が必要です`);
+        continue;
+      }
+      const fast = compileFast(compiler, vdef.body, []);
+      program.exportFns.set(b.target, fast ?? compiled.fns);
+      if (deps.has('t')) program.animated = true;
+    } catch (e) {
+      program.exportErrors.set(b.target, errorMessage(e));
+    }
+  }
+
   // 定義そのものにエラーがないか確かめる（表示中のファイルの行だけ報告する）
   const isActiveRow = new Set(active.rows.map((r) => r.id));
   for (const def of fns.values()) {
@@ -820,7 +904,34 @@ function errorMessage(e: unknown): string {
   return String(e);
 }
 
-// ファイルの全行をパースする
+// export 欄に入力された LaTeX が「単一の変数名」かどうかを検証し、正規化した変数名を返す（式や数は null）
+export function parseExportVarName(latex: string): string | null {
+  const trimmed = latex.trim();
+  if (!trimmed) return null;
+  try {
+    const stmts = parseRowStatements(trimmed);
+    if (stmts.length !== 1) return null;
+    const st = stmts[0];
+    if (st.ops.length !== 0 || st.clauses.length !== 0 || st.items.length !== 1) return null;
+    const n = st.items[0];
+    if (n.k === 'var') return n.name;
+    if (n.k === 'apply' && !n.args && n.sub && n.sub.length > 0) {
+      const parts: string[] = [];
+      for (let i = 0; i < n.sub.length; i++) {
+        const raw = n.subRaw?.[i];
+        const s = n.sub[i];
+        if (raw) parts.push(raw);
+        else if (s.k === 'var') parts.push(s.name);
+        else if (s.k === 'num' && Number.isInteger(s.v) && s.v >= 0) parts.push(String(s.v));
+        else return null;
+      }
+      return `${n.name}_{${parts.join(',')}}`;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
 function parseRows(file: SourceFile, results: Map<string, RowResult> | null): Parsed[] {
   const parsed: Parsed[] = [];
 
@@ -1658,8 +1769,9 @@ function tryCompileParameterizedFor(
   c: Compiler,
   program: Program,
 ): RowResult | null {
-  if (program.space || stmt.clauses.length === 0) return null;
+  if (stmt.clauses.length === 0) return null;
   if (stmt.ops.length > 1 || (stmt.ops.length === 1 && stmt.ops[0] !== '=')) return null;
+  if (program.space && stmt.ops.length > 0) return null;
   let hasListFor = false;
   let rangeCount = 0;
   let rangeRaw: { name: string; lo: Node; hi: Node } | null = null;
@@ -1979,6 +2091,7 @@ function tryCompileParameterizedFor(
   }
 
   if (chosen === 'point' && !complex && dim >= 2 && count >= 16) {
+    if (program.space && dim > 3) return null;
     let compiled: Compiled;
     try {
       compiled = c.compile(body, params);
@@ -2192,8 +2305,7 @@ function compileRow(
   };
   const range = ranges.length === 1 ? ranges[0] : null;
   if (program.space) {
-    const wrapped = ops.length === 0 && forConds.length > 0 ? [wrapWithConds(items[0], forConds)] : items;
-    return compileRow3d(wrapped, ops, range, row, key, c, base, push, program);
+    return compileRow3d(items, ops, ranges, forConds, row, key, c, base, push, program);
   }
 
   if (ops.length === 0) {
@@ -2385,11 +2497,12 @@ function compileRow(
   return { kind: 'plot', message: isEq ? '陰関数' : '不等式', visual: isEq ? 'line' : 'ineq' };
 }
 
-// 3次元（photon3D）の行の分類。描けるのは曲面 z = f(x, y)、点、空間曲線、音
+// 3次元（photon3D）の行の分類。描けるのは曲面（z=f(x,y), x=f(y,z), y=f(x,z)）、媒介変数曲面、空間曲線、点、音
 function compileRow3d(
   items: Node[],
   ops: CmpOp[],
-  range: ParamRange | null,
+  ranges: ParamRange[],
+  forConds: Cond[],
   row: Row,
   key: string,
   c: Compiler,
@@ -2397,18 +2510,56 @@ function compileRow3d(
   push: (p: Plot, deps: Set<string>) => void,
   program: Program,
 ): RowOutcome {
-  const surface = (body: Node): RowOutcome => {
-    const { fn, cost } = c.compileScalar(body, [], 'z = … の右辺');
-    push({ ...base(cost), kind: 'surface', fn }, c.dependencies(body));
-    return { kind: 'plot', message: '曲面 z = f(x, y)' };
+  const surface = (axis: 'z' | 'x' | 'y', rawBody: Node): RowOutcome => {
+    const body = forConds.length > 0 ? wrapWithConds(rawBody, forConds) : rawBody;
+    const params: Param[] = axis === 'z' ? [] : [{ name: 'z', offset: 0, dim: 1 }];
+    const paramNames = axis === 'z' ? [] : ['z'];
+    const { fn, cost } = c.compileScalar(body, params, `${axis} = … の右辺`);
+    const fast = !row.hidden ? compileFast(c, body, params)?.[0] : null;
+    push({ ...base(cost), kind: 'surface', axis, fn: fast ?? fn }, c.dependencies(body, paramNames));
+    const label = axis === 'z' ? '曲面 z = f(x, y)' : axis === 'x' ? '曲面 x = f(y, z)' : '曲面 y = f(x, z)';
+    return { kind: 'plot', message: label, visual: 'line' };
   };
-  const usage = '3次元で描けるのは、曲面 z = f(x, y)、点 (a, b, c)、空間曲線 (…) for 0 ≤ s ≤ 1 です';
+  const usage = '3次元で描けるのは、曲面（z = f(x, y) 等）、媒介変数曲面、空間曲線、点 (a, b, c) です';
 
   if (ops.length === 0) {
-    const e = items[0];
+    const e = forConds.length > 0 ? wrapWithConds(items[0], forConds) : items[0];
+
+    // 2 変数の媒介変数曲面 (u, v) -> (x, y, z)
+    if (ranges.length === 2) {
+      const names = ranges.map((r) => r.name);
+      const params: Param[] = names.map((name, idx) => ({ name, offset: idx, dim: 1 }));
+      const compiled = c.compile(e, params);
+      const fastFns = !row.hidden && !compiled.pair ? compileFast(c, e, params) : null;
+      const fns = fastFns ?? compiled.fns;
+      const dim = fns.length;
+      const deps = c.dependencies(e, names);
+      if (dim < 2 || dim > 3) throw new Unsupported('3次元の媒介変数曲面は (x, y, z) の式に for を 2 つ付けて書きます');
+      if (deps.has('x') || deps.has('y') || deps.has('z')) throw new Unsupported('媒介変数曲面の式に x, y, z は使えません');
+      if (ranges.some((r) => r.dynamic)) deps.add('t');
+      push(
+        {
+          ...base(compiled.cost),
+          kind: 'parametric-surface',
+          fns,
+          ranges: ranges.map((r) => ({ loFn: r.loFn ?? (() => r.lo), hiFn: r.hiFn ?? (() => r.hi) })),
+        },
+        deps,
+      );
+      return {
+        kind: 'plot',
+        message: `媒介変数曲面（${names.join(', ')}）`,
+        visual: 'line',
+      };
+    }
+    if (ranges.length > 2) throw new Unsupported('3次元の媒介変数表示は 2 変数（曲面）までです');
+
+    const range = ranges.length === 1 ? ranges[0] : null;
     const params: Param[] = range ? [{ name: range.name, offset: 0, dim: 1 }] : [];
     const compiled = c.compile(e, params);
-    const dim = compiled.fns.length;
+    const fastFns = !row.hidden && !compiled.pair ? compileFast(c, e, params) : null;
+    const fns = fastFns ?? compiled.fns;
+    const dim = fns.length;
     const deps = c.dependencies(e, range ? [range.name] : []);
     if (compiled.pair) {
       if (deps.size > 0) throw new Unsupported('3次元では複素数の式は描けません（Re、Im で実数にしてください）');
@@ -2416,13 +2567,13 @@ function compileRow3d(
     }
     if (range) {
       if (dim < 2 || dim > 3) throw new Unsupported('空間曲線は (a, b, c) の式に for 0 ≤ s ≤ 1 をつけて書きます');
-      if (deps.has('x') || deps.has('y')) throw new Unsupported('空間曲線の式に x, y は使えません');
+      if (deps.has('x') || deps.has('y') || deps.has('z')) throw new Unsupported('空間曲線の式に x, y, z は使えません');
       if (range.dynamic) deps.add('t');
       push(
         {
           ...base(compiled.cost),
           kind: 'parametric',
-          fns: compiled.fns,
+          fns,
           tMin: range.lo,
           tMax: range.hi,
           ...(range.dynamic ? { tMinFn: range.loFn, tMaxFn: range.hiFn } : {}),
@@ -2432,33 +2583,38 @@ function compileRow3d(
       return {
         kind: 'plot',
         message: range.dynamic ? `空間曲線（${range.name}）` : `空間曲線（${fmt(range.lo)} ≤ ${range.name} ≤ ${fmt(range.hi)}）`,
+        visual: 'line',
       };
     }
     const hasXY = deps.has('x') || deps.has('y');
     if (row.interpret === 'tone' && !hasXY && dim <= 2) {
-      const freq = compiled.fns[0];
-      const amp = dim >= 2 ? compiled.fns[1] : () => 0.5;
+      const freq = fns[0];
+      const amp = dim >= 2 ? fns[1] : () => 0.5;
       if (!row.hidden) program.tones.push({ key, rowId: row.id, freq, amp });
       program.animated = true;
-      return { kind: 'plot', message: dim === 1 ? '音: 周波数' : '音: (周波数, 音量)' };
+      return { kind: 'plot', message: dim === 1 ? '音: 周波数' : '音: (周波数, 音量)', visual: 'tone' };
     }
     if (dim >= 2) {
       if (dim > 3) throw new Unsupported('3次元で描ける点は 3 次元までです');
       if (hasXY) throw new Unsupported(usage);
-      push({ ...base(compiled.cost), kind: 'point', fns: compiled.fns }, deps);
-      return { kind: 'plot', message: `${dim} 次元の点` };
+      push({ ...base(compiled.cost), kind: 'point', fns }, deps);
+      return { kind: 'plot', message: `${dim} 次元の点`, visual: 'point' };
     }
     // x, y（や t）の式はそのまま高さにして曲面を描く
-    if (deps.size > 0) return surface(e);
-    return { kind: 'value', value: compiled.fns[0](NaN, NaN, []) };
+    if (deps.size > 0) return surface('z', items[0]);
+    return { kind: 'value', value: fns[0](NaN, NaN, []) };
   }
 
-  if (range) throw new Unsupported('連続した範囲の for（媒介変数表示）は、点 (a, b, c) の式にだけ使えます');
-  const isZ = (n: Node) => n.k === 'var' && n.name === 'z';
+  if (ranges.length > 0) throw new Unsupported('連続した範囲の for（媒介変数表示）は、点 (a, b, c) の式にだけ使えます');
+  const isVar = (n: Node, name: string) => n.k === 'var' && n.name === name;
   if (ops.length === 1 && ops[0] === '=') {
     const [lhs, rhs] = items;
-    if (isZ(lhs)) return surface(rhs);
-    if (isZ(rhs)) return surface(lhs);
+    if (isVar(lhs, 'z') && !c.dependencies(rhs).has('z')) return surface('z', rhs);
+    if (isVar(rhs, 'z') && !c.dependencies(lhs).has('z')) return surface('z', lhs);
+    if (isVar(lhs, 'x') && !c.dependencies(rhs, ['z']).has('x')) return surface('x', rhs);
+    if (isVar(rhs, 'x') && !c.dependencies(lhs, ['z']).has('x')) return surface('x', lhs);
+    if (isVar(lhs, 'y') && !c.dependencies(rhs, ['z']).has('y')) return surface('y', rhs);
+    if (isVar(rhs, 'y') && !c.dependencies(lhs, ['z']).has('y')) return surface('y', lhs);
   }
   throw new Unsupported(usage);
 }

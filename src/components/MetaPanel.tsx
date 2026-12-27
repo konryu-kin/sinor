@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { Program } from '../engine/program';
 import type { RenderStats, View } from '../engine/renderer';
 import { DEFAULT_GRAPH_STYLE, type GraphStyle } from '../engine/style';
+import { DEFAULT_VIEW_3D, type View3D } from '../space/geometry';
 import { compact, sci, timeOrder, type Throughput } from '../timeOrder';
 
 interface Props {
@@ -382,6 +383,148 @@ export function GraphSettings({ graph, onChange }: { graph: GraphStyle; onChange
 
           <div className="sp-footer">
             <button type="button" onClick={() => onChange({ ...DEFAULT_GRAPH_STYLE, colorMode: graph.colorMode })}>
+              デフォルトに戻す
+            </button>
+            <button type="button" onClick={() => setOpen(false)}>
+              閉じる
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// 3D タブ用の表示設定ポップオーバー（投影方式・範囲クリップ・箱/軸/曲面格子・視点プリセット）
+export function SpaceSettings({ view, onChange }: { view: View3D; onChange: (v: View3D) => void }) {
+  const [open, setOpen] = useState(false);
+  const wrapRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const onDown = (e: MouseEvent) => {
+      if (!wrapRef.current?.contains(e.target as Node)) setOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOpen(false);
+    };
+    document.addEventListener('mousedown', onDown);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onDown);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [open]);
+
+  const showBox = view.showBox !== false;
+  const showAxes = view.showAxes !== false;
+  const showGrid = view.showGrid !== false;
+  const clip = view.clip !== false;
+  const ortho = view.ortho === true;
+
+  const setPreset = (yaw: number, pitch: number) =>
+    onChange({ ...view, yaw, pitch, target: [0, 0, 0] });
+
+  return (
+    <div className="graph-settings" ref={wrapRef}>
+      <button
+        type="button"
+        className={'gs-trigger' + (open ? ' active' : '')}
+        aria-expanded={open}
+        title="3D の投影・範囲クリップ・ガイド表示設定"
+        onClick={() => setOpen((o) => !o)}
+      >
+        表示
+      </button>
+      {open && (
+        <div className="gs-panel" role="dialog" aria-label="3D 表示設定">
+          <div className="sp-section">
+            <div className="sp-head">
+              <span className="sp-label">投影</span>
+            </div>
+            <div className="sp-row">
+              <button
+                type="button"
+                className={'sp-toggle' + (!ortho ? ' active' : '')}
+                aria-pressed={!ortho}
+                onClick={() => onChange({ ...view, ortho: false })}
+              >
+                透視
+              </button>
+              <button
+                type="button"
+                className={'sp-toggle' + (ortho ? ' active' : '')}
+                aria-pressed={ortho}
+                onClick={() => onChange({ ...view, ortho: true })}
+              >
+                平行
+              </button>
+            </div>
+          </div>
+
+          <div className="sp-section">
+            <div className="sp-head">
+              <span className="sp-label">範囲とガイド</span>
+            </div>
+            <div className="gs-grid">
+              <button
+                type="button"
+                className={'sp-toggle gs-guide-btn' + (clip ? ' active' : '')}
+                aria-pressed={clip}
+                title="[-r, r]³ の箱の外側を切り抜く"
+                onClick={() => onChange({ ...view, clip: !clip })}
+              >
+                <span>範囲クリップ</span>
+              </button>
+              <button
+                type="button"
+                className={'sp-toggle gs-guide-btn' + (showBox ? ' active' : '')}
+                aria-pressed={showBox}
+                onClick={() => onChange({ ...view, showBox: !showBox })}
+              >
+                <span>箱</span>
+              </button>
+              <button
+                type="button"
+                className={'sp-toggle gs-guide-btn' + (showAxes ? ' active' : '')}
+                aria-pressed={showAxes}
+                onClick={() => onChange({ ...view, showAxes: !showAxes })}
+              >
+                <span>軸・目盛り</span>
+              </button>
+              <button
+                type="button"
+                className={'sp-toggle gs-guide-btn' + (showGrid ? ' active' : '')}
+                aria-pressed={showGrid}
+                onClick={() => onChange({ ...view, showGrid: !showGrid })}
+              >
+                <span>曲面格子</span>
+              </button>
+            </div>
+          </div>
+
+          <div className="sp-section">
+            <div className="sp-head">
+              <span className="sp-label">視点プリセット</span>
+            </div>
+            <div className="gs-grid">
+              <button type="button" className="sp-toggle" onClick={() => setPreset(0, 0.001)}>
+                正面 (YZ)
+              </button>
+              <button type="button" className="sp-toggle" onClick={() => setPreset(-Math.PI / 2, 0.001)}>
+                側面 (XZ)
+              </button>
+              <button type="button" className="sp-toggle" onClick={() => setPreset(-Math.PI / 2, Math.PI / 2 - 0.01)}>
+                上面 (XY)
+              </button>
+              <button type="button" className="sp-toggle" onClick={() => setPreset(DEFAULT_VIEW_3D.yaw, DEFAULT_VIEW_3D.pitch)}>
+                斜め既定
+              </button>
+            </div>
+          </div>
+
+          <div className="sp-footer">
+            <button type="button" onClick={() => onChange({ ...DEFAULT_VIEW_3D })}>
               デフォルトに戻す
             </button>
             <button type="button" onClick={() => setOpen(false)}>

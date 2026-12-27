@@ -5,7 +5,7 @@ import { makeCanvas } from '../engine/renderer';
 import type { SamplerBuffer } from '../engine/samplers';
 import { DEFAULT_VIEW_3D, type View3D } from './geometry';
 import { SpaceRenderer, type RGB, type Theme } from './renderer3d';
-import { buildScene } from './scene';
+import { buildScene, evalCameraOverride } from './scene';
 
 const rgb = (hex: string): RGB => [
   parseInt(hex.slice(1, 3), 16) / 255,
@@ -35,9 +35,11 @@ export function render3dTabDep(
     }
     sharedRenderer ??= new SpaceRenderer(sharedCanvas);
     const v3 = dep.view3d ?? fallbackView3d;
-    const { scene } = buildScene(dep.program, { range: v3.range, t });
+    const override = evalCameraOverride(dep.program, t);
+    const effRange = override?.range ?? v3.range;
+    const { scene } = buildScene(dep.program, { range: effRange, t, clip: v3.clip });
     sharedRenderer.setScene(scene);
-    sharedRenderer.draw(v3, dark ? DARK : LIGHT, true);
+    sharedRenderer.draw(v3, dark ? DARK : LIGHT, true, override);
 
     const gl = sharedCanvas.getContext('webgl2') as WebGL2RenderingContext | null;
     if (!gl) return null;

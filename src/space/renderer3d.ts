@@ -1,7 +1,7 @@
 // photon3D の WebGL2 での描画。曲面（陰影と格子つき）、太さのある線、丸い点、箱と軸。
 // 図形（Scene）は変わったときだけ GPU に送り、カメラを回すときは行列だけ変えて描き直す。
 
-import { eyeOf, type Mesh, tickStep, type Vec3, viewProjection, type View3D } from './geometry';
+import { eyeOf, type CameraOverride, type Mesh, tickStep, type Vec3, viewProjection, type View3D } from './geometry';
 
 export type RGB = [number, number, number];
 
@@ -10,6 +10,8 @@ export interface Scene {
   // 折れ線（シーンの座標）
   lines: { points: Vec3[]; color: RGB; width: number; opacity: number }[];
   points: { p: Vec3; color: RGB; size: number; opacity: number }[];
+  // 大量点群（1 回の drawArrays で全点を描画）
+  pointClouds?: { positions: Float32Array; count: number; color: RGB; size: number; opacity: number }[];
 }
 
 export interface Theme {
@@ -40,9 +42,10 @@ uniform vec3 uColor;
 uniform float uOpacity;
 uniform vec3 uEye;
 uniform float uGrid;
+uniform float uClip;
 out vec4 outColor;
 void main() {
-  if (any(greaterThan(abs(vPos), vec3(1.0001)))) discard;
+  if (uClip > 0.5 && any(greaterThan(abs(vPos), vec3(1.0001)))) discard;
   vec3 n = normalize(vNormal);
   vec3 v = normalize(uEye - vPos);
   if (dot(n, v) < 0.0) n = -n;
@@ -50,10 +53,12 @@ void main() {
   float diff = max(dot(n, l), 0.0);
   float spec = pow(max(dot(n, normalize(l + v)), 0.0), 48.0) * 0.18;
   vec3 c = uColor * (0.38 + 0.62 * diff) + spec;
-  vec2 g = vPos.xy / uGrid;
-  vec2 d = abs(fract(g - 0.5) - 0.5) / max(fwidth(g), vec2(1e-6));
-  float line = 1.0 - min(min(d.x, d.y), 1.0);
-  c = mix(c, c * 0.55, line * 0.55);
+  if (uGrid > 0.0) {
+    vec2 g = vPos.xy / uGrid;
+    vec2 d = abs(fract(g - 0.5) - 0.5) / max(fwidth(g), vec2(1e-6));
+    float line = 1.0 - min(min(d.x, d.y), 1.0);
+    c = mix(c, c * 0.55, line * 0.55);
+  }
   outColor = vec4(c, uOpacity);
 }`;
 
@@ -112,9 +117,10 @@ precision highp float;
 in vec3 vPos;
 uniform vec3 uColor;
 uniform float uOpacity;
+uniform float uClip;
 out vec4 outColor;
 void main() {
-  if (any(greaterThan(abs(vPos), vec3(1.0001)))) discard;
+  if (uClip > 0.5 && any(greaterThan(abs(vPos), vec3(1.0001)))) discard;
   vec2 d = gl_PointCoord - 0.5;
   float r = length(d) * 2.0;
   if (r > 1.0) discard;
@@ -141,10 +147,11 @@ export class SpaceRenderer {
   private pointProg: WebGLProgram;
   private meshes: GpuMesh[] = [];
   private lines: GpuLine[] = [];
-  private frame: GpuLine[] = [];
+  private boxFrame: GpuLine[] = [];
+  private axesFrame: GpuLine[] = [];
   // 箱と軸を作ったときの色（色が変わったら作り直す）
   private frameColor = '';
-  private points: { vao: WebGLVertexArrayObject; buffers: WebGLBuffer[]; color: RGB; size: number; opacity: number }[] = [];
+  private points: { vao: WebGLVertexArrayObject; buffers: WebGLBuffer[]; count: number; color: RGB; size: number; opacity: number }[] = [];
 
   constructor(readonly canvas: HTMLCanvasElement | OffscreenCanvas) {
     const gl = canvas.getContext('webgl2', { antialias: true, preserveDrawingBuffer: true, premultipliedAlpha: false }) as WebGL2RenderingContext | null;
@@ -176,17 +183,25 @@ export class SpaceRenderer {
         return { vao, buffers, count: s.mesh.indices.length, color: s.color, opacity: s.opacity };
       });
     this.lines = scene.lines.map((l) => this.uploadLine(l.points, l.color, l.width, l.opacity)).filter((l) => l.count > 0);
-    // 同じ色・大きさの点はまとめず、1 点ずつ（点は多くないので十分速い）
-    this.points = scene.points.map((p) => {
-      const vao = gl.createVertexArray()!;
-      gl.bindVertexArray(vao);
-      const buffers = [attrib(gl, this.pointProg, 'aPos', new Float32Array(p.p), 3)];
-      gl.bindVertexArray(null);
-      return { vao, buffers, color: p.color, size: p.size, opacity: p.opacity };
-    });
+    this.points = [
+      ...scene.points.map((p) => {
+        const vao = gl.createVertexArray()!;
+        gl.bindVertexArray(vao);
+        const buffers = [attrib(gl, this.pointProg, 'aPos', new Float32Array(p.p), 3)];
+        gl.bindVertexArray(null);
+        return { vao, buffers, count: 1, color: p.color, size: p.size, opacity: p.opacity };
+      }),
+      ...(scene.pointClouds ?? []).map((pc) => {
+        const vao = gl.createVertexArray()!;
+        gl.bindVertexArray(vao);
+        const buffers = [attrib(gl, this.pointProg, 'aPos', pc.positions, 3)];
+        gl.bindVertexArray(null);
+        return { vao, buffers, count: pc.count, color: pc.color, size: pc.size, opacity: pc.opacity };
+      }),
+    ];
   }
 
-  draw(view: View3D, theme: Theme, transparent = false) {
+  draw(view: View3D, theme: Theme, transparent = false, override?: CameraOverride) {
     const gl = this.gl;
     const { width: w, height: h } = this.canvas;
     gl.viewport(0, 0, w, h);
@@ -195,8 +210,10 @@ export class SpaceRenderer {
     gl.enable(gl.DEPTH_TEST);
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
-    const mvp = viewProjection(view, w / h);
-    const eye = eyeOf(view);
+    const mvp = viewProjection(view, w / h, override);
+    const eye = eyeOf(view, override);
+    const effRange = override?.range ?? view.range;
+    const clipFlag = view.clip !== false ? 1 : 0;
     const cw = 'clientWidth' in this.canvas && this.canvas.clientWidth > 0 ? this.canvas.clientWidth : w;
     const dpr = w / Math.max(1, cw);
     if (!transparent && this.frameColor !== theme.frame.join()) this.buildFrame(theme.frame);
@@ -205,10 +222,11 @@ export class SpaceRenderer {
     gl.useProgram(this.meshProg);
     gl.uniformMatrix4fv(loc(gl, this.meshProg, 'uMVP'), false, mvp);
     gl.uniform3fv(loc(gl, this.meshProg, 'uEye'), eye);
-    gl.uniform1f(loc(gl, this.meshProg, 'uGrid'), tickStep(view.range) / view.range);
-    const drawMeshes = (transparent: boolean) => {
+    gl.uniform1f(loc(gl, this.meshProg, 'uGrid'), view.showGrid !== false ? tickStep(effRange) / effRange : 0);
+    gl.uniform1f(loc(gl, this.meshProg, 'uClip'), clipFlag);
+    const drawMeshes = (isTrans: boolean) => {
       for (const m of this.meshes) {
-        if (m.opacity < 1 !== transparent) continue;
+        if (m.opacity < 1 !== isTrans) continue;
         gl.uniform3fv(loc(gl, this.meshProg, 'uColor'), m.color);
         gl.uniform1f(loc(gl, this.meshProg, 'uOpacity'), m.opacity);
         gl.bindVertexArray(m.vao);
@@ -220,10 +238,11 @@ export class SpaceRenderer {
     gl.useProgram(this.lineProg);
     gl.uniformMatrix4fv(loc(gl, this.lineProg, 'uMVP'), false, mvp);
     gl.uniform2f(loc(gl, this.lineProg, 'uViewport'), w, h);
-    for (const [list, clip] of [
-      ...(transparent ? [] : ([[this.frame, 0]] as const)),
-      [this.lines, 1],
-    ] as const) {
+    const lineGroups: [GpuLine[], number][] = [];
+    if (!transparent && view.showBox !== false) lineGroups.push([this.boxFrame, 0]);
+    if (!transparent && view.showAxes !== false) lineGroups.push([this.axesFrame, 0]);
+    lineGroups.push([this.lines, clipFlag]);
+    for (const [list, clip] of lineGroups) {
       gl.uniform1f(loc(gl, this.lineProg, 'uClip'), clip);
       for (const l of list) {
         gl.uniform3fv(loc(gl, this.lineProg, 'uColor'), l.color);
@@ -236,12 +255,13 @@ export class SpaceRenderer {
 
     gl.useProgram(this.pointProg);
     gl.uniformMatrix4fv(loc(gl, this.pointProg, 'uMVP'), false, mvp);
+    gl.uniform1f(loc(gl, this.pointProg, 'uClip'), clipFlag);
     for (const p of this.points) {
       gl.uniform3fv(loc(gl, this.pointProg, 'uColor'), p.color);
       gl.uniform1f(loc(gl, this.pointProg, 'uOpacity'), p.opacity);
       gl.uniform1f(loc(gl, this.pointProg, 'uSize'), p.size * 2 * dpr);
       gl.bindVertexArray(p.vao);
-      gl.drawArrays(gl.POINTS, 0, 1);
+      gl.drawArrays(gl.POINTS, 0, p.count);
     }
 
     gl.useProgram(this.meshProg);
@@ -252,17 +272,18 @@ export class SpaceRenderer {
   }
 
   dispose() {
-    this.release([...this.meshes, ...this.lines, ...this.points, ...this.frame]);
+    this.release([...this.meshes, ...this.lines, ...this.points, ...this.boxFrame, ...this.axesFrame]);
     this.meshes = [];
     this.lines = [];
     this.points = [];
-    this.frame = [];
+    this.boxFrame = [];
+    this.axesFrame = [];
     this.frameColor = '';
   }
 
   // 箱の 12 本の辺と、原点を通る 3 本の軸
   private buildFrame(color: RGB) {
-    this.release(this.frame);
+    this.release([...this.boxFrame, ...this.axesFrame]);
     const edges: Vec3[][] = [];
     for (const a of [-1, 1]) {
       for (const b of [-1, 1]) {
@@ -274,10 +295,8 @@ export class SpaceRenderer {
       [[0, -1, 0], [0, 1, 0]],
       [[0, 0, -1], [0, 0, 1]],
     ];
-    this.frame = [
-      ...edges.map((e) => this.uploadLine(e, color, 1, 0.35)),
-      ...axes.map((e) => this.uploadLine(e, color, 1.5, 0.8)),
-    ];
+    this.boxFrame = edges.map((e) => this.uploadLine(e, color, 1, 0.35));
+    this.axesFrame = axes.map((e) => this.uploadLine(e, color, 1.5, 0.8));
     this.frameColor = color.join();
   }
 

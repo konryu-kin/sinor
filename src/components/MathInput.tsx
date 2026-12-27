@@ -1001,6 +1001,7 @@ export function CompactMathField(props: {
     host.current!.appendChild(mf);
     field.current = mf;
     return () => {
+      lastTick.current = 0;
       mf.remove();
       field.current = null;
     };
@@ -1021,8 +1022,16 @@ export function CompactMathField(props: {
     const mf = field.current;
     if (!mf || !props.focusTick || props.focusTick === lastTick.current) return;
     lastTick.current = props.focusTick;
+    // MathLive のマウント直後や右クリック直後は同期 focus() が弾かれることがあるため、次フレームでも確実にフォーカスする
     mf.focus();
     mf.executeCommand('selectAll');
+    const id = requestAnimationFrame(() => {
+      if (field.current === mf && mf.isConnected) {
+        mf.focus();
+        mf.executeCommand('selectAll');
+      }
+    });
+    return () => cancelAnimationFrame(id);
   }, [props.focusTick]);
 
   useEffect(() => {

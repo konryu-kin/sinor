@@ -1,4 +1,4 @@
-// photon3D の幾何: カメラの行列、曲面の網目、空間曲線の点。
+// photon3D の幾何: カメラの行列、陽関数・媒介変数曲面、空間曲線の点。
 // 画面に描く座標（シーンの座標）は、数学の座標を表示範囲 range で割ったもの。表示する箱は [-1, 1]³ になる。
 
 import type { Evaluator } from '../engine/program';
@@ -7,15 +7,45 @@ export interface View3D {
   // z 軸のまわりの回転（ラジアン）と、見下ろす角度（ラジアン）
   yaw: number;
   pitch: number;
-  // 箱の半分の大きさ（数学の座標）。x, y, z とも -range〜range を表示する
+  // 箱の半分の大きさ（数学の座標）。x, y, z とも -range〜range を基準にする
   range: number;
+  // 注視点（パン中心、数学座標。省略時は原点 [0, 0, 0]）
+  target?: Vec3;
+  // 手動ズーム時の画角（ラジアン。省略時は DEFAULT_FOV）
+  fov?: number;
+  // 平行投影（true）か透視投影（false / 省略時）か
+  ortho?: boolean;
+  // 定義域の箱 [-range, range]^3 で切り取るか（既定 true）
+  clip?: boolean;
+  // 箱の枠・軸・曲面格子の表示（既定すべて true）
+  showBox?: boolean;
+  showAxes?: boolean;
+  showGrid?: boolean;
 }
 
-export const DEFAULT_VIEW_3D: View3D = { yaw: -0.9, pitch: 0.45, range: 5 };
+// export 欄で数式から上書きされるカメラパラメータ（数学座標・ラジアン）
+export interface CameraOverride {
+  eye?: Vec3;
+  target?: Vec3;
+  fov?: number;
+  range?: number;
+}
+
+export const DEFAULT_VIEW_3D: View3D = {
+  yaw: -0.9,
+  pitch: 0.45,
+  range: 5,
+  target: [0, 0, 0],
+  ortho: false,
+  clip: true,
+  showBox: true,
+  showAxes: true,
+  showGrid: true,
+};
 
 // カメラの距離（シーンの座標）と、短い方の辺の視野角。箱（対角の半分 √3）がどの向きでも収まる大きさ
 const CAMERA_DIST = 6.4;
-const FOV = (34 * Math.PI) / 180;
+export const DEFAULT_FOV = (34 * Math.PI) / 180;
 
 export type Vec3 = [number, number, number];
 export type Mat4 = Float32Array;
@@ -23,32 +53,70 @@ export type Mat4 = Float32Array;
 export function sanitizeView3D(raw: unknown): View3D {
   const v = (raw ?? {}) as Partial<View3D>;
   const ok = (n: unknown): n is number => typeof n === 'number' && Number.isFinite(n);
+  const tgt =
+    Array.isArray(v.target) && v.target.length === 3 && v.target.every(ok)
+      ? ([v.target[0], v.target[1], v.target[2]] as Vec3)
+      : ([0, 0, 0] as Vec3);
+  const fov = ok(v.fov) && v.fov > 0.05 && v.fov < Math.PI - 0.05 ? v.fov : undefined;
   return {
     yaw: ok(v.yaw) ? v.yaw : DEFAULT_VIEW_3D.yaw,
     pitch: ok(v.pitch) ? clampPitch(v.pitch) : DEFAULT_VIEW_3D.pitch,
     range: ok(v.range) && v.range > 0 ? v.range : DEFAULT_VIEW_3D.range,
+    target: tgt,
+    ...(fov !== undefined ? { fov } : {}),
+    ortho: Boolean(v.ortho),
+    clip: v.clip !== false,
+    showBox: v.showBox !== false,
+    showAxes: v.showAxes !== false,
+    showGrid: v.showGrid !== false,
   };
 }
 
 // 真上・真下を越えて回らないようにする
 export const clampPitch = (p: number) => Math.max(-1.55, Math.min(1.55, p));
 
-export function eyeOf(view: View3D): Vec3 {
+export function targetOf(view: View3D, override?: CameraOverride): Vec3 {
+  const r = override?.range ?? view.range;
+  const t = override?.target ?? view.target ?? [0, 0, 0];
+  return [t[0] / r, t[1] / r, t[2] / r];
+}
+
+export function eyeOf(view: View3D, override?: CameraOverride): Vec3 {
+  const r = override?.range ?? view.range;
+  if (override?.eye) return [override.eye[0] / r, override.eye[1] / r, override.eye[2] / r];
+  const tgt = targetOf(view, override);
   const c = Math.cos(view.pitch);
-  return [CAMERA_DIST * c * Math.cos(view.yaw), CAMERA_DIST * c * Math.sin(view.yaw), CAMERA_DIST * Math.sin(view.pitch)];
+  return [
+    tgt[0] + CAMERA_DIST * c * Math.cos(view.yaw),
+    tgt[1] + CAMERA_DIST * c * Math.sin(view.yaw),
+    tgt[2] + CAMERA_DIST * Math.sin(view.pitch),
+  ];
 }
 
 // ---- 行列（WebGL と同じ列優先） ----
 
-export function perspective(aspect: number, near = 0.1, far = 50): Mat4 {
-  // 縦長の画面では横の視野角を FOV にする
-  const f = Math.min(1, aspect) / Math.tan(FOV / 2);
+export function perspective(aspect: number, fov = DEFAULT_FOV, near = 0.05, far = 200): Mat4 {
+  const clampedFov = Math.max(0.05, Math.min(Math.PI - 0.05, fov));
+  // 縦長の画面では横の視野角を fov にする
+  const f = Math.min(1, aspect) / Math.tan(clampedFov / 2);
   const m = new Float32Array(16);
   m[0] = f / aspect;
   m[5] = f;
   m[10] = (far + near) / (near - far);
   m[11] = -1;
   m[14] = (2 * far * near) / (near - far);
+  return m;
+}
+
+export function orthographic(aspect: number, halfH = 1.95, near = -100, far = 100): Mat4 {
+  const hh = aspect < 1 ? halfH / Math.max(0.1, aspect) : halfH;
+  const hw = hh * aspect;
+  const m = new Float32Array(16);
+  m[0] = 1 / hw;
+  m[5] = 1 / hh;
+  m[10] = -2 / (far - near);
+  m[14] = -(far + near) / (far - near);
+  m[15] = 1;
   return m;
 }
 
@@ -60,10 +128,11 @@ export const normalize = (a: Vec3): Vec3 => {
   return [a[0] / l, a[1] / l, a[2] / l];
 };
 
-// 原点を見るカメラ（z が上）
-export function lookAt(eye: Vec3): Mat4 {
-  const f = normalize(sub([0, 0, 0], eye));
-  const s = normalize(cross(f, [0, 0, 1]));
+// eye から target を見るカメラ（z が上。真上・真下に近いときは y 軸を予備の上方向にする）
+export function lookAt(eye: Vec3, target: Vec3 = [0, 0, 0]): Mat4 {
+  const f = normalize(sub(target, eye));
+  const upRef: Vec3 = Math.abs(f[2]) > 0.999 ? [0, 1, 0] : [0, 0, 1];
+  const s = normalize(cross(f, upRef));
   const u = cross(s, f);
   // prettier-ignore
   return new Float32Array([
@@ -87,8 +156,20 @@ export function multiply(a: Mat4, b: Mat4): Mat4 {
 }
 
 // 視点と投影をまとめた行列
-export function viewProjection(view: View3D, aspect: number): Mat4 {
-  return multiply(perspective(aspect), lookAt(eyeOf(view)));
+export function viewProjection(view: View3D, aspect: number, override?: CameraOverride): Mat4 {
+  const proj = view.ortho ? orthographic(aspect) : perspective(aspect, override?.fov ?? view.fov ?? DEFAULT_FOV);
+  return multiply(proj, lookAt(eyeOf(view, override), targetOf(view, override)));
+}
+
+// カメラの右方向・上方向ベクトル（パン操作用）
+export function cameraBasis(view: View3D, override?: CameraOverride): { right: Vec3; up: Vec3 } {
+  const eye = eyeOf(view, override);
+  const tgt = targetOf(view, override);
+  const f = normalize(sub(tgt, eye));
+  const upRef: Vec3 = Math.abs(f[2]) > 0.999 ? [0, 1, 0] : [0, 0, 1];
+  const s = normalize(cross(f, upRef));
+  const u = cross(s, f);
+  return { right: s, up: u };
 }
 
 // シーンの座標を画面のピクセルへ。カメラの後ろなら null
@@ -109,36 +190,73 @@ export interface Mesh {
   indices: Uint32Array;
 }
 
-// z = f(x, y) を n × n の格子で計算して三角形の網目にする。
-// 値がない（NaN・無限大）点を含む四角形は描かない。箱からはみ出す部分は描くときに切り取る
-export function surfaceMesh(fn: Evaluator, range: number, n: number): Mesh {
+// 陽関数曲面（z = f(x, y) / x = f(y, z) / y = f(x, z)）を n × n の格子で三角形メッシュにする
+export function surfaceMesh(
+  fn: Evaluator,
+  range: number,
+  n: number,
+  axis: 'z' | 'x' | 'y' = 'z',
+  span = 1,
+): Mesh {
   const m = n + 1;
-  const z = new Float64Array(m * m);
-  const coord = (i: number) => -1 + (2 * i) / n;
+  const val = new Float64Array(m * m);
+  const coord = (i: number) => -span + (2 * span * i) / n;
+  const arg = [0];
   for (let j = 0; j < m; j++) {
+    const b = coord(j) * range;
     for (let i = 0; i < m; i++) {
-      const v = fn(coord(i) * range, coord(j) * range, []) / range;
-      z[j * m + i] = Number.isFinite(v) ? v : NaN;
+      const a = coord(i) * range;
+      let raw: number;
+      if (axis === 'z') {
+        raw = fn(a, b, []);
+      } else if (axis === 'x') {
+        arg[0] = b;
+        raw = fn(NaN, a, arg);
+      } else {
+        arg[0] = b;
+        raw = fn(a, NaN, arg);
+      }
+      const v = raw / range;
+      val[j * m + i] = Number.isFinite(v) ? v : NaN;
     }
   }
   const positions = new Float32Array(m * m * 3);
   const normals = new Float32Array(m * m * 3);
-  const h = 2 / n;
-  // 格子の外は値なし
-  const at = (i: number, j: number) => (i < 0 || j < 0 || i > n || j > n ? NaN : z[j * m + i]);
+  const h = (2 * span) / n;
+  const at = (i: number, j: number) => (i < 0 || j < 0 || i > n || j > n ? NaN : val[j * m + i]);
   for (let j = 0; j < m; j++) {
     for (let i = 0; i < m; i++) {
       const k = (j * m + i) * 3;
-      positions[k] = coord(i);
-      positions[k + 1] = coord(j);
-      positions[k + 2] = at(i, j);
-      // 傾きは隣の点との差（端や値のない隣は片側の差）
-      const dx = slope(at(i - 1, j), at(i, j), at(i + 1, j), h);
-      const dy = slope(at(i, j - 1), at(i, j), at(i, j + 1), h);
-      const nv = normalize([-dx, -dy, 1]);
-      normals[k] = nv[0];
-      normals[k + 1] = nv[1];
-      normals[k + 2] = nv[2];
+      const u = coord(i);
+      const v = coord(j);
+      const w = at(i, j);
+      const du = slope(at(i - 1, j), w, at(i + 1, j), h);
+      const dv = slope(at(i, j - 1), w, at(i, j + 1), h);
+      if (axis === 'z') {
+        positions[k] = u;
+        positions[k + 1] = v;
+        positions[k + 2] = w;
+        const nv = normalize([-du, -dv, 1]);
+        normals[k] = nv[0];
+        normals[k + 1] = nv[1];
+        normals[k + 2] = nv[2];
+      } else if (axis === 'x') {
+        positions[k] = w;
+        positions[k + 1] = u;
+        positions[k + 2] = v;
+        const nv = normalize([1, -du, -dv]);
+        normals[k] = nv[0];
+        normals[k + 1] = nv[1];
+        normals[k + 2] = nv[2];
+      } else {
+        positions[k] = u;
+        positions[k + 1] = w;
+        positions[k + 2] = v;
+        const nv = normalize([-du, 1, -dv]);
+        normals[k] = nv[0];
+        normals[k + 1] = nv[1];
+        normals[k + 2] = nv[2];
+      }
     }
   }
   const idx: number[] = [];
@@ -148,11 +266,101 @@ export function surfaceMesh(fn: Evaluator, range: number, n: number): Mesh {
       const b = a + 1;
       const c = a + m;
       const d = c + 1;
-      if ([a, b, c, d].some((q) => Number.isNaN(z[q]))) continue;
+      if ([a, b, c, d].some((q) => Number.isNaN(val[q]))) continue;
       idx.push(a, b, d, a, d, c);
     }
   }
   return { positions, normals, indices: new Uint32Array(idx) };
+}
+
+// 2 変数の媒介変数曲面 (u, v) -> (x, y, z) を nu × nv の格子でメッシュにする
+export function parametricSurfaceMesh(
+  fns: Evaluator[],
+  ranges: { loFn: Evaluator; hiFn: Evaluator }[],
+  range: number,
+  nu = 96,
+  nv = 96,
+): Mesh {
+  const uLo = ranges[0].loFn(NaN, NaN, []);
+  const uHi = ranges[0].hiFn(NaN, NaN, []);
+  if (!Number.isFinite(uLo) || !Number.isFinite(uHi) || uLo >= uHi) {
+    return { positions: new Float32Array(0), normals: new Float32Array(0), indices: new Uint32Array(0) };
+  }
+  const mu = nu + 1;
+  const mv = nv + 1;
+  const positions = new Float32Array(mu * mv * 3);
+  const normals = new Float32Array(mu * mv * 3);
+  const valid = new Uint8Array(mu * mv);
+  const arg1 = [0];
+  const arg2 = [0, 0];
+
+  for (let i = 0; i < mu; i++) {
+    const u = uLo + ((uHi - uLo) * i) / nu;
+    arg1[0] = u;
+    const vLo = ranges[1].loFn(NaN, NaN, arg1);
+    const vHi = ranges[1].hiFn(NaN, NaN, arg1);
+    const okV = Number.isFinite(vLo) && Number.isFinite(vHi) && vHi > vLo;
+    for (let j = 0; j < mv; j++) {
+      const idx = i * mv + j;
+      if (!okV) continue;
+      const v = vLo + ((vHi - vLo) * j) / nv;
+      arg2[0] = u;
+      arg2[1] = v;
+      const px = fns[0](NaN, NaN, arg2) / range;
+      const py = fns[1](NaN, NaN, arg2) / range;
+      const pz = (fns[2] ? fns[2](NaN, NaN, arg2) : 0) / range;
+      if (Number.isFinite(px) && Number.isFinite(py) && Number.isFinite(pz)) {
+        positions[idx * 3] = px;
+        positions[idx * 3 + 1] = py;
+        positions[idx * 3 + 2] = pz;
+        valid[idx] = 1;
+      }
+    }
+  }
+
+  const getP = (i: number, j: number): Vec3 | null => {
+    if (i < 0 || j < 0 || i >= mu || j >= mv) return null;
+    const k = i * mv + j;
+    if (!valid[k]) return null;
+    return [positions[k * 3], positions[k * 3 + 1], positions[k * 3 + 2]];
+  };
+
+  for (let i = 0; i < mu; i++) {
+    for (let j = 0; j < mv; j++) {
+      const k = i * mv + j;
+      if (!valid[k]) continue;
+      const p = getP(i, j)!;
+      const pu0 = getP(i - 1, j) ?? p;
+      const pu1 = getP(i + 1, j) ?? p;
+      const pv0 = getP(i, j - 1) ?? p;
+      const pv1 = getP(i, j + 1) ?? p;
+      const du = sub(pu1, pu0);
+      const dv = sub(pv1, pv0);
+      const nrm = cross(du, dv);
+      const len = Math.hypot(nrm[0], nrm[1], nrm[2]);
+      if (len > 1e-12) {
+        normals[k * 3] = nrm[0] / len;
+        normals[k * 3 + 1] = nrm[1] / len;
+        normals[k * 3 + 2] = nrm[2] / len;
+      } else {
+        normals[k * 3 + 2] = 1;
+      }
+    }
+  }
+
+  const indices: number[] = [];
+  for (let i = 0; i < nu; i++) {
+    for (let j = 0; j < nv; j++) {
+      const a = i * mv + j;
+      const b = (i + 1) * mv + j;
+      const c = i * mv + (j + 1);
+      const d = (i + 1) * mv + (j + 1);
+      if (valid[a] && valid[b] && valid[c] && valid[d]) {
+        indices.push(a, b, d, a, d, c);
+      }
+    }
+  }
+  return { positions, normals, indices: new Uint32Array(indices) };
 }
 
 function slope(prev: number, cur: number, next: number, h: number): number {

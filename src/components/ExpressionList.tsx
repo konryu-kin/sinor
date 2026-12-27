@@ -21,6 +21,8 @@ interface Props {
   subbar?: React.ReactNode;
   // 1行目の直前に置く要素（import バーなど。式と一緒にスクロールする）
   header?: React.ReactNode;
+  // 式リストの末尾に置く要素（export バーなど）
+  footer?: React.ReactNode;
   onChange: (id: string, latex: string) => void;
   // 検索・置換で複数行をまとめて書き換える（Undo 1回で戻せる）
   onReplaceAll?: (updates: Map<string, string>) => void;
@@ -632,6 +634,7 @@ export function ExpressionList(props: Props) {
         </div>
       )}
       </div>
+      {props.footer}
     </>
   );
 }
@@ -1018,10 +1021,23 @@ function ConstSlider(p: {
   onValueChange: (v: number) => void;
   onSliderChange: (s: RowSlider) => void;
 }) {
-  const defaultMin = Math.min(-10, Math.floor(p.value * 2));
-  const defaultMax = Math.max(10, Math.ceil(p.value * 2));
-  const min = p.slider ? p.slider.min : defaultMin;
-  const max = p.slider ? p.slider.max : defaultMax;
+  // ドラッグ中に min / max が連動して値が飛ぶのを防ぐため、既定範囲は初期値で固定し、
+  // 数式の手入力で範囲外になったときだけ広げる
+  const [autoBounds, setAutoBounds] = useState(() => ({
+    min: Math.min(-10, Math.floor(p.value * 2)),
+    max: Math.max(10, Math.ceil(p.value * 2)),
+  }));
+  useEffect(() => {
+    if (p.slider) return;
+    if (p.value < autoBounds.min || p.value > autoBounds.max) {
+      setAutoBounds((b) => ({
+        min: p.value < b.min ? Math.floor(p.value * 2) : b.min,
+        max: p.value > b.max ? Math.ceil(p.value * 2) : b.max,
+      }));
+    }
+  }, [p.value, p.slider, autoBounds.min, autoBounds.max]);
+  const min = p.slider ? p.slider.min : autoBounds.min;
+  const max = p.slider ? p.slider.max : autoBounds.max;
   const step = p.slider?.step;
   const clamped = Math.min(Math.max(p.value, min), max);
 

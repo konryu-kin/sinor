@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { ExportBar } from './components/ExportBar';
 import { ExportDialog, type ExportTab } from './components/ExportDialog';
 import { ExpressionList, type RowKind } from './components/ExpressionList';
 import { FileTabs } from './components/FileTabs';
 import { GraphCanvas } from './components/GraphCanvas';
 import { ImportBar } from './components/ImportBar';
-import { GraphSettings, MetaPanel } from './components/MetaPanel';
+import { GraphSettings, MetaPanel, SpaceSettings } from './components/MetaPanel';
 import { PlayBar, SPEEDS } from './components/PlayBar';
 import { ProjectName } from './components/ProjectName';
 import { StatusBar } from './components/StatusBar';
@@ -14,7 +15,7 @@ import { ToneEngine } from './engine/audio';
 import { DEFAULT_VIEW_3D, type View3D } from './space/geometry';
 import { SpaceCanvas } from './space/SpaceCanvas';
 import { clock, DEFAULT_MAX_DEPTH } from './engine/compiler';
-import { buildProgram, folderOf, PRELUDE, type Row, type SourceFile } from './engine/program';
+import { buildProgram, folderOf, PRELUDE, type ExportBinding, type ExportTarget, type Row, type SourceFile } from './engine/program';
 import { DEFAULT_VIEW, type RenderStats, type View } from './engine/renderer';
 import { DEFAULT_GRAPH_STYLE, type GraphStyle, type RowStyle } from './engine/style';
 import type { SnapshotFn } from './renderProtocol';
@@ -70,6 +71,9 @@ export function App() {
     return f?.view3d ?? DEFAULT_VIEW_3D;
   });
   const [errors3d, setErrors3d] = useState<Map<string, string>>(() => new Map());
+  // export がオンの状態でキャンバスを操作しようとしたときにグラフ右下へ出す案内
+  const [exportLockHint, setExportLockHint] = useState(false);
+  const exportHintTimer = useRef<number | null>(null);
   const [history, setHistory] = useState<Snapshot[]>(initial.history);
   const [graph, setGraph] = useState<GraphStyle>(initial.graph);
   const [step, setStep] = useState(1);
@@ -219,6 +223,36 @@ export function App() {
   const programRef = useRef(program);
   programRef.current = program;
 
+  // 2D の export 欄（viewCenter / viewScale）が有効なときは表示範囲を上書きする
+  const effectiveView = useMemo(() => {
+    if (snap?.view || activeFile.dim === '3d' || program.exportFns.size === 0) return shownView;
+    const prevT = clock.t;
+    clock.t = t;
+    let cx = shownView.cx;
+    let cy = shownView.cy;
+    let scale = shownView.scale;
+    try {
+      const centerFns = program.exportFns.get('viewCenter');
+      if (centerFns && centerFns.length === 2) {
+        const vx = centerFns[0](0, 0, []);
+        const vy = centerFns[1](0, 0, []);
+        if (Number.isFinite(vx) && Number.isFinite(vy)) {
+          cx = vx;
+          cy = vy;
+        }
+      }
+      const scaleFns = program.exportFns.get('viewScale');
+      if (scaleFns && scaleFns.length === 1) {
+        const vs = scaleFns[0](0, 0, []);
+        if (Number.isFinite(vs) && vs > 0) scale = vs;
+      }
+    } finally {
+      clock.t = prevT;
+    }
+    if (cx === shownView.cx && cy === shownView.cy && scale === shownView.scale) return shownView;
+    return { cx, cy, scale };
+  }, [snap?.view, activeFile.dim, program, shownView, t]);
+
   // 少し間をおいて自動保存
   useEffect(() => {
     const id = setTimeout(
@@ -235,7 +269,7 @@ export function App() {
         fs.map((f) => {
           if (f.name !== active) return f;
           if (f.dim === '3d') {
-            if (f.view3d && f.view3d.yaw === view3d.yaw && f.view3d.pitch === view3d.pitch && f.view3d.range === view3d.range) return f;
+            if (f.view3d && JSON.stringify(f.view3d) === JSON.stringify(view3d)) return f;
             return { ...f, view3d };
           }
           if (f.view && f.view.cx === view.cx && f.view.cy === view.cy && f.view.scale === view.scale) return f;
@@ -793,6 +827,77 @@ export function App() {
     );
   };
 
+  const upsertExport = (binding: ExportBinding) => {
+    setFiles((fs) =>
+      fs.map((f) => {
+        if (f.name !== activeFile.name) return f;
+        const cur = f.exports ?? [];
+        const idx = cur.findIndex((b) => b.target === binding.target);
+        const next = idx >= 0 ? cur.map((b, i) => (i === idx ? binding : b)) : [...cur, binding];
+        return { ...f, exports: next };
+      }),
+    );
+  };
+
+  const removeExport = (target: ExportTarget) => {
+    setFiles((fs) =>
+      fs.map((f) => {
+        if (f.name !== activeFile.name || !f.exports) return f;
+        const next = f.exports.filter((b) => b.target !== target);
+        return { ...f, exports: next.length > 0 ? next : undefined };
+      }),
+    );
+  };
+
+  const toggleExport = (target: ExportTarget) => {
+    setFiles((fs) =>
+      fs.map((f) => {
+        if (f.name !== activeFile.name || !f.exports) return f;
+        const next = f.exports.map((b) =>
+          b.target === target ? { ...b, enabled: b.enabled === false ? true : false } : b,
+        );
+        return { ...f, exports: next };
+      }),
+    );
+  };
+
+  const setAllExportsEnabled = (enabled: boolean) => {
+    const dimTargets = new Set<ExportTarget>(
+      activeFile.dim === '3d' ? ['camPos', 'camTarget', 'camFov', 'viewRange'] : ['viewCenter', 'viewScale'],
+    );
+    setFiles((fs) =>
+      fs.map((f) => {
+        if (f.name !== activeFile.name || !f.exports) return f;
+        const next = f.exports.map((b) => (dimTargets.has(b.target) ? { ...b, enabled } : b));
+        return { ...f, exports: next };
+      }),
+    );
+    if (!enabled) setExportLockHint(false);
+  };
+
+  const hasActiveExport = useMemo(() => {
+    const dimTargets = new Set<ExportTarget>(
+      activeFile.dim === '3d' ? ['camPos', 'camTarget', 'camFov', 'viewRange'] : ['viewCenter', 'viewScale'],
+    );
+    return (activeFile.exports ?? []).some((b) => dimTargets.has(b.target) && b.enabled !== false);
+  }, [activeFile.dim, activeFile.exports]);
+
+  useEffect(() => {
+    if (!hasActiveExport) setExportLockHint(false);
+  }, [hasActiveExport, activeFile.name]);
+
+  const notifyExportLocked = (e: React.SyntheticEvent) => {
+    if (!hasActiveExport || snap !== null) return;
+    const tag = (e.target as HTMLElement | null)?.tagName;
+    if (tag !== 'CANVAS') return;
+    setExportLockHint(true);
+    if (exportHintTimer.current !== null) window.clearTimeout(exportHintTimer.current);
+    exportHintTimer.current = window.setTimeout(() => {
+      setExportLockHint(false);
+      exportHintTimer.current = null;
+    }, 5000);
+  };
+
   const toggleTabDim = (tabName: string) => {
     setFiles((fs) =>
       fs.map((f) =>
@@ -998,7 +1103,12 @@ export function App() {
       style={{ '--left': `${layout.left * 100}%` } as React.CSSProperties}
     >
       <section className="left" ref={leftRef}>
-        <div className="graph-area" ref={graphAreaRef}>
+        <div
+          className="graph-area"
+          ref={graphAreaRef}
+          onPointerDown={notifyExportLocked}
+          onWheel={notifyExportLocked}
+        >
         {activeFile.dim === '3d' ? (
           <SpaceCanvas
             program={program}
@@ -1007,10 +1117,12 @@ export function App() {
             dark={dark}
             onViewChange={setView3d}
             onErrors={setErrors3d}
+            snapshotRef={snapshotRef}
+            onSize={setCanvasSize}
           />
         ) : (
           <GraphCanvas
-            view={shownView}
+            view={effectiveView}
             view3d={view3d}
             onViewChange={snap?.view ? ignoreViewChange : onViewChange}
             program={program}
@@ -1025,6 +1137,7 @@ export function App() {
             snapshotRef={snapshotRef}
             onStats={onStats}
             onHoverCoord={setHoverCoord}
+            lockScale={program.exportFns.has('viewScale')}
           />
         )}
           <div className="graph-tools">
@@ -1045,11 +1158,23 @@ export function App() {
             <button onClick={toggleFullscreen} title="グラフを画面いっぱいに表示（Esc で戻る）">
               {fullscreen ? '✕ 全画面を終了' : '⛶ 全画面'}
             </button>
-            <GraphSettings graph={graph} onChange={setGraph} />
+            {activeFile.dim === '3d' ? (
+              <SpaceSettings view={view3d} onChange={setView3d} />
+            ) : (
+              <GraphSettings graph={graph} onChange={setGraph} />
+            )}
             <button onClick={() => (activeFile.dim === '3d' ? setView3d(DEFAULT_VIEW_3D) : setView(DEFAULT_VIEW))} title="表示範囲を初期状態に戻す">
               ⟲ 原点に戻す
             </button>
           </div>
+          {exportLockHint && hasActiveExport && (
+            <div className="graph-export-hint" role="status" aria-live="polite">
+              <span>export で視点制御中</span>
+              <button type="button" onClick={() => setAllExportsEnabled(false)}>
+                すべてオフ
+              </button>
+            </div>
+          )}
         </div>
         <PlayBar
           playing={playing}
@@ -1206,6 +1331,22 @@ export function App() {
               />
             ) : undefined
           }
+          footer={
+            activeFile.name !== PRELUDE ? (
+              <ExportBar
+                dim={activeFile.dim === '3d' ? '3d' : '2d'}
+                exports={activeFile.exports ?? []}
+                candidates={program.exportCandidates}
+                words={program.words}
+                errors={program.exportErrors}
+                readOnly={snap !== null}
+                onUpsert={upsertExport}
+                onRemove={removeExport}
+                onToggle={toggleExport}
+                onToggleAll={setAllExportsEnabled}
+              />
+            ) : undefined
+          }
           onChange={(id, latex) => updateRows((rs) => rs.map((r) => (r.id === id ? { ...r, latex } : r)))}
           onReplaceAll={(updates) =>
             updateRows((rs) => rs.map((r) => (updates.has(r.id) ? { ...r, latex: updates.get(r.id)! } : r)))
@@ -1317,7 +1458,7 @@ export function App() {
       step={step}
       graph={graph}
       cursor={activeFile.dim === '3d' ? null : hoverCoord}
-      viewScale={shownView.scale}
+      viewScale={effectiveView.scale}
       onExport={() => setExporting('image')}
     />
     </div>
@@ -1347,6 +1488,7 @@ function projectSig(name: string, files: SourceFile[], graph: GraphStyle): strin
     files: files.map((f) => ({
       name: f.name,
       imports: f.imports ?? [],
+      exports: f.exports ?? [],
       rows: f.rows.map(({ id: _, ...r }) => r),
     })),
     graph,

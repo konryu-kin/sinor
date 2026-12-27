@@ -1,11 +1,21 @@
 // プロジェクト（ファイルの一覧・表示範囲・作業履歴）の保存・読み込み。
 // ブラウザの localStorage に自動保存し、.photon.json として書き出し・読み込みもできる。
 
-import { PRELUDE, ROW_INTERPRETS, type Row, type RowInterpret, type RowSlider, type SourceFile } from './engine/program';
+import {
+  PRELUDE,
+  ROW_INTERPRETS,
+  type ExportBinding,
+  type ExportTarget,
+  type Row,
+  type RowInterpret,
+  type RowSlider,
+  type SourceFile,
+} from './engine/program';
 import { DEFAULT_VIEW, type View } from './engine/renderer';
 import { DEFAULT_GRAPH_STYLE, sanitizeGraphStyle, sanitizeStyle, type GraphStyle } from './engine/style';
 import { buildZip, readZip } from './exporters';
 import { extFromMime, type MediaAsset } from './media';
+import { sanitizeView3D } from './space/geometry';
 
 // タイムラプス用の作業記録。その時点の、表示していたファイルの全行
 export interface Snapshot {
@@ -333,22 +343,36 @@ export function parseProject(text: string, fileName?: string): Project {
     };
   }
 
-  const validView3d = (v: unknown) => {
-    if (!v || typeof v !== 'object') return undefined;
-    const o = v as { yaw?: unknown; pitch?: unknown; range?: unknown };
-    return typeof o.yaw === 'number' &&
-      typeof o.pitch === 'number' &&
-      typeof o.range === 'number' &&
-      Number.isFinite(o.yaw) &&
-      Number.isFinite(o.pitch) &&
-      Number.isFinite(o.range) &&
-      o.range > 0
-      ? { yaw: o.yaw, pitch: o.pitch, range: o.range }
-      : undefined;
+  const VALID_EXPORT_TARGETS = new Set<ExportTarget>(['camPos', 'camTarget', 'camFov', 'viewRange', 'viewCenter', 'viewScale']);
+  const sanitizeExports = (raw: unknown): ExportBinding[] => {
+    if (!Array.isArray(raw)) return [];
+    const seen = new Set<ExportTarget>();
+    const out: ExportBinding[] = [];
+    for (const item of raw) {
+      if (!item || typeof item !== 'object') continue;
+      const o = item as Partial<ExportBinding>;
+      if (typeof o.target !== 'string' || !VALID_EXPORT_TARGETS.has(o.target as ExportTarget)) continue;
+      const target = o.target as ExportTarget;
+      if (seen.has(target)) continue;
+      const varName = typeof o.varName === 'string' ? o.varName.trim() : '';
+      if (!varName) continue;
+      seen.add(target);
+      out.push(o.enabled === false ? { target, varName, enabled: false } : { target, varName });
+    }
+    return out;
   };
   const files: SourceFile[] = data.files.map(
     (
-      f: { name?: unknown; rows?: unknown; imports?: unknown; renderImports?: unknown; dim?: unknown; view?: unknown; view3d?: unknown },
+      f: {
+        name?: unknown;
+        rows?: unknown;
+        imports?: unknown;
+        renderImports?: unknown;
+        exports?: unknown;
+        dim?: unknown;
+        view?: unknown;
+        view3d?: unknown;
+      },
       i: number,
     ) => {
       const imps = Array.isArray(f.imports)
@@ -357,13 +381,15 @@ export function parseProject(text: string, fileName?: string): Project {
       const renderImps = Array.isArray(f.renderImports)
         ? [...new Set(f.renderImports.map((s) => sanitizeName(String(s))).filter((s) => s && s !== PRELUDE))]
         : [];
+      const exps = sanitizeExports(f.exports);
       const fv = validView(f.view);
-      const fv3 = validView3d(f.view3d);
+      const fv3 = sanitizeView3D(f.view3d);
       return {
         name: sanitizeName(String(f.name ?? `file${i + 1}`)) || `file${i + 1}`,
         rows: parseRows(f.rows),
         ...(imps.length > 0 ? { imports: imps } : {}),
         ...(renderImps.length > 0 ? { renderImports: renderImps } : {}),
+        ...(exps.length > 0 ? { exports: exps } : {}),
         ...(f.dim === '3d' ? { dim: '3d' as const } : {}),
         ...(fv ? { view: fv } : {}),
         ...(fv3 ? { view3d: fv3 } : {}),

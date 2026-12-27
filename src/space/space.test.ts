@@ -1,10 +1,22 @@
 import { describe, expect, it } from 'vitest';
-import { buildProgram, type Program, type Row } from '../engine/program';
-import { curvePolylines, eyeOf, project, surfaceMesh, tickStep, viewProjection } from './geometry';
-import { buildScene } from './scene';
+import { buildProgram, parseExportVarName, type ExportBinding, type Program, type Row } from '../engine/program';
+import { parseProject } from '../project';
+import {
+  curvePolylines,
+  eyeOf,
+  parametricSurfaceMesh,
+  project,
+  sanitizeView3D,
+  surfaceMesh,
+  tickStep,
+  viewProjection,
+} from './geometry';
+import { buildScene, evalCameraOverride } from './scene';
 
 const rows = (...latex: string[]): Row[] => latex.map((l, i) => ({ id: String(i), latex: l, color: '#ff0000' }));
 const build3d = (...latex: string[]): Program => buildProgram([{ name: 'main', rows: rows(...latex) }], 'main', { space: true });
+const build3dWithExports = (exports: ExportBinding[], ...latex: string[]): Program =>
+  buildProgram([{ name: 'main', rows: rows(...latex), exports }], 'main', { space: true });
 const last = (p: Program, n: number) => p.results.get(String(n - 1))!;
 
 describe('3次元のプログラム', () => {
@@ -20,7 +32,7 @@ describe('3次元のプログラム', () => {
   it('点と空間曲線', () => {
     const p = build3d('P=\\left(1,2,3\\right)', '\\left(\\cos s,\\sin s,s\\right)\\operatorname{for}0\\le s\\le2\\pi');
     expect(p.plots.map((q) => q.kind)).toEqual(['point', 'parametric']);
-    expect(last(p, 2)).toEqual({ status: 'plot', message: '空間曲線（0 ≤ s ≤ 2π）' });
+    expect(last(p, 2)).toMatchObject({ status: 'plot', message: '空間曲線（0 ≤ s ≤ 2π）', visual: 'line' });
     // 点列は全部の点を描く
     const q = build3d('P_{n}=\\left(0,0,0\\right),\\left(1,1,1\\right)');
     expect(q.plots.map((r) => r.kind)).toEqual(['point', 'point']);
@@ -86,5 +98,163 @@ describe('3次元の幾何', () => {
     expect(scene.surfaces.length).toBe(1);
     expect(scene.points[0].p).toEqual([0.2, 0.4, 0.6]);
     expect(scene.lines.length).toBe(1);
+  });
+
+  it('x = f(y, z) と y = f(x, z) の曲面と for 条件クリップ', () => {
+    const p = build3d('x=y^{2}+z^{2}', 'y=\\sin\\left(x\\right)\\operatorname{for}x^{2}+z^{2}\\le4');
+    expect(p.plots.map((q) => (q.kind === 'surface' ? q.axis : q.kind))).toEqual(['x', 'y']);
+    const { scene } = buildScene(p, { range: 5, t: 0, resolution: 8, clip: false });
+    expect(scene.surfaces.length).toBe(2);
+    // clip: false だと span=2.5 の広いグリッドでサンプルされる（axis='x' は fn(NaN, y, [z])）
+    const unclipped = surfaceMesh((_x, y, a) => y + a[0], 1, 4, 'x', 2.5);
+    expect(Math.max(...Array.from(unclipped.positions))).toBeGreaterThan(2);
+  });
+
+  it('2変数媒介変数曲面 (x, y, z) for u, v', () => {
+    const p = build3d('\\left(\\cos u\\sin v,\\sin u\\sin v,\\cos v\\right)\\operatorname{for}0\\le u\\le2\\pi,0\\le v\\le\\pi');
+    expect(p.plots.map((q) => q.kind)).toEqual(['parametric-surface']);
+    expect(last(p, 1)).toMatchObject({ status: 'plot', message: '媒介変数曲面（u, v）' });
+    const { scene } = buildScene(p, { range: 2, t: 0, resolution: 10 });
+    expect(scene.surfaces.length).toBe(1);
+    expect(scene.surfaces[0].mesh.indices.length).toBeGreaterThan(0);
+
+    const m = parametricSurfaceMesh(
+      [(_x, _y, a) => a[0], (_x, _y, a) => a[1], () => 0],
+      [
+        { loFn: () => -1, hiFn: () => 1 },
+        { loFn: () => -1, hiFn: () => 1 },
+      ],
+      1,
+      4,
+      4,
+    );
+    expect(m.indices.length).toBe(16 * 6);
+    // 平面 z = 0 の法線は (0, 0, ±1)
+    expect(Math.abs(m.normals[2])).toBeCloseTo(1);
+  });
+
+  it('3D 大量点群 (for k = 1, ..., 100)', () => {
+    const p = build3d('\\left(\\cos k,\\sin k,k/50\\right)\\operatorname{for}k=1,2,\\ldots,100');
+    expect(p.plots.map((q) => q.kind)).toEqual(['point-cloud']);
+    const { scene } = buildScene(p, { range: 5, t: 0 });
+    expect(scene.pointClouds?.length).toBe(1);
+    expect(scene.pointClouds?.[0].count).toBe(100);
+  });
+
+  it('平行投影と注視点パン', () => {
+    const view = { yaw: 0, pitch: 0.3, range: 5, target: [1, 2, 0] as [number, number, number], ortho: true };
+    // target が正規化座標 (0.2, 0.4, 0) で画面中央に写る
+    const s = project(viewProjection(view, 1.5), [0.2, 0.4, 0], 300, 200)!;
+    expect(s[0]).toBeCloseTo(150);
+    expect(s[1]).toBeCloseTo(100);
+  });
+});
+
+describe('export 欄（カメラ・表示範囲の変数バインディング）', () => {
+  it('3D の camPos / camTarget / camFov / viewRange を評価し、t 依存なら animated にする', () => {
+    const p = build3dWithExports(
+      [
+        { target: 'camPos', varName: 'C' },
+        { target: 'camTarget', varName: 'T' },
+        { target: 'camFov', varName: 'f' },
+        { target: 'viewRange', varName: 'R' },
+      ],
+      'C=\\left(10\\cos t,10\\sin t,5\\right)',
+      'T=\\left(0,0,1\\right)',
+      'f=\\frac{\\pi}{3}',
+      'R=5',
+    );
+    expect(p.exportErrors.size).toBe(0);
+    expect(p.animated).toBe(true);
+    const ov = evalCameraOverride(p, 0)!;
+    expect(ov.range).toBe(5);
+    expect(ov.fov).toBeCloseTo(Math.PI / 3);
+    // evalCameraOverride はワールド座標を返し、eyeOf / targetOf が range で正規化する
+    expect(ov.eye).toEqual([10, 0, 5]);
+    expect(ov.target).toEqual([0, 0, 1]);
+    const normEye = eyeOf({ yaw: 0, pitch: 0, range: 5 }, ov);
+    expect(normEye[0]).toBeCloseTo(2);
+    expect(normEye[1]).toBeCloseTo(0);
+    expect(normEye[2]).toBeCloseTo(1);
+  });
+
+  it('無効化された export は無視され、型違い・未定義変数はエラーを返す', () => {
+    const p = build3dWithExports(
+      [
+        { target: 'camPos', varName: 'a' },
+        { target: 'viewRange', varName: 'missing' },
+        { target: 'camFov', varName: 'f', enabled: false },
+      ],
+      'a=3',
+      'f=1',
+    );
+    expect(p.exportErrors.has('camPos')).toBe(true);
+    expect(p.exportErrors.has('viewRange')).toBe(true);
+    expect(p.exportFns.has('camFov')).toBe(false);
+  });
+
+  it('parseExportVarName は単一の変数名のみ許可し、式や数値を拒否する', () => {
+    expect(parseExportVarName('C')).toBe('C');
+    expect(parseExportVarName('\\phi')).toBe('phi');
+    expect(parseExportVarName('p_{1}')).toBe('p_{1}');
+    expect(parseExportVarName('p_{cam}')).toBe('p_{cam}');
+    expect(parseExportVarName('p_{\\mathrm{cam}}')).toBe('p_{cam}');
+    expect(parseExportVarName('\\mathrm{cam}')).toBe('cam');
+    expect(parseExportVarName('\\operatorname{cam}')).toBe('cam');
+    expect(parseExportVarName('a+b')).toBeNull();
+    expect(parseExportVarName('123')).toBeNull();
+    expect(parseExportVarName('f\\left(x\\right)')).toBeNull();
+    expect(parseExportVarName('')).toBeNull();
+  });
+
+  it('2D の viewCenter / viewScale バインディングとプロジェクト保存・復元', () => {
+    const p2 = buildProgram(
+      [
+        {
+          name: 'main',
+          rows: rows('P=\\left(2,-3\\right)', 's=80'),
+          exports: [
+            { target: 'viewCenter', varName: 'P' },
+            { target: 'viewScale', varName: 's' },
+          ],
+        },
+      ],
+      'main',
+    );
+    expect(p2.exportErrors.size).toBe(0);
+    expect(p2.exportFns.get('viewCenter')?.map((fn) => fn(0, 0, []))).toEqual([2, -3]);
+    expect(p2.exportFns.get('viewScale')?.[0](0, 0, [])).toBe(80);
+
+    const parsed = parseProject(
+      JSON.stringify({
+        format: 'photon',
+        version: 2,
+        name: 'test3d',
+        active: 'main',
+        view: { cx: 0, cy: 0, scale: 50 },
+        files: [
+          {
+            name: 'main',
+            dim: '3d',
+            rows: [],
+            exports: [{ target: 'camPos', varName: 'C' }, { target: 'camFov', varName: 'f', enabled: false }],
+            view3d: { yaw: 1, pitch: 0.5, range: 8, target: [1, 2, 3], ortho: true, clip: false, showBox: false },
+          },
+        ],
+      }),
+    );
+    expect(parsed.files[0].exports).toEqual([
+      { target: 'camPos', varName: 'C' },
+      { target: 'camFov', varName: 'f', enabled: false },
+    ]);
+    expect(sanitizeView3D(parsed.files[0].view3d)).toMatchObject({
+      yaw: 1,
+      pitch: 0.5,
+      range: 8,
+      target: [1, 2, 3],
+      ortho: true,
+      clip: false,
+      showBox: false,
+    });
   });
 });

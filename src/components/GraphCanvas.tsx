@@ -28,6 +28,8 @@ interface Props {
   snapshotRef: RefObject<SnapshotFn | null>;
   onStats: (s: RenderStats, size: { w: number; h: number }) => void;
   onHoverCoord?: (coord: { x: number; y: number } | null) => void;
+  // export で拡大率が固定されているときはホイール操作を無視する
+  lockScale?: boolean;
 }
 
 // Worker で描けるか（OffscreenCanvas から画像を取り出せる必要がある）
@@ -50,7 +52,7 @@ interface Frame {
 }
 
 export function GraphCanvas(props: Props) {
-  const { view, view3d, onViewChange, program, source, mediaEntries, step, dark, mode, t, graph, canvasRef, snapshotRef, onStats, onHoverCoord } = props;
+  const { view, view3d, onViewChange, program, source, mediaEntries, step, dark, mode, t, graph, canvasRef, snapshotRef, onStats, onHoverCoord, lockScale } = props;
   const wrap = useRef<HTMLDivElement>(null);
   const canvas = canvasRef;
   const [size, setSize] = useState({ w: 0, h: 0 });
@@ -303,10 +305,13 @@ export function GraphCanvas(props: Props) {
   // ---- 操作 ----
 
   // ホイールでズーム（カーソル位置を中心に）。preventDefault するため passive: false で登録する
+  const lockScaleRef = useRef(lockScale);
+  lockScaleRef.current = lockScale;
   useEffect(() => {
     const el = canvas.current!;
     const onWheel = (e: WheelEvent) => {
       e.preventDefault();
+      if (lockScaleRef.current) return;
       const rect = el.getBoundingClientRect();
       const mx = e.clientX - rect.left - rect.width / 2;
       const my = e.clientY - rect.top - rect.height / 2;
@@ -340,7 +345,8 @@ export function GraphCanvas(props: Props) {
     const dx = e.clientX - drag.current.x;
     const dy = e.clientY - drag.current.y;
     drag.current = { x: e.clientX, y: e.clientY };
-    onViewChange((v) => ({ ...v, cx: v.cx - dx / v.scale, cy: v.cy + dy / v.scale }));
+    const effScale = latest.current.view.scale;
+    onViewChange((v) => ({ ...v, cx: v.cx - dx / effScale, cy: v.cy + dy / effScale }));
   };
   const onPointerUp = () => {
     drag.current = null;
