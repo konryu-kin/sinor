@@ -15,6 +15,7 @@ import { BUILTINS, CONSTANTS } from './builtins';
 import { cadd, cdiv, cmul, COMPLEX_COST, COMPLEX_FNS, COMPLEX_TO_REAL, cpow, csub, type C } from './complex';
 import * as iv from './interval';
 import type { Iv } from './interval';
+import type { ExternalSampler } from './samplers';
 
 export type Evaluator = (x: number, y: number, a: number[]) => number;
 export type IvEvaluator = (x: Iv, y: Iv, a: Iv[]) => Iv;
@@ -137,6 +138,8 @@ export interface FnDef {
   length?: number;
   // 列の定義の左辺に書いた添字の名前（一般項の行がないときの表示用）
   subNames?: string[];
+  // 外部サンプラー（別タブ出力・画像・音声・動画）
+  external?: ExternalSampler;
 }
 
 export interface VarDef {
@@ -282,6 +285,7 @@ export class Compiler {
           const f = this.fns.get(key);
           if (f && !seen.has(key)) {
             seen.add(key);
+            if (f.external?.animated) out.add('t');
             if (f.general) walkBody(f.general);
             f.cases.forEach(walkBody);
           } else if (!f && !n.sub) {
@@ -316,6 +320,7 @@ export class Compiler {
 
   // 関数が引数だけで値が決まる（x, y, t に依存しない）か
   private isPure(def: FnDef): boolean {
+    if (def.external) return false;
     const bodies = [...(def.general ? [def.general] : []), ...def.cases];
     return bodies.every((b) => this.dependencies(b.body, b.params).size === 0);
   }
@@ -418,6 +423,10 @@ export class Compiler {
     if (cached !== undefined) return cached;
     if (stack.has(sig)) return null;
     const def = this.fns.get(key)!;
+    if (def.external) {
+      this.shapeCache.set(sig, def.external.returnDim);
+      return def.external.returnDim;
+    }
     const inner = new Set([...stack, sig]);
     const bodies = [...(def.general ? [def.general] : []), ...def.cases];
     const dims = bodies
@@ -532,6 +541,19 @@ export class Compiler {
       return existing;
     }
     const def = this.fns.get(key)!;
+    if (def.external) {
+      const ext = def.external;
+      const e: Entry<Evaluator> = {
+        impls: Array.from({ length: ext.returnDim }, (_, comp): Evaluator => (_x, _y, a) => ext.evalComp(comp, a)),
+        dim: ext.returnDim,
+        cost: 4,
+        compiling: false,
+        recursive: false,
+        complex: false,
+      };
+      this.entries.set(sig, e);
+      return e;
+    }
     const shape = this.fnShape(key, argDims);
     if (shape === null) throw new CompileError(`${displayName(def)} は止まる場合（初期値や条件分岐の枝）がないため、値の形が決まりません`);
     const complex = shape === COMPLEX;
@@ -1280,6 +1302,20 @@ export class Compiler {
       return existing;
     }
     const def = this.fns.get(key)!;
+    if (def.external) {
+      const ext = def.external;
+      const box = iv.range(ext.kind === 'wave1d' ? -1 : 0, 1);
+      const e: Entry<IvEvaluator> = {
+        impls: Array.from({ length: ext.returnDim }, (): IvEvaluator => () => box),
+        dim: ext.returnDim,
+        cost: 4,
+        compiling: false,
+        recursive: false,
+        complex: false,
+      };
+      this.ivEntries.set(sig, e);
+      return e;
+    }
     const shape = this.fnShape(key, argDims) ?? 1;
     const complex = shape === COMPLEX;
     const dim = slots(shape);

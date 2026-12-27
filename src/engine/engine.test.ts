@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { clock } from './compiler';
+import { definedWords } from './parser';
 import { judge, marchingSquares, render, stitch } from './renderer';
 import { DEFAULT_GRAPH_STYLE, DEFAULT_STYLE, sanitizeGraphStyle, sanitizeStyle } from './style';
 import { buildProgram, type Program, type Row, type SourceFile, type Value } from './program';
@@ -762,10 +763,13 @@ describe('時間・音・解釈の切り替え', () => {
       'main',
     );
     expect(p.tones.length).toBe(4);
-    expect(p.tones[0].freq(NaN, NaN, [])).toBe(440);
-    expect(p.tones[0].amp(NaN, NaN, [])).toBe(0.5);
-    expect(p.tones[3].freq(NaN, NaN, [])).toBe(660);
-    expect(p.tones[3].amp(NaN, NaN, [])).toBeCloseTo(0.1);
+    const t0 = p.tones[0];
+    const t3 = p.tones[3];
+    if (t0.kind === 'wave' || t3.kind === 'wave') throw new Error('unexpected wave tone');
+    expect(t0.freq(NaN, NaN, [])).toBe(440);
+    expect(t0.amp(NaN, NaN, [])).toBe(0.5);
+    expect(t3.freq(NaN, NaN, [])).toBe(660);
+    expect(t3.amp(NaN, NaN, [])).toBeCloseTo(0.1);
   });
 
   it('x, y を含まない定数や t の式も、解釈で色として描ける', () => {
@@ -864,7 +868,7 @@ describe('ドキュメントの例', () => {
       ],
       'main',
     );
-    expect(p.tones.map((t) => Math.round(t.freq(NaN, NaN, [])))).toEqual([262, 330, 392]);
+    expect(p.tones.map((t) => (t.kind === 'wave' ? NaN : Math.round(t.freq(NaN, NaN, []))))).toEqual([262, 330, 392]);
   });
 
   it('n > m から始めた仕様の例は再帰エラーになる', () => {
@@ -1120,5 +1124,22 @@ describe('合成モード (blend)', () => {
     if (pr3.kind === 'parametric-region') {
       expect(pr3.ranges.length).toBe(3);
     }
+  });
+
+  it('\\rm や分割された \\mathrm{media}223\\mathrm{AMSpec} のような数字入り名前を 1 つの識別子として認識する', () => {
+    const p = build(
+      '\\mathrm{media}223\\mathrm{AMSpec}(u)=u+1',
+      '{\\rm file2}(u)=2u',
+      '\\rm song3(u)=3u',
+      '\\mathrm{media}223\\mathrm{AMSpec}(10)+{\\rm file2}(5)+\\mathrm{song}3(2)',
+    );
+    expect(p.results.get('3')).toMatchObject({ status: 'value', values: [27] });
+    expect(definedWords('\\mathrm{media}223\\mathrm{AMSpec}(t,f)+{\\rm file2}(x,y)')).toEqual([
+      'media223AMSpec',
+      'file2',
+    ]);
+    // \mathrm{for} 20 \le f のようなキーワード直後の数字は結合しない
+    const pFor = build('(f, 0.5)\\mathrm{for}20\\le f\\le 100');
+    expect(pFor.results.get('0')?.status).not.toBe('error');
   });
 });

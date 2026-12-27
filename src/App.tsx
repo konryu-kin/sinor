@@ -11,6 +11,8 @@ import { StatusBar } from './components/StatusBar';
 import { Splitter } from './components/Splitter';
 import { Timelapse } from './components/Timelapse';
 import { ToneEngine } from './engine/audio';
+import { DEFAULT_VIEW_3D, type View3D } from './space/geometry';
+import { SpaceCanvas } from './space/SpaceCanvas';
 import { clock, DEFAULT_MAX_DEPTH } from './engine/compiler';
 import { buildProgram, folderOf, PRELUDE, type Row, type SourceFile } from './engine/program';
 import { DEFAULT_VIEW, type RenderStats, type View } from './engine/renderer';
@@ -30,14 +32,26 @@ import {
   newId,
   PALETTE,
   parseClipboardRows,
-  parseProject,
   PRELUDE_ROWS,
+  readProjectFile,
   sanitizeName,
   saveProject,
   serializeClipboardRows,
   type Snapshot,
   type TimeEndMode,
 } from './project';
+import {
+  clearMediaBlobs,
+  decodeMediaAsset,
+  deleteMediaBlob,
+  entriesToSamplers,
+  loadMediaBlob,
+  mediaNameFromFile,
+  saveMediaBlob,
+  type DecodedMediaEntry,
+  type MediaAsset,
+  type MediaKind,
+} from './media';
 
 const initial = loadProject();
 
@@ -47,7 +61,15 @@ export function App() {
   const [active, setActive] = useState(initial.active);
   // 標準ライブラリは普段タブに出さず、＋ メニューから開いたときだけ表示する（裏では常に読み込む）
   const [showPrelude, setShowPrelude] = useState(initial.active === PRELUDE);
-  const [view, setView] = useState<View>(initial.view);
+  const [view, setView] = useState<View>(() => {
+    const f = initial.files.find((x) => x.name === initial.active);
+    return f?.view ?? initial.view;
+  });
+  const [view3d, setView3d] = useState<View3D>(() => {
+    const f = initial.files.find((x) => x.name === initial.active);
+    return f?.view3d ?? DEFAULT_VIEW_3D;
+  });
+  const [errors3d, setErrors3d] = useState<Map<string, string>>(() => new Map());
   const [history, setHistory] = useState<Snapshot[]>(initial.history);
   const [graph, setGraph] = useState<GraphStyle>(initial.graph);
   const [step, setStep] = useState(1);
@@ -59,6 +81,34 @@ export function App() {
   const [t, setT] = useState(0);
   const [tMax, setTMax] = useState(initial.tMax);
   const [tEnd, setTEnd] = useState<TimeEndMode>(initial.tEnd);
+  const [media, setMedia] = useState<MediaAsset[]>(() => initial.media ?? []);
+  const [mediaEntries, setMediaEntries] = useState<DecodedMediaEntry[]>([]);
+  const mediaBlobsRef = useRef<Map<string, Uint8Array>>(new Map());
+  // 起動時に IndexedDB から保存済みメディアのバイナリを読み出してデコードする
+  useEffect(() => {
+    const assets = initial.media ?? [];
+    if (assets.length === 0) return;
+    let cancelled = false;
+    (async () => {
+      const decoded: DecodedMediaEntry[] = [];
+      for (const a of assets) {
+        const bytes = await loadMediaBlob(a.id);
+        if (!bytes || cancelled) continue;
+        mediaBlobsRef.current.set(a.id, bytes);
+        try {
+          const { entries } = await decodeMediaAsset(a, bytes);
+          decoded.push(...entries);
+        } catch {
+          // 壊れたメディアは無視
+        }
+      }
+      if (!cancelled && decoded.length > 0) setMediaEntries(decoded);
+    })();
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   const tMaxRef = useRef(tMax);
   tMaxRef.current = tMax;
   const tEndRef = useRef(tEnd);
@@ -157,18 +207,60 @@ export function App() {
 
   // 式の元データ。描画用の Web Worker にも同じものを送って、Worker 側でもプログラムを組み立てる
   const source = useMemo(
-    () => ({ files: shownFiles, active: shownActive, options: { maxDepth, tolerance } }),
-    [shownFiles, shownActive, maxDepth, tolerance],
+    () => ({ files: shownFiles, active: shownActive, options: { maxDepth, tolerance, space: activeFile.dim === '3d' } }),
+    [shownFiles, shownActive, maxDepth, tolerance, activeFile.dim],
   );
-  const program = useMemo(() => buildProgram(source.files, source.active, source.options), [source]);
+  const mediaSamplers = useMemo(() => (mediaEntries.length > 0 ? entriesToSamplers(mediaEntries) : undefined), [mediaEntries]);
+  const program = useMemo(
+    () => buildProgram(source.files, source.active, { ...source.options, samplers: mediaSamplers }),
+    [source, mediaSamplers],
+  );
   const programRef = useRef(program);
   programRef.current = program;
 
   // 少し間をおいて自動保存
   useEffect(() => {
-    const id = setTimeout(() => saveProject({ format: 'photon', version: 2, name, files, active, view, history, graph, tMax, tEnd }), 300);
+    const id = setTimeout(
+      () => saveProject({ format: 'photon', version: 2, name, files, active, view, history, graph, tMax, tEnd, ...(media.length > 0 ? { media } : {}) }),
+      300,
+    );
     return () => clearTimeout(id);
-  }, [name, files, active, view, history, graph, tMax, tEnd]);
+  }, [name, files, active, view, history, graph, tMax, tEnd, media]);
+
+  // 視点移動が落ち着いたら現在のタブに視点を保存（出力インポート時にタブ固有の視点で固定描画するため）
+  useEffect(() => {
+    const id = setTimeout(() => {
+      setFiles((fs) =>
+        fs.map((f) => {
+          if (f.name !== active) return f;
+          if (f.dim === '3d') {
+            if (f.view3d && f.view3d.yaw === view3d.yaw && f.view3d.pitch === view3d.pitch && f.view3d.range === view3d.range) return f;
+            return { ...f, view3d };
+          }
+          if (f.view && f.view.cx === view.cx && f.view.cy === view.cy && f.view.scale === view.scale) return f;
+          return { ...f, view };
+        }),
+      );
+    }, 250);
+    return () => clearTimeout(id);
+  }, [active, view, view3d]);
+
+  const selectFile = (nextName: string) => {
+    if (nextName === active) return;
+    // 切り替える前に今のタブの視点を即座に保存し、移動先タブの視点を復元する
+    setFiles((fs) =>
+      fs.map((f) =>
+        f.name === active ? (f.dim === '3d' ? { ...f, view3d } : { ...f, view }) : f,
+      ),
+    );
+    const target = files.find((f) => f.name === nextName);
+    if (target) {
+      if (target.dim === '3d') setView3d(target.view3d ?? DEFAULT_VIEW_3D);
+      else setView(target.view ?? DEFAULT_VIEW);
+    }
+    setActive(nextName);
+    setFocusId(null);
+  };
 
   // タブの題名にもプロジェクトの名前を出す
   useEffect(() => {
@@ -240,7 +332,7 @@ export function App() {
       tRef.current = tt;
       clock.t = tt;
       setT(tt);
-      audio.current!.update(programRef.current.tones);
+      audio.current!.update(programRef.current.tones, tt, layoutRef.current.speed);
       raf = requestAnimationFrame(tick);
     };
     raf = requestAnimationFrame(tick);
@@ -609,7 +701,13 @@ export function App() {
       fs.map((f) => {
         const nextName = f.name === old ? name : f.name;
         const nextImports = f.imports?.map((imp) => (imp === old ? name : imp));
-        return { ...f, name: nextName, ...(nextImports ? { imports: nextImports } : {}) };
+        const nextRenderImports = f.renderImports?.map((imp) => (imp === old ? name : imp));
+        return {
+          ...f,
+          name: nextName,
+          ...(nextImports ? { imports: nextImports } : {}),
+          ...(nextRenderImports ? { renderImports: nextRenderImports } : {}),
+        };
       }),
     );
     if (active === old) setActive(name);
@@ -636,9 +734,16 @@ export function App() {
     const rest = files
       .filter((f) => f.name !== name)
       .map((f) => {
-        if (!f.imports?.includes(name)) return f;
-        const next = f.imports.filter((imp) => imp !== name);
-        return { ...f, imports: next.length > 0 ? next : undefined };
+        const hasImp = f.imports?.includes(name);
+        const hasRenderImp = f.renderImports?.includes(name);
+        if (!hasImp && !hasRenderImp) return f;
+        const nextImps = f.imports?.filter((imp) => imp !== name);
+        const nextRenderImps = f.renderImports?.filter((imp) => imp !== name);
+        return {
+          ...f,
+          imports: nextImps && nextImps.length > 0 ? nextImps : undefined,
+          renderImports: nextRenderImps && nextRenderImps.length > 0 ? nextRenderImps : undefined,
+        };
       });
     setFiles(rest);
     const next = rest.find((f) => f.name !== PRELUDE) ?? rest[0];
@@ -666,19 +771,112 @@ export function App() {
     );
   };
 
+  const addRenderImport = (target: string) => {
+    setFiles((fs) =>
+      fs.map((f) => {
+        if (f.name !== activeFile.name) return f;
+        const cur = f.renderImports ?? [];
+        if (cur.includes(target)) return f;
+        return { ...f, renderImports: [...cur, target] };
+      }),
+    );
+  };
+
+  const removeRenderImport = (target: string) => {
+    setFiles((fs) =>
+      fs.map((f) => {
+        if (f.name !== activeFile.name || !f.renderImports) return f;
+        const next = f.renderImports.filter((imp) => imp !== target);
+        return { ...f, renderImports: next.length > 0 ? next : undefined };
+      }),
+    );
+  };
+
+  const toggleTabDim = (tabName: string) => {
+    setFiles((fs) =>
+      fs.map((f) =>
+        f.name === tabName ? { ...f, dim: f.dim === '3d' ? undefined : ('3d' as const) } : f,
+      ),
+    );
+  };
+
   const resetPrelude = () => {
     if (!confirm('標準ライブラリを初期状態に戻しますか？（書き換えた内容は消えます）')) return;
     setFiles((fs) => fs.map((f) => (f.name === PRELUDE ? { ...f, rows: PRELUDE_ROWS() } : f)));
   };
 
+  const addMediaFile = async (file: File) => {
+    try {
+      const mime = file.type || 'application/octet-stream';
+      const kind: MediaKind = mime.startsWith('audio/')
+        ? 'audio'
+        : mime.startsWith('video/')
+          ? 'video'
+          : 'image';
+      const used = new Set(media.map((m) => m.name));
+      const fnName = mediaNameFromFile(file.name, used);
+      const id = newId();
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      const draft: MediaAsset = { id, name: fnName, kind, mime, fileName: file.name, size: bytes.length };
+      flashToast(`${file.name} を読み込み中…`);
+      const { entries, meta } = await decodeMediaAsset(draft, bytes);
+      const asset: MediaAsset = { ...draft, ...meta };
+      mediaBlobsRef.current.set(id, bytes);
+      await saveMediaBlob(id, bytes);
+      setMedia((prev) => [...prev, asset]);
+      setMediaEntries((prev) => [...prev, ...entries]);
+      const sig = kind === 'audio' ? `${fnName}(t) / ${fnName}Spec(t,f)` : kind === 'video' ? `${fnName}(x,y,t)` : `${fnName}(x,y)`;
+      flashToast(`${sig} を追加しました`);
+    } catch (e) {
+      alert(`メディアを読み込めませんでした: ${e instanceof Error ? e.message : e}`);
+    }
+  };
+
+  const removeMedia = (id: string) => {
+    setMedia((prev) => prev.filter((m) => m.id !== id));
+    setMediaEntries((prev) => prev.filter((e) => !e.id.startsWith(`media:${id}`)));
+    mediaBlobsRef.current.delete(id);
+    deleteMediaBlob(id);
+  };
+
+  const renameMedia = (id: string) => {
+    const cur = media.find((m) => m.id === id);
+    if (!cur) return;
+    const raw = prompt('メディアの関数名（英数字・先頭は英字）', cur.name);
+    if (raw === null) return;
+    const next = sanitizeName(raw);
+    if (!next || /^[0-9]/.test(next)) {
+      alert('先頭が英字の英数字で入力してください');
+      return;
+    }
+    if (next === cur.name) return;
+    if (media.some((m) => m.id !== id && m.name === next)) {
+      alert(`"${next}" はすでに使われています`);
+      return;
+    }
+    setMedia((prev) => prev.map((m) => (m.id === id ? { ...m, name: next } : m)));
+    setMediaEntries((prev) =>
+      prev.map((e) => {
+        if (e.id === `media:${id}` || e.id === `media:${id}:wave`) return { ...e, name: next };
+        if (e.id === `media:${id}:spec`) return { ...e, name: `${next}Spec` };
+        return e;
+      }),
+    );
+    const sig = cur.kind === 'audio' ? `${next}(t) / ${next}Spec(t,f)` : cur.kind === 'video' ? `${next}(x,y,t)` : `${next}(x,y)`;
+    flashToast(`関数名を ${sig} に変更しました`);
+  };
+
   const saveFile = () => {
-    downloadProject({ format: 'photon', version: 2, name, files, active, view, history, graph, tMax, tEnd });
+    downloadProject(
+      { format: 'photon', version: 2, name, files, active, view, history, graph, tMax, tEnd, ...(media.length > 0 ? { media } : {}) },
+      mediaBlobsRef.current,
+    );
     markSaved(currentSig);
   };
 
   const importFile = async (file: File) => {
     try {
-      const p = parseProject(await file.text(), file.name);
+      const { project: p, blobs } = await readProjectFile(file);
       setName(p.name);
       setFiles(p.files);
       setActive(p.active);
@@ -687,10 +885,28 @@ export function App() {
       setGraph(p.graph);
       setTMax(p.tMax);
       setTEnd(p.tEnd);
+      setMedia(p.media ?? []);
       setTime(0);
       setShowPrelude(p.active === PRELUDE);
       setTimelapse(null);
       markSaved(projectSig(p.name, p.files, p.graph));
+      // 前のプロジェクトのメディアを IndexedDB から消去してから、新しい ZIP のメディアを保存＆デコード
+      mediaBlobsRef.current.clear();
+      await clearMediaBlobs();
+      const decoded: DecodedMediaEntry[] = [];
+      for (const a of p.media ?? []) {
+        const bytes = blobs.get(a.id);
+        if (!bytes) continue;
+        mediaBlobsRef.current.set(a.id, bytes);
+        await saveMediaBlob(a.id, bytes);
+        try {
+          const { entries } = await decodeMediaAsset(a, bytes);
+          decoded.push(...entries);
+        } catch {
+          // 壊れたメディアは無視
+        }
+      }
+      setMediaEntries(decoded);
     } catch (e) {
       alert(`読み込めませんでした: ${e instanceof Error ? e.message : e}`);
     }
@@ -710,6 +926,10 @@ export function App() {
     setGraph(DEFAULT_GRAPH_STYLE);
     setTMax(DEFAULT_T_MAX);
     setTEnd(DEFAULT_T_END);
+    setMedia([]);
+    setMediaEntries([]);
+    mediaBlobsRef.current.clear();
+    void clearMediaBlobs();
     setTime(0);
     setShowPrelude(false);
     setTimelapse(null);
@@ -729,10 +949,10 @@ export function App() {
 
   // 描画中のエラーと音のエラーをまとめて行の下に出す
   const warnings = useMemo(() => {
-    const m = new Map(stats?.warnings ?? []);
+    const m = new Map(activeFile.dim === '3d' ? errors3d : (stats?.warnings ?? []));
     for (const [k, v] of audio.current!.errors) m.set(k, v);
     return m;
-  }, [stats]);
+  }, [activeFile.dim, errors3d, stats]);
 
   // ドラッグ＆ドロップで行の順番を入れ替える（フォルダー行なら中の行も一緒に動かす）
   const moveRow = (fromId: string, toId: string, position: 'before' | 'after') => {
@@ -778,20 +998,33 @@ export function App() {
     >
       <section className="left" ref={leftRef}>
         <div className="graph-area" ref={graphAreaRef}>
-        <GraphCanvas
-          view={shownView}
-          onViewChange={snap?.view ? ignoreViewChange : onViewChange}
-          program={program}
-          source={source}
-          step={step}
-          dark={dark}
-          mode="gpu"
-          t={t}
-          graph={graph}
-          canvasRef={canvasRef}
-          snapshotRef={snapshotRef}
-          onStats={onStats}
-        />
+        {activeFile.dim === '3d' ? (
+          <SpaceCanvas
+            program={program}
+            t={t}
+            view={view3d}
+            dark={dark}
+            onViewChange={setView3d}
+            onErrors={setErrors3d}
+          />
+        ) : (
+          <GraphCanvas
+            view={shownView}
+            view3d={view3d}
+            onViewChange={snap?.view ? ignoreViewChange : onViewChange}
+            program={program}
+            source={source}
+            mediaEntries={mediaEntries}
+            step={step}
+            dark={dark}
+            mode="gpu"
+            t={t}
+            graph={graph}
+            canvasRef={canvasRef}
+            snapshotRef={snapshotRef}
+            onStats={onStats}
+          />
+        )}
           <div className="graph-tools">
             {!layout.graphOnly && (
               <button
@@ -811,7 +1044,7 @@ export function App() {
               {fullscreen ? '✕ 全画面を終了' : '⛶ 全画面'}
             </button>
             <GraphSettings graph={graph} onChange={setGraph} />
-            <button onClick={() => setView(DEFAULT_VIEW)} title="表示範囲を初期状態に戻す">
+            <button onClick={() => (activeFile.dim === '3d' ? setView3d(DEFAULT_VIEW_3D) : setView(DEFAULT_VIEW))} title="表示範囲を初期状態に戻す">
               ⟲ 原点に戻す
             </button>
           </div>
@@ -869,7 +1102,7 @@ export function App() {
         <input
           ref={fileInput}
           type="file"
-          accept=".json,application/json"
+          accept=".json,.zip,application/json,application/zip"
           hidden
           onChange={(e) => {
             const f = e.target.files?.[0];
@@ -905,15 +1138,13 @@ export function App() {
           <FileTabs
             files={showPrelude ? files : files.filter((f) => f.name !== PRELUDE)}
             active={activeFile.name}
-            onSelect={(name) => {
-              setActive(name);
-              setFocusId(null);
-            }}
+            onSelect={selectFile}
             onAdd={addFile}
             onOpenPrelude={openPrelude}
             onSamples={addSamples}
             onRename={renameFile}
             onDelete={deleteFile}
+            onToggleDim={toggleTabDim}
           />
         </header>
         {timelapse !== null && (
@@ -951,13 +1182,25 @@ export function App() {
             activeFile.name !== PRELUDE ? (
               <ImportBar
                 imports={activeFile.imports ?? []}
+                renderImports={activeFile.renderImports ?? []}
+                media={media}
+                mediaEntries={mediaEntries}
+                fileMeta={new Map(files.map((f) => [f.name, { dim: f.dim, view: f.view, view3d: f.view3d }]))}
                 candidates={files
                   .map((f) => f.name)
                   .filter((n) => n !== activeFile.name && n !== PRELUDE && !(activeFile.imports ?? []).includes(n))}
+                renderCandidates={files
+                  .map((f) => f.name)
+                  .filter((n) => n !== activeFile.name && n !== PRELUDE && !(activeFile.renderImports ?? []).includes(n))}
                 errors={program.importErrors}
                 readOnly={snap !== null}
                 onAdd={addImport}
                 onRemove={removeImport}
+                onAddRender={addRenderImport}
+                onRemoveRender={removeRenderImport}
+                onAddMedia={addMediaFile}
+                onRemoveMedia={removeMedia}
+                onRenameMedia={renameMedia}
               />
             ) : undefined
           }

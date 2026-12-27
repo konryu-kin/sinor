@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { buildProgram } from './engine/program';
 import { renderSvg } from './engine/renderer';
-import { buildZip, encodeCmykTiff, estimateExportSize, formatBytes, rgbToCmyk } from './exporters';
+import { buildZip, encodeCmykTiff, estimateExportSize, formatBytes, readZip, rgbToCmyk } from './exporters';
 
 describe('CMYK 書き出し', () => {
   it('RGB → CMYK', () => {
@@ -100,6 +100,10 @@ describe('書き出しサイズ概算', () => {
     const bytes = new Uint8Array(await zip.arrayBuffer());
     // UTF-8 フラグ（bit 11 = 0x0800）が Local Header に立っていること
     expect(new DataView(bytes.buffer).getUint16(6, true) & 0x0800).toBe(0x0800);
+    // readZip で往復復元できること
+    const unpacked = await readZip(bytes);
+    expect(new TextDecoder().decode(unpacked.get('日本語_0001.png'))).toBe('hello');
+    expect(new TextDecoder().decode(unpacked.get('b.txt'))).toBe('world');
     // ZIP ローカルヘッダー署名 PK\x03\x04 と EOCD 署名 PK\x05\x06
     expect(bytes[0]).toBe(0x50);
     expect(bytes[1]).toBe(0x4b);

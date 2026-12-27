@@ -3,15 +3,21 @@ import { buildProgram, type BuildOptions, type Program, type SourceFile } from '
 import { clock } from '../engine/compiler';
 import { graphTheme, render, type RenderMode, type RenderStats, type View } from '../engine/renderer';
 import type { GraphStyle } from '../engine/style';
+import type { DecodedMediaEntry } from '../media';
 import type { FromWorker, RenderMessage, SnapshotFn, SnapshotMessage } from '../renderProtocol';
+import type { View3D } from '../space/geometry';
+import { render3dTabDep } from '../space/render3dDep';
 
 interface Props {
   view: View;
+  view3d?: View3D;
   onViewChange: (update: (v: View) => View) => void;
   // メインスレッドで組み立てたプログラム（Worker が使えないときの描画と、アニメーションの判定に使う）
   program: Program;
   // Worker にプログラムを組み立てさせるための元データ
   source: { files: SourceFile[]; active: string; options: BuildOptions };
+  // デコード済みメディア（Worker へ同期する）
+  mediaEntries?: DecodedMediaEntry[];
   step: number;
   dark: boolean;
   mode: RenderMode;
@@ -43,7 +49,7 @@ interface Frame {
 }
 
 export function GraphCanvas(props: Props) {
-  const { view, onViewChange, program, source, step, dark, mode, t, graph, canvasRef, snapshotRef, onStats } = props;
+  const { view, view3d, onViewChange, program, source, mediaEntries, step, dark, mode, t, graph, canvasRef, snapshotRef, onStats } = props;
   const wrap = useRef<HTMLDivElement>(null);
   const canvas = canvasRef;
   const [size, setSize] = useState({ w: 0, h: 0 });
@@ -85,7 +91,7 @@ export function GraphCanvas(props: Props) {
         const id = ++reqId.current;
         return new Promise<ImageData>((resolve, reject) => {
           snapshots.current.set(id, { resolve, reject });
-          const msg: SnapshotMessage = { type: 'snapshot', id, ...req };
+          const msg: SnapshotMessage = { type: 'snapshot', id, view3d, ...req };
           worker.postMessage(msg);
         });
       }
@@ -97,7 +103,11 @@ export function GraphCanvas(props: Props) {
           c.height = req.h;
           const ctx = c.getContext('2d', { willReadFrequently: true })!;
           clock.t = req.opts.t;
-          render(ctx, req.w, req.h, req.view, prog, { ...req.opts, dpr: 1 });
+          render(ctx, req.w, req.h, req.view, prog, {
+            ...req.opts,
+            dpr: 1,
+            render3dDep: (dep, dw, dh, rt, rdark) => render3dTabDep(dep, dw, dh, view3d, rt, rdark),
+          });
           resolve(ctx.getImageData(0, 0, req.w, req.h));
         } catch (e) {
           reject(e instanceof Error ? e : new Error(String(e)));
@@ -220,6 +230,13 @@ export function GraphCanvas(props: Props) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [useWorker]);
 
+  // デコード済みメディアが変わったら Worker に同期する
+  useEffect(() => {
+    const worker = workerRef.current;
+    if (!useWorker || !worker) return;
+    worker.postMessage({ type: 'media', entries: mediaEntries ?? [] });
+  }, [useWorker, mediaEntries]);
+
   // 式や設定が変わったら、Worker にプログラムを組み立て直させる（描画の依頼より先に送る）
   useEffect(() => {
     const worker = workerRef.current;
@@ -241,6 +258,7 @@ export function GraphCanvas(props: Props) {
       type: 'render',
       id: ++reqId.current,
       view,
+      view3d,
       w: size.w,
       h: size.h,
       dpr: window.devicePixelRatio || 1,
@@ -253,7 +271,7 @@ export function GraphCanvas(props: Props) {
     if (busy.current) pending.current = msg;
     else send(msg);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [useWorker, size, view, program, step, dark, mode, frameT, graph]);
+  }, [useWorker, size, view, view3d, program, step, dark, mode, frameT, graph]);
 
   // ---- メインスレッドで描く（Worker が使えないとき） ----
 
@@ -267,11 +285,19 @@ export function GraphCanvas(props: Props) {
       c.height = size.h * dpr;
       const ctx = c.getContext('2d')!;
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      const stats = render(ctx, size.w, size.h, view, program, { step, dark, mode, dpr, t: frameT, graph });
+      const stats = render(ctx, size.w, size.h, view, program, {
+        step,
+        dark,
+        mode,
+        dpr,
+        t: frameT,
+        graph,
+        render3dDep: (dep, dw, dh, rt, rdark) => render3dTabDep(dep, dw, dh, view3d, rt, rdark),
+      });
       onStatsRef.current({ ...stats, thread: 'main' }, size);
     });
     return () => cancelAnimationFrame(id);
-  }, [useWorker, size, view, program, step, dark, mode, frameT, graph, canvas]);
+  }, [useWorker, size, view, view3d, program, step, dark, mode, frameT, graph, canvas]);
 
   // ---- 操作 ----
 

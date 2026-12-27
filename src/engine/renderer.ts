@@ -5,7 +5,8 @@ import { domainColor } from './complex';
 import { clock, counters, RecursionError } from './compiler';
 import { ShaderRenderer, VectorGpuRenderer } from './gpu';
 import { range, type Iv } from './interval';
-import { hexToRgb, type ColorField, type ColorSpace, type ImplicitRel, type Plot, type Program } from './program';
+import { hexToRgb, type ColorField, type ColorSpace, type ImplicitRel, type Plot, type Program, type TabDep } from './program';
+import type { SamplerBuffer } from './samplers';
 import { dashPattern, DEFAULT_GRAPH_STYLE, type BlendMode, type GraphStyle, type Style } from './style';
 
 const CANVAS_BLEND: Record<BlendMode, GlobalCompositeOperation> = {
@@ -603,6 +604,88 @@ export interface RenderOptions {
   graph?: GraphStyle;
   // 背景を塗らず透過にする（PNG / SVG 書き出し用）
   transparent?: boolean;
+  // 3D タブの出力インポートを描画するための任意フック
+  render3dDep?: (dep: TabDep, width: number, height: number, t: number, dark: boolean) => SamplerBuffer | null;
+}
+
+const depCanvasCache = new WeakMap<TabDep, AnyCanvas>();
+
+// 出力インポートされた別タブを描画する際の基準サイズ（読み込み先の画面サイズや視点に左右されないよう固定）
+const DEP_LOGICAL_W = 800;
+const DEP_LOGICAL_H = 600;
+const DEP_PIXEL_W = 1024;
+const DEP_PIXEL_H = 768;
+
+// 別タブの出力インポートを描画して SamplerBuffer を更新し、全外部サンプラーのテクスチャ Map を返す
+function prepareTextures(
+  program: Program,
+  opts: RenderOptions,
+): Map<string, SamplerBuffer> {
+  const textures = new Map<string, SamplerBuffer>();
+  for (const dep of program.tabDeps) {
+    const dw = DEP_PIXEL_W;
+    const dh = DEP_PIXEL_H;
+    const v2 = dep.view ?? DEFAULT_VIEW;
+    const v3Key = dep.view3d ? `${dep.view3d.yaw},${dep.view3d.pitch},${dep.view3d.range}` : 'def';
+    const key =
+      dep.dim === '3d'
+        ? `3d|${dw}x${dh}|${v3Key}|${opts.dark ? 1 : 0}|${dep.program.animated ? opts.t : 0}`
+        : `2d|${dw}x${dh}|${v2.cx},${v2.cy},${v2.scale}|${opts.dark ? 1 : 0}|${dep.program.animated ? opts.t : 0}`;
+    if (!dep.buffer || dep.lastKey !== key) {
+      if (dep.dim === '3d') {
+        const buf3d = opts.render3dDep?.(dep, dw, dh, opts.t, opts.dark) ?? null;
+        if (buf3d) {
+          dep.buffer = buf3d;
+          dep.lastKey = key;
+        }
+      } else if (typeof OffscreenCanvas !== 'undefined' || typeof document !== 'undefined') {
+        let c = depCanvasCache.get(dep);
+        if (!c) {
+          c = makeCanvas(dw, dh);
+          depCanvasCache.set(dep, c);
+        }
+        if (c.width !== dw || c.height !== dh) {
+          c.width = dw;
+          c.height = dh;
+        }
+        const dctx = c.getContext('2d', { willReadFrequently: true }) as Ctx2D | null;
+        if (dctx) {
+          const depScale = v2.scale * (dw / DEP_LOGICAL_W);
+          const depView: View = { cx: v2.cx, cy: v2.cy, scale: depScale };
+          render(dctx, dw, dh, depView, dep.program, {
+            ...opts,
+            dpr: 1,
+            transparent: true,
+            graph: { ...DEFAULT_GRAPH_STYLE, grid: false, minorGrid: false, axes: false, labels: false, background: opts.dark ? 'dark' : 'light' },
+          });
+          const img = dctx.getImageData(0, 0, dw, dh);
+          const xMin = v2.cx - DEP_LOGICAL_W / 2 / v2.scale;
+          const xMax = v2.cx + DEP_LOGICAL_W / 2 / v2.scale;
+          const yMin = v2.cy - DEP_LOGICAL_H / 2 / v2.scale;
+          const yMax = v2.cy + DEP_LOGICAL_H / 2 / v2.scale;
+          dep.buffer = {
+            kind: 'rgba2d',
+            width: dw,
+            height: dh,
+            data: img.data,
+            xMin,
+            xMax,
+            yMin,
+            yMax,
+            version: ++dep.version,
+          };
+          dep.lastKey = key;
+        }
+      }
+    }
+    if (dep.buffer) textures.set(dep.id, dep.buffer);
+  }
+  for (const [id, sampler] of program.externalSamplers) {
+    if (textures.has(id)) continue;
+    const buf = sampler.getBuffer();
+    if (buf) textures.set(id, buf);
+  }
+  return textures;
 }
 
 // 背景が暗いか明るいかで、格子・軸の色を変える
@@ -679,6 +762,7 @@ function drawPlots(
   tolerance: number,
   stats: RenderStats,
   guard: Guard,
+  textures?: Map<string, SamplerBuffer>,
 ) {
   const step = opts.step;
   for (let i = start; i < end; i++) {
@@ -762,6 +846,7 @@ function drawPlots(
                     t: opts.t,
                     bg: [0, 0, 0],
                     dpr: opts.dpr,
+                    textures,
                   });
                   ctx.drawImage(canvas, 0, 0, width, height);
                   n = dw * dh;
@@ -851,6 +936,12 @@ export function render(
     }
   };
 
+  // 出力インポートされた別タブの描画と外部サンプラーのテクスチャ準備
+  const textures =
+    program.tabDeps.length > 0 || program.externalSamplers.size > 0
+      ? prepareTextures(program, opts)
+      : undefined;
+
   // 先頭の t 非依存レイヤー（背景 + 静的色マッピング + グリッド + 最初の動く式より前の静的プロット）をキャッシュ可能か判定
   const fieldsStatic = program.fields.every((f) => !f.animated);
   let staticPlotCount = 0;
@@ -859,6 +950,8 @@ export function render(
   }
   const canCacheStatic =
     !opts.transparent &&
+    program.tabDeps.length === 0 &&
+    program.externalSamplers.size === 0 &&
     program.animated &&
     fieldsStatic &&
     (staticPlotCount > 0 || program.fields.length > 0) &&
@@ -913,9 +1006,9 @@ export function render(
       ctx.fillStyle = theme.bg;
       ctx.fillRect(0, 0, width, height);
     }
-    if (program.fields.length > 0) drawFields(ctx, width, height, view, program, opts, theme.bg, stats, guard);
+    if (program.fields.length > 0) drawFields(ctx, width, height, view, program, opts, theme.bg, stats, guard, textures);
     drawGrid(ctx, width, height, view, theme, graph);
-    drawPlots(ctx, width, height, view, program.plots, 0, program.plots.length, opts, program.tolerance, stats, guard);
+    drawPlots(ctx, width, height, view, program.plots, 0, program.plots.length, opts, program.tolerance, stats, guard, textures);
   }
 
   // CMYK モード: 描き終わった画面全体を、インクで刷ったときの色に置き換える
@@ -1259,6 +1352,7 @@ function drawFields(
   bgHex: string,
   stats: RenderStats,
   guard: Guard,
+  textures?: Map<string, SamplerBuffer>,
 ) {
   const bg = hexToRgb(bgHex);
   if (opts.mode === 'gpu') {
@@ -1275,6 +1369,7 @@ function drawFields(
           scale: view.scale * opts.dpr,
           t: opts.t,
           bg,
+          textures,
         });
         ctx.drawImage(canvas, 0, 0, w, h);
         stats.fieldMode = 'gpu';

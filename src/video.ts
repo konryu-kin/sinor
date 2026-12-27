@@ -6,6 +6,7 @@
 
 import { ArrayBufferTarget, Muxer } from 'mp4-muxer';
 import { applyPalette, GIFEncoder, quantize } from 'gifenc';
+import { SpecSynth } from './engine/audio';
 import { clock } from './engine/compiler';
 import type { Tone } from './engine/program';
 
@@ -42,6 +43,24 @@ export function synthesizeTones(
   const saved = clock.t;
   try {
     for (const tone of tones) {
+      if (tone.kind === 'wave') {
+        for (let i = 0; i < n; i++) {
+          clock.t = t0 + (i / sr) * speed;
+          let v: number;
+          try {
+            v = tone.fn(NaN, NaN, []);
+          } catch {
+            v = 0;
+          }
+          if (Number.isFinite(v)) out[i] += Math.max(-2, Math.min(2, v));
+        }
+        continue;
+      }
+      if (tone.kind === 'spec') {
+        const synth = new SpecSynth();
+        synth.renderAdd(out, n, tone, t0, speed, sr);
+        continue;
+      }
       let phase = 0;
       let f = 0;
       let a = 0;

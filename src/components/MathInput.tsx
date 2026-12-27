@@ -44,10 +44,10 @@ const BASE_SHORTCUTS: Record<string, string> = {
 };
 
 // ローマン体の名前。MathLive は \operatorname{\mathrm{speed}} のように入れ子で出す
-const ROMAN = /^\\(?:operatorname|mathrm)\{(?:\\mathrm\{([a-zA-Z]+)\}|([a-zA-Z]+))\}$/;
+const ROMAN = /^\\(?:operatorname|mathrm)\{(?:\\mathrm\{([a-zA-Z][a-zA-Z0-9]*)\}|([a-zA-Z][a-zA-Z0-9]*))\}$/;
 
-// 文章モードで打った文字の並び（\text{speeds}）
-const TEXT_WORD = /^\\text\{([a-zA-Z]+)\}$/;
+// 文章モードで打った文字の並び（\text{speeds} や \text{media223}）
+const TEXT_WORD = /^\\text\{([a-zA-Z0-9]+)\}$/;
 
 // 微分 \frac{d}{\differentialD x} や \frac{d}{dx}、積分 \int_{a}^{b} ... ds の d を立体（\differentialD）にそろえる
 function normalizeDifferentialD(latex: string): string {
@@ -92,6 +92,36 @@ const GREEK_VAR_RE =
 
 const countCarets = (s: string) => (s.match(/\^/g) ?? []).length;
 
+// カーソルが \mathrm{…} / \operatorname{…} / \text{…} / {\rm …} の中にあるか、直前がその末尾か
+function inRomanWord(before: string): boolean {
+  const stack: ('roman' | 'other')[] = [];
+  for (let i = 0; i < before.length; i++) {
+    const c = before[i];
+    if (c === '\\') {
+      const m = /^\\(mathrm|operatorname|text|textrm)\{/.exec(before.slice(i));
+      if (m) {
+        stack.push('roman');
+        i += m[0].length - 1;
+        continue;
+      }
+      i++;
+      continue;
+    }
+    if (c === '{') {
+      if (/^\{\\rm(?![a-zA-Z])/.test(before.slice(i))) stack.push('roman');
+      else stack.push('other');
+    } else if (c === '}') {
+      stack.pop();
+    }
+  }
+  if (stack.includes('roman')) return true;
+  // MathLive は \rm で入力中、カーソル直前を \mathrm{foo} のように閉じて返すことがある
+  if (/\\(?:mathrm|operatorname|text|textrm)\{[a-zA-Z0-9]*\}$/.test(before) || /\{\\rm\s+[a-zA-Z0-9]*\}$/.test(before)) {
+    return true;
+  }
+  return false;
+}
+
 function autoSubscriptMode(mf: MathfieldElement): 'new' | 'append' | null {
   const pos = mf.position;
   if (pos <= 0) return null;
@@ -105,6 +135,8 @@ function autoSubscriptMode(mf: MathfieldElement): 'new' | 'append' | null {
   const prevAtom = mf.getValue(pos - 1, pos, 'latex');
   if (!prevAtom) return null;
   if (/\\operatorname\{atan\}$/.test(before)) return 'new';
+  // \rm / \mathrm / \operatorname / \text の中や直後で数字を打ったときは、添字にせず名前の一部にする
+  if (inRomanWord(before)) return null;
   if (GREEK_VAR_RE.test(prevAtom)) return 'new';
   if (/^[a-zA-Z]$/.test(prevAtom)) return 'new';
   return null;
@@ -120,7 +152,7 @@ function onQuote(mf: MathfieldElement) {
     if (start > end) [start, end] = [end, start];
     const latex = mf.getValue(start, end, 'latex');
     const roman = ROMAN.exec(latex) ?? TEXT_WORD.exec(latex);
-    const replacement = roman ? (roman[1] ?? roman[2]) : /^[a-zA-Z]+$/.test(latex) ? `\\operatorname{${latex}}` : null;
+    const replacement = roman ? (roman[1] ?? roman[2]) : /^[a-zA-Z][a-zA-Z0-9]*$/.test(latex) ? `\\operatorname{${latex}}` : null;
     if (replacement) mf.insert(replacement, { insertionMode: 'replaceSelection', selectionMode: 'after' });
     return;
   }

@@ -239,3 +239,52 @@ export function buildZip(entries: { name: string; data: Uint8Array }[]): Blob {
 
   return new Blob([...locals, ...centrals, eocd] as BlobPart[], { type: 'application/zip' });
 }
+
+// ZIP アーカイブを展開して「ファイル名 → バイト列」の Map を返す（STORE と DEFLATE に対応・外部依存なし）
+export async function readZip(bytes: Uint8Array): Promise<Map<string, Uint8Array>> {
+  const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  // 末尾から EOCD (0x06054b50) を探す
+  let eocd = -1;
+  for (let i = bytes.length - 22; i >= Math.max(0, bytes.length - 65557); i--) {
+    if (dv.getUint32(i, true) === 0x06054b50) {
+      eocd = i;
+      break;
+    }
+  }
+  if (eocd < 0) throw new Error('ZIP ファイルの形式が正しくありません');
+  const total = dv.getUint16(eocd + 10, true);
+  let pos = dv.getUint32(eocd + 16, true);
+  const dec = new TextDecoder('utf-8');
+  const out = new Map<string, Uint8Array>();
+
+  for (let n = 0; n < total; n++) {
+    if (pos + 46 > bytes.length || dv.getUint32(pos, true) !== 0x02014b50) break;
+    const method = dv.getUint16(pos + 10, true);
+    const compSize = dv.getUint32(pos + 20, true);
+    const nameLen = dv.getUint16(pos + 28, true);
+    const extraLen = dv.getUint16(pos + 30, true);
+    const commentLen = dv.getUint16(pos + 32, true);
+    const localOff = dv.getUint32(pos + 42, true);
+    const name = dec.decode(bytes.subarray(pos + 46, pos + 46 + nameLen));
+    pos += 46 + nameLen + extraLen + commentLen;
+
+    if (localOff + 30 > bytes.length || dv.getUint32(localOff, true) !== 0x04034b50) continue;
+    const lNameLen = dv.getUint16(localOff + 26, true);
+    const lExtraLen = dv.getUint16(localOff + 28, true);
+    const dataStart = localOff + 30 + lNameLen + lExtraLen;
+    const raw = bytes.subarray(dataStart, dataStart + compSize);
+    if (method === 0) {
+      out.set(name, new Uint8Array(raw));
+    } else if (method === 8 && typeof DecompressionStream !== 'undefined') {
+      const ds = new DecompressionStream('deflate-raw');
+      const writer = ds.writable.getWriter();
+      writer.write(new Uint8Array(raw));
+      writer.close();
+      const ab = await new Response(ds.readable).arrayBuffer();
+      out.set(name, new Uint8Array(ab));
+    } else {
+      throw new Error(`未対応の ZIP 圧縮方式です (method=${method})`);
+    }
+  }
+  return out;
+}

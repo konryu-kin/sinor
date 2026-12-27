@@ -10,6 +10,7 @@ interface Props {
   onSamples: () => void;
   onRename: (name: string) => void;
   onDelete: (name: string) => void;
+  onToggleDim?: (name: string) => void;
 }
 
 export function FileTabs(p: Props) {
@@ -87,6 +88,19 @@ export function FileTabs(p: Props) {
           title={f.name === PRELUDE ? 'どのファイルからも自動で読み込まれる定義' : 'ダブルクリックで名前を変更'}
         >
           {f.name === PRELUDE ? '標準ライブラリ' : f.name}
+          {f.name !== PRELUDE && p.onToggleDim && (f.name === p.active || f.dim === '3d') && (
+            <button
+              type="button"
+              className={'tab-dim' + (f.dim === '3d' ? ' is-3d' : '')}
+              title={f.dim === '3d' ? '3D タブ（クリックで 2D に切替）' : '2D タブ（クリックで 3D に切替）'}
+              onClick={(e) => {
+                e.stopPropagation();
+                p.onToggleDim!(f.name);
+              }}
+            >
+              {f.dim === '3d' ? '3D' : '2D'}
+            </button>
+          )}
           {f.name === p.active && (f.name === PRELUDE || p.files.filter((x) => x.name !== PRELUDE).length > 1) && (
             <button
               className="tab-close"

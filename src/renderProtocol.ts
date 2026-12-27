@@ -2,6 +2,14 @@
 
 import type { BuildOptions, SourceFile } from './engine/program';
 import type { RenderOptions, RenderStats, RowCost, View } from './engine/renderer';
+import type { DecodedMediaEntry } from './media';
+import type { View3D } from './space/geometry';
+
+// メディア（画像・音声・動画）のデコード済みバッファを Worker へ送る
+export interface MediaMessage {
+  type: 'media';
+  entries: DecodedMediaEntry[];
+}
 
 // 式が変わったとき: Worker にプログラムを組み立て直させる
 export interface ProgramMessage {
@@ -17,10 +25,11 @@ export interface RenderMessage {
   type: 'render';
   id: number;
   view: View;
+  view3d?: View3D;
   w: number;
   h: number;
   dpr: number;
-  opts: Omit<RenderOptions, 'dpr'>;
+  opts: Omit<RenderOptions, 'dpr' | 'render3dDep'>;
 }
 
 // 書き出し用の1枚。画面とは別の大きさ・範囲・t で描き、画素（RGBA）を返す。
@@ -29,9 +38,10 @@ export interface SnapshotMessage {
   type: 'snapshot';
   id: number;
   view: View;
+  view3d?: View3D;
   w: number;
   h: number;
-  opts: Omit<RenderOptions, 'dpr'>;
+  opts: Omit<RenderOptions, 'dpr' | 'render3dDep'>;
   source?: ProgramSource;
 }
 
@@ -41,7 +51,7 @@ export interface ProgramSource {
   options: BuildOptions;
 }
 
-export type ToWorker = ProgramMessage | RenderMessage | SnapshotMessage;
+export type ToWorker = ProgramMessage | RenderMessage | SnapshotMessage | MediaMessage;
 
 export interface SnapshotReply {
   type: 'snapshot';

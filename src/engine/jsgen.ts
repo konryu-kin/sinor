@@ -182,6 +182,7 @@ class JsGenerator {
   private emitFn(key: string, argDims: number[]): { fnames: string[]; complex: boolean } {
     const sig = `${key}|${argDims.join(',')}`;
     const def = this.c.fns.get(key)!;
+    if (def.external) throw new JsUnsupported('外部サンプラー');
     const shape = this.c.fnShape(key, argDims);
     if (shape === null) throw new JsUnsupported('形が決まらない関数');
     const complex = shape === COMPLEX;

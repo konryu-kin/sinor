@@ -146,8 +146,8 @@ export class SpaceRenderer {
   private frameColor = '';
   private points: { vao: WebGLVertexArrayObject; buffers: WebGLBuffer[]; color: RGB; size: number; opacity: number }[] = [];
 
-  constructor(readonly canvas: HTMLCanvasElement) {
-    const gl = canvas.getContext('webgl2', { antialias: true, preserveDrawingBuffer: true });
+  constructor(readonly canvas: HTMLCanvasElement | OffscreenCanvas) {
+    const gl = canvas.getContext('webgl2', { antialias: true, preserveDrawingBuffer: true, premultipliedAlpha: false }) as WebGL2RenderingContext | null;
     if (!gl) throw new Error('この環境では WebGL2 が使えないため、3次元の表示ができません');
     this.gl = gl;
     this.meshProg = program(gl, MESH_VS, MESH_FS);
@@ -186,19 +186,20 @@ export class SpaceRenderer {
     });
   }
 
-  draw(view: View3D, theme: Theme) {
+  draw(view: View3D, theme: Theme, transparent = false) {
     const gl = this.gl;
     const { width: w, height: h } = this.canvas;
     gl.viewport(0, 0, w, h);
-    gl.clearColor(...theme.background, 1);
+    gl.clearColor(transparent ? 0 : theme.background[0], transparent ? 0 : theme.background[1], transparent ? 0 : theme.background[2], transparent ? 0 : 1);
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
     gl.enable(gl.DEPTH_TEST);
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
     const mvp = viewProjection(view, w / h);
     const eye = eyeOf(view);
-    const dpr = w / Math.max(1, this.canvas.clientWidth);
-    if (this.frameColor !== theme.frame.join()) this.buildFrame(theme.frame);
+    const cw = 'clientWidth' in this.canvas && this.canvas.clientWidth > 0 ? this.canvas.clientWidth : w;
+    const dpr = w / Math.max(1, cw);
+    if (!transparent && this.frameColor !== theme.frame.join()) this.buildFrame(theme.frame);
 
     // 不透明な曲面 → 箱と軸・線・点 → 半透明な曲面（奥の物が透けて見えるように最後に、深度は書かない）
     gl.useProgram(this.meshProg);
@@ -220,7 +221,7 @@ export class SpaceRenderer {
     gl.uniformMatrix4fv(loc(gl, this.lineProg, 'uMVP'), false, mvp);
     gl.uniform2f(loc(gl, this.lineProg, 'uViewport'), w, h);
     for (const [list, clip] of [
-      [this.frame, 0],
+      ...(transparent ? [] : ([[this.frame, 0]] as const)),
       [this.lines, 1],
     ] as const) {
       gl.uniform1f(loc(gl, this.lineProg, 'uClip'), clip);

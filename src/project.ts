@@ -4,6 +4,8 @@
 import { PRELUDE, ROW_INTERPRETS, type Row, type RowInterpret, type RowSlider, type SourceFile } from './engine/program';
 import { DEFAULT_VIEW, type View } from './engine/renderer';
 import { DEFAULT_GRAPH_STYLE, sanitizeGraphStyle, sanitizeStyle, type GraphStyle } from './engine/style';
+import { buildZip, readZip } from './exporters';
+import { extFromMime, type MediaAsset } from './media';
 
 // タイムラプス用の作業記録。その時点の、表示していたファイルの全行
 export interface Snapshot {
@@ -33,6 +35,8 @@ export interface Project {
   // t スライダーの末尾（最大値）と、末尾に達したときの動き
   tMax: number;
   tEnd: TimeEndMode;
+  // アップロードしたメディア（画像・音声・動画）のメタ情報。実体は IndexedDB / .photon.zip に保存
+  media?: MediaAsset[];
 }
 
 const STORAGE_KEY = 'photon:project';
@@ -329,23 +333,77 @@ export function parseProject(text: string, fileName?: string): Project {
     };
   }
 
-  const files: SourceFile[] = data.files.map((f: { name?: unknown; rows?: unknown; imports?: unknown }, i: number) => {
-    const imps = Array.isArray(f.imports)
-      ? [...new Set(f.imports.map((s) => sanitizeName(String(s))).filter((s) => s && s !== PRELUDE))]
-      : [];
-    return {
-      name: sanitizeName(String(f.name ?? `file${i + 1}`)) || `file${i + 1}`,
-      rows: parseRows(f.rows),
-      ...(imps.length > 0 ? { imports: imps } : {}),
-    };
-  });
+  const validView3d = (v: unknown) => {
+    if (!v || typeof v !== 'object') return undefined;
+    const o = v as { yaw?: unknown; pitch?: unknown; range?: unknown };
+    return typeof o.yaw === 'number' &&
+      typeof o.pitch === 'number' &&
+      typeof o.range === 'number' &&
+      Number.isFinite(o.yaw) &&
+      Number.isFinite(o.pitch) &&
+      Number.isFinite(o.range) &&
+      o.range > 0
+      ? { yaw: o.yaw, pitch: o.pitch, range: o.range }
+      : undefined;
+  };
+  const files: SourceFile[] = data.files.map(
+    (
+      f: { name?: unknown; rows?: unknown; imports?: unknown; renderImports?: unknown; dim?: unknown; view?: unknown; view3d?: unknown },
+      i: number,
+    ) => {
+      const imps = Array.isArray(f.imports)
+        ? [...new Set(f.imports.map((s) => sanitizeName(String(s))).filter((s) => s && s !== PRELUDE))]
+        : [];
+      const renderImps = Array.isArray(f.renderImports)
+        ? [...new Set(f.renderImports.map((s) => sanitizeName(String(s))).filter((s) => s && s !== PRELUDE))]
+        : [];
+      const fv = validView(f.view);
+      const fv3 = validView3d(f.view3d);
+      return {
+        name: sanitizeName(String(f.name ?? `file${i + 1}`)) || `file${i + 1}`,
+        rows: parseRows(f.rows),
+        ...(imps.length > 0 ? { imports: imps } : {}),
+        ...(renderImps.length > 0 ? { renderImports: renderImps } : {}),
+        ...(f.dim === '3d' ? { dim: '3d' as const } : {}),
+        ...(fv ? { view: fv } : {}),
+        ...(fv3 ? { view3d: fv3 } : {}),
+      };
+    },
+  );
   if (files.length === 0) files.push({ name: 'main', rows: [] });
   const active = files.some((f) => f.name === data.active) ? data.active : files[0].name;
   const history = decodeHistory(data.history);
   const tMax = typeof data.tMax === 'number' && Number.isFinite(data.tMax) && data.tMax > 0 ? data.tMax : DEFAULT_T_MAX;
   const tEnd: TimeEndMode =
     data.tEnd === 'loop' || data.tEnd === 'stop' || data.tEnd === 'continue' ? data.tEnd : DEFAULT_T_END;
-  return { format: 'photon', version: 2, name, files, active, view, history, graph: sanitizeGraphStyle(data.graph), tMax, tEnd };
+  const media: MediaAsset[] = Array.isArray(data.media)
+    ? data.media
+        .filter((m: unknown): m is MediaAsset => !!m && typeof m === 'object' && typeof (m as MediaAsset).id === 'string' && typeof (m as MediaAsset).name === 'string')
+        .map((m: MediaAsset) => ({
+          id: String(m.id),
+          name: sanitizeName(String(m.name)) || 'media',
+          kind: m.kind === 'audio' || m.kind === 'video' ? m.kind : 'image',
+          mime: String(m.mime ?? 'application/octet-stream'),
+          fileName: String(m.fileName ?? ''),
+          size: Number(m.size) || 0,
+          ...(typeof m.width === 'number' ? { width: m.width } : {}),
+          ...(typeof m.height === 'number' ? { height: m.height } : {}),
+          ...(typeof m.duration === 'number' ? { duration: m.duration } : {}),
+        }))
+    : [];
+  return {
+    format: 'photon',
+    version: 2,
+    name,
+    files,
+    active,
+    view,
+    history,
+    graph: sanitizeGraphStyle(data.graph),
+    tMax,
+    tEnd,
+    ...(media.length > 0 ? { media } : {}),
+  };
 }
 
 // ファイル名は import で書けるように英数字だけにする
@@ -373,8 +431,53 @@ export function download(blob: Blob, filename: string) {
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }
 
-export function downloadProject(p: Project) {
-  download(new Blob([JSON.stringify(serializeProject(p), null, 2)], { type: 'application/json' }), `${fileBase(p.name)}.photon.json`);
+export function downloadProject(p: Project, mediaBlobs?: Map<string, Uint8Array>) {
+  const json = JSON.stringify(serializeProject(p), null, 2);
+  const assets = p.media ?? [];
+  if (assets.length > 0 && mediaBlobs && mediaBlobs.size > 0) {
+    const enc = new TextEncoder();
+    const entries: { name: string; data: Uint8Array }[] = [{ name: 'project.json', data: enc.encode(json) }];
+    for (const a of assets) {
+      const data = mediaBlobs.get(a.id);
+      if (!data) continue;
+      entries.push({ name: `media/${a.id}.${extFromMime(a.mime, a.fileName)}`, data });
+    }
+    download(buildZip(entries), `${fileBase(p.name)}.photon.zip`);
+    return;
+  }
+  download(new Blob([json], { type: 'application/json' }), `${fileBase(p.name)}.photon.json`);
+}
+
+// .photon.json と .photon.zip の両方を読み込む
+export async function readProjectFile(file: File): Promise<{ project: Project; blobs: Map<string, Uint8Array> }> {
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  const isZip =
+    file.name.toLowerCase().endsWith('.zip') ||
+    (bytes.length >= 4 && bytes[0] === 0x50 && bytes[1] === 0x4b && bytes[2] === 0x03 && bytes[3] === 0x04);
+  if (isZip) {
+    const entries = await readZip(bytes);
+    const pjBytes = entries.get('project.json');
+    if (!pjBytes) throw new Error('ZIP 内に project.json が見つかりません');
+    const text = new TextDecoder('utf-8').decode(pjBytes);
+    const project = parseProject(text, file.name.replace(/\.photon\.zip$/i, '.photon.json'));
+    const blobs = new Map<string, Uint8Array>();
+    for (const a of project.media ?? []) {
+      const exact = entries.get(`media/${a.id}.${extFromMime(a.mime, a.fileName)}`);
+      if (exact) {
+        blobs.set(a.id, exact);
+        continue;
+      }
+      for (const [k, v] of entries) {
+        if (k.startsWith(`media/${a.id}.`)) {
+          blobs.set(a.id, v);
+          break;
+        }
+      }
+    }
+    return { project, blobs };
+  }
+  const text = new TextDecoder('utf-8').decode(bytes);
+  return { project: parseProject(text, file.name), blobs: new Map() };
 }
 
 // 行やフォルダーをスタイル・解釈ごとクリップボードへ書き出す／読み戻す

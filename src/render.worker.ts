@@ -8,16 +8,29 @@
 import { clock } from './engine/compiler';
 import { buildProgram, type Program } from './engine/program';
 import { render } from './engine/renderer';
-import type { FrameMessage, SnapshotReply, ToWorker } from './renderProtocol';
+import type { ExternalSampler } from './engine/samplers';
+import { entriesToSamplers } from './media';
+import type { FrameMessage, ProgramMessage, SnapshotReply, ToWorker } from './renderProtocol';
+import { render3dTabDep } from './space/render3dDep';
 
 let program: Program | null = null;
+let lastProgramMsg: ProgramMessage | null = null;
+let samplers: Map<string, ExternalSampler> | undefined;
 let version = -1;
 let canvas: OffscreenCanvas | null = null;
 
 self.onmessage = (e: MessageEvent<ToWorker>) => {
   const m = e.data;
+  if (m.type === 'media') {
+    samplers = m.entries.length > 0 ? entriesToSamplers(m.entries) : undefined;
+    if (lastProgramMsg) {
+      program = buildProgram(lastProgramMsg.files, lastProgramMsg.active, { ...lastProgramMsg.options, samplers });
+    }
+    return;
+  }
   if (m.type === 'program') {
-    program = buildProgram(m.files, m.active, m.options);
+    lastProgramMsg = m;
+    program = buildProgram(m.files, m.active, { ...m.options, samplers });
     version = m.version;
     return;
   }
@@ -28,12 +41,16 @@ self.onmessage = (e: MessageEvent<ToWorker>) => {
   if (m.type === 'snapshot') {
     // 書き出し用の1枚。画面用のキャンバスとは別に描く
     try {
-      const prog = m.source ? buildProgram(m.source.files, m.source.active, m.source.options) : program;
+      const prog = m.source ? buildProgram(m.source.files, m.source.active, { ...m.source.options, samplers }) : program;
       if (!prog) throw new Error('プログラムがまだ届いていません');
       const c = new OffscreenCanvas(m.w, m.h);
       const cctx = c.getContext('2d', { willReadFrequently: true })!;
       clock.t = m.opts.t;
-      render(cctx, m.w, m.h, m.view, prog, { ...m.opts, dpr: 1 });
+      render(cctx, m.w, m.h, m.view, prog, {
+        ...m.opts,
+        dpr: 1,
+        render3dDep: (dep, dw, dh, t, dark) => render3dTabDep(dep, dw, dh, m.view3d, t, dark),
+      });
       const img = cctx.getImageData(0, 0, m.w, m.h);
       post({ type: 'snapshot', id: m.id, width: m.w, height: m.h, data: img.data.buffer, error: null }, [img.data.buffer]);
     } catch (e) {
@@ -51,7 +68,11 @@ self.onmessage = (e: MessageEvent<ToWorker>) => {
   const ctx = canvas.getContext('2d')!;
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   clock.t = m.opts.t;
-  const stats = render(ctx, w, h, m.view, program, { ...m.opts, dpr });
+  const stats = render(ctx, w, h, m.view, program, {
+    ...m.opts,
+    dpr,
+    render3dDep: (dep, dw, dh, t, dark) => render3dTabDep(dep, dw, dh, m.view3d, t, dark),
+  });
   const bitmap = canvas.transferToImageBitmap();
   const reply: FrameMessage = {
     type: 'frame',

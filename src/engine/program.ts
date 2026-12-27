@@ -27,6 +27,7 @@ import { generateImplicitShader, generatePointCloudVertexShader, generateShader,
 import { compileFast } from './jsgen';
 import { resolveStyle, type BlendMode, type RowStyle, type Style } from './style';
 import { definedWords, parseRowStatements, ParseError } from './parser';
+import { createExternalSampler, type ExternalSampler, type SamplerBuffer } from './samplers';
 
 export type { Evaluator, IvEvaluator } from './compiler';
 
@@ -35,6 +36,7 @@ export type RowInterpret =
   | 'auto'
   | 'explicit-y'
   | 'point'
+  | 'parametric'
   | 'color-alpha'
   | 'color-gray'
   | 'color-hv'
@@ -43,6 +45,8 @@ export type RowInterpret =
   | 'color-hsl'
   | 'color-domain'
   | 'tone'
+  | 'tone-wave'
+  | 'tone-spec'
   | 'value'
   | 'equation';
 
@@ -59,6 +63,7 @@ export const ROW_INTERPRETS: readonly RowInterpret[] = [
   'auto',
   'explicit-y',
   'point',
+  'parametric',
   'color-alpha',
   'color-gray',
   'color-hv',
@@ -67,6 +72,8 @@ export const ROW_INTERPRETS: readonly RowInterpret[] = [
   'color-hsl',
   'color-domain',
   'tone',
+  'tone-wave',
+  'tone-spec',
   'value',
   'equation',
 ];
@@ -122,11 +129,43 @@ export function computableRows(rows: Row[]): Row[] {
   return out;
 }
 
+export interface TabView2D {
+  cx: number;
+  cy: number;
+  scale: number;
+}
+
+export interface TabView3D {
+  yaw: number;
+  pitch: number;
+  range: number;
+}
+
 export interface SourceFile {
   name: string;
   rows: Row[];
   // 定義を読み込む別ファイルの名前（UI の import チップで管理）
   imports?: string[];
+  // 描画結果を関数 tab(x, y) -> (r, g, b, a) として読み込む別ファイルの名前
+  renderImports?: string[];
+  // タブごとの次元モード（既定は '2d'）
+  dim?: '2d' | '3d';
+  // タブ固有の視点（出力インポート時もこの視点の範囲で固定描画する）
+  view?: TabView2D;
+  view3d?: TabView3D;
+}
+
+// 別タブの描画結果を関数として参照するための依存情報
+export interface TabDep {
+  name: string;
+  id: string;
+  dim: '2d' | '3d';
+  view?: TabView2D;
+  view3d?: TabView3D;
+  program: Program;
+  buffer: SamplerBuffer | null;
+  lastKey: string;
+  version: number;
 }
 
 // 標準ライブラリのファイル名。どのファイルからも自動で読み込まれる
@@ -230,12 +269,31 @@ export interface ColorField {
   animated?: boolean;
 }
 
-export interface Tone {
-  key: string;
-  rowId: string;
-  freq: Evaluator;
-  amp: Evaluator;
-}
+export type Tone =
+  | {
+      kind?: 'osc';
+      key: string;
+      rowId: string;
+      freq: Evaluator;
+      amp: Evaluator;
+    }
+  | {
+      kind: 'wave';
+      key: string;
+      rowId: string;
+      fn: Evaluator;
+    }
+  | {
+      kind: 'spec';
+      key: string;
+      rowId: string;
+      freq: Evaluator; // a[0] = 媒介変数 s
+      amp: Evaluator; // a[0] = 媒介変数 s
+      tMin: number;
+      tMax: number;
+      tMinFn?: Evaluator;
+      tMaxFn?: Evaluator;
+    };
 
 // 行の値。数か、点（成分の配列）
 // 行の値。数、点（成分の並び）、複素数（実部と虚部）
@@ -252,6 +310,10 @@ export interface BuildOptions {
   tolerance?: number;
   // 3次元（photon3D）として組み立てる。z も予約され、z = f(x, y) や x, y の式は曲面になる
   space?: boolean;
+  // メディア等の外部サンプラー（name -> ExternalSampler）
+  samplers?: Map<string, ExternalSampler>;
+  // 出力インポートの循環検出用（内部利用）
+  _renderStack?: Set<string>;
 }
 
 export type RowVisual =
@@ -296,6 +358,10 @@ export interface Program {
   importErrors: Map<string, string>;
   // 3次元として組み立てたか
   space: boolean;
+  // 出力インポートされた別タブの依存リスト
+  tabDeps: TabDep[];
+  // このプログラムが参照する外部サンプラー（id -> ExternalSampler）
+  externalSamplers: Map<string, ExternalSampler>;
 }
 
 const RESERVED = new Set(['x', 'y', 't', ...Object.keys(CONSTANTS)]);
@@ -342,6 +408,8 @@ export function buildProgram(sourceFiles: SourceFile[], activeName: string, opti
     imports: [],
     importErrors: new Map(),
     space: !!options.space,
+    tabDeps: [],
+    externalSamplers: new Map(),
   };
   const reserved = program.space ? RESERVED_3D : RESERVED;
   const byName = new Map(files.map((f) => [f.name, f]));
@@ -427,6 +495,75 @@ export function buildProgram(sourceFiles: SourceFile[], activeName: string, opti
     prevSig = sig;
   }
   const { fns, vars, subEntries, others } = runCollect(knownSubs, true);
+
+  // 出力インポートされた別タブ（tab(x, y) -> (r, g, b, a)）とメディア等の外部サンプラーを関数として登録する
+  const renderStack = options._renderStack ?? new Set<string>([activeName]);
+  for (const tabName of active.renderImports ?? []) {
+    if (tabName === PRELUDE) continue;
+    const depFile = byName.get(tabName);
+    if (!depFile) {
+      program.importErrors.set(tabName, `ファイル "${tabName}" がありません`);
+      continue;
+    }
+    if (renderStack.has(tabName)) {
+      program.importErrors.set(tabName, `"${tabName}" の出力インポートが循環しています`);
+      continue;
+    }
+    const depProg = buildProgram(sourceFiles, tabName, {
+      ...options,
+      space: depFile.dim === '3d',
+      _renderStack: new Set([...renderStack, tabName]),
+    });
+    const dep: TabDep = {
+      name: tabName,
+      id: `tab:${tabName}`,
+      dim: depFile.dim === '3d' ? '3d' : '2d',
+      ...(depFile.view ? { view: depFile.view } : {}),
+      ...(depFile.view3d ? { view3d: depFile.view3d } : {}),
+      program: depProg,
+      buffer: null,
+      lastKey: '',
+      version: 0,
+    };
+    program.tabDeps.push(dep);
+    if (depProg.animated) program.animated = true;
+    const sampler = createExternalSampler(dep.id, tabName, 'rgba2d', depProg.animated, () => dep.buffer);
+    program.externalSamplers.set(sampler.id, sampler);
+    const key = fnKey(tabName, 0);
+    if (!fns.has(key)) {
+      fns.set(key, {
+        key,
+        name: tabName,
+        subCount: 0,
+        argCount: 2,
+        general: null,
+        cases: [],
+        external: sampler,
+        file: tabName,
+      });
+    }
+    words.add(tabName);
+  }
+  if (options.samplers) {
+    for (const sampler of options.samplers.values()) {
+      program.externalSamplers.set(sampler.id, sampler);
+      const key = fnKey(sampler.name, 0);
+      if (!fns.has(key)) {
+        fns.set(key, {
+          key,
+          name: sampler.name,
+          subCount: 0,
+          argCount: sampler.argCount,
+          general: null,
+          cases: [],
+          external: sampler,
+          file: PRELUDE,
+        });
+      }
+      if (sampler.name.length >= 2) words.add(sampler.name);
+    }
+  }
+  program.words = [...words];
 
   // 集めた定義の添字パターンに合わせて、すべての式の添字（ラベルと引数）を解決する
   if (subEntries.length > 0) {
@@ -1741,12 +1878,37 @@ const COLOR_SPACES: Partial<Record<ResolvedInterpret, ColorSpace>> = {
   'color-domain': 'domain',
 };
 
+// 式が特定の種別の外部サンプラー（wave1d / spec2d）を参照しているか調べる
+function usesSamplerKind(node: Node, c: Compiler, target: 'wave1d' | 'spec2d', seen = new Set<string>()): boolean {
+  const walk = (n: Node): boolean => {
+    if (n.k === 'apply') {
+      const key = fnKey(n.name, n.sub?.length ?? 0);
+      const def = c.fns.get(key);
+      if (def?.external?.kind === target) return true;
+      if (def && !seen.has(key)) {
+        seen.add(key);
+        if (def.general && walk(def.general.body)) return true;
+        if (def.cases.some((cs) => walk(cs.body))) return true;
+      }
+      if ((n.sub ?? []).some(walk) || (n.args ?? []).some(walk)) return true;
+      return false;
+    }
+    if (n.k === 'var' && c.vars.has(n.name) && !seen.has('v:' + n.name)) {
+      seen.add('v:' + n.name);
+      return walk(c.vars.get(n.name)!.body);
+    }
+    return children(n).some(walk);
+  };
+  return walk(node);
+}
+
 // 式の次元・複素数かどうか・依存変数から、選べる解釈の候補と既定（auto）を決める
 function resolveInterpret(
   dim: number,
   isComplex: boolean,
   deps: Set<string>,
   requested: RowInterpret | undefined,
+  preferWave = false,
 ): { chosen: ResolvedInterpret; options: InterpretOption[] } {
   const hasX = deps.has('x');
   const hasY = deps.has('y');
@@ -1763,9 +1925,12 @@ function resolveInterpret(
     if (!hasY) options.push({ id: 'explicit-y', label: 'y = f(x)' });
     options.push({ id: 'color-alpha', label: '色: 単色（濃淡）' });
     options.push({ id: 'color-gray', label: '色: グレースケール' });
-    if (!hasXY) options.push({ id: 'tone', label: '音: 周波数' });
+    if (!hasXY) {
+      options.push({ id: 'tone-wave', label: '音: 波形' });
+      options.push({ id: 'tone', label: '音: 周波数' });
+    }
     if (!hasXY && !hasT) options.push({ id: 'value', label: '値のみ' });
-    def = hasY ? 'color-alpha' : hasX || hasT ? 'explicit-y' : 'value';
+    def = hasY ? 'color-alpha' : preferWave && !hasXY ? 'tone-wave' : hasX || hasT ? 'explicit-y' : 'value';
   } else if (dim === 2) {
     if (!hasXY) options.push({ id: 'point', label: '2 次元の点' });
     options.push({ id: 'color-hv', label: '色: (色相, 明るさ)' });
@@ -1862,6 +2027,41 @@ function compileRow(
       if (dim < 2) throw new Unsupported('連続した範囲の for（媒介変数表示）は、点 (a, b) の式にだけ使えます');
       if (deps.has('x') || deps.has('y')) throw new Unsupported('媒介変数表示の式に x, y は使えません');
       if (range.dynamic) deps.add('t');
+      const preferSpec = usesSamplerKind(e, c, 'spec2d');
+      const rangeOptions: InterpretOption[] = [
+        { id: 'parametric', label: '媒介変数表示' },
+        { id: 'tone-spec', label: '音: スペクトル (周波数, 音量)' },
+      ];
+      const chosenRange: ResolvedInterpret =
+        row.interpret === 'tone-spec' || row.interpret === 'parametric'
+          ? row.interpret
+          : preferSpec
+            ? 'tone-spec'
+            : 'parametric';
+      if (chosenRange === 'tone-spec') {
+        if (!row.hidden) {
+          program.tones.push({
+            kind: 'spec',
+            key,
+            rowId: row.id,
+            freq: fns[0],
+            amp: fns[1],
+            tMin: range.lo,
+            tMax: range.hi,
+            ...(range.dynamic ? { tMinFn: range.loFn, tMaxFn: range.hiFn } : {}),
+          });
+        }
+        program.animated = true;
+        return {
+          kind: 'plot',
+          message: range.dynamic
+            ? `音: スペクトル（${range.name}・▶ 再生で鳴ります）`
+            : `音: スペクトル（${fmt(range.lo)} ≤ ${range.name} ≤ ${fmt(range.hi)}・▶ 再生で鳴ります）`,
+          visual: 'tone',
+          interpret: chosenRange,
+          options: rangeOptions,
+        };
+      }
       push(
         {
           ...base(compiled.cost),
@@ -1877,19 +2077,27 @@ function compileRow(
         kind: 'plot',
         message: range.dynamic ? `媒介変数表示（${range.name}）` : `媒介変数表示（${fmt(range.lo)} ≤ ${range.name} ≤ ${fmt(range.hi)}）`,
         visual: 'line',
+        interpret: chosenRange,
+        options: rangeOptions,
       };
     }
 
-    const { chosen, options } = resolveInterpret(dim, !!compiled.pair, deps, row.interpret);
+    const preferWave = dim === 1 && usesSamplerKind(e, c, 'wave1d');
+    const { chosen, options } = resolveInterpret(dim, !!compiled.pair, deps, row.interpret, preferWave);
     const label = options.find((o) => o.id === chosen)!.label;
 
     if (chosen === 'value') {
       return { kind: 'value', value: evaluate(compiled), interpret: chosen, options };
     }
+    if (chosen === 'tone-wave') {
+      if (!row.hidden) program.tones.push({ kind: 'wave', key, rowId: row.id, fn: fns[0] });
+      program.animated = true;
+      return { kind: 'plot', message: `${label}（▶ 再生で鳴ります）`, visual: 'tone', interpret: chosen, options };
+    }
     if (chosen === 'tone') {
       const freq = fns[0];
       const amp = dim >= 2 ? fns[1] : () => 0.5;
-      if (!row.hidden) program.tones.push({ key, rowId: row.id, freq, amp });
+      if (!row.hidden) program.tones.push({ kind: 'osc', key, rowId: row.id, freq, amp });
       program.animated = true;
       return { kind: 'plot', message: `${label}（▶ 再生で鳴ります）`, visual: 'tone', interpret: chosen, options };
     }

@@ -197,6 +197,54 @@ class Generator {
   private done = new Set<string>();
   private emitting = new Set<string>();
   private cseVars = new Set<string>();
+  private samplers: string[] = [];
+  private samplerDecls: string[] = [];
+  private samplerHelpers = new Set<string>();
+
+  private samplerHeader(): string {
+    if (this.samplers.length === 0) return '';
+    return `// @samplers ${this.samplers.join(',')}\n${this.samplerDecls.join('\n')}\n`;
+  }
+
+  private registerSampler(id: string, kind: 'rgba2d' | 'video3d' | 'wave1d' | 'spec2d'): number {
+    let slot = this.samplers.indexOf(id);
+    if (slot < 0) {
+      slot = this.samplers.length;
+      if (slot >= 8) throw new GlslUnsupported('GPU で同時に参照できるテクスチャ関数は 8 個までです');
+      this.samplers.push(id);
+      if (kind === 'video3d') {
+        this.samplerDecls.push(
+          `uniform highp sampler2DArray u_tex_${slot};`,
+          `uniform vec4 u_tex_b_${slot};`,
+          `uniform vec2 u_tex_t_${slot};`,
+        );
+      } else {
+        this.samplerDecls.push(`uniform sampler2D u_tex_${slot};`, `uniform vec4 u_tex_b_${slot};`);
+      }
+    }
+    const hKey = `${slot}:${kind}`;
+    if (!this.samplerHelpers.has(hKey)) {
+      this.samplerHelpers.add(hKey);
+      if (kind === 'rgba2d') {
+        this.defs.push(
+          `vec4 p_s${slot}(float sx, float sy) { vec2 uv = (vec2(sx, sy) - u_tex_b_${slot}.xy) * u_tex_b_${slot}.zw; if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) return vec4(0.0); return texture(u_tex_${slot}, vec2(uv.x, 1.0 - uv.y)); }`,
+        );
+      } else if (kind === 'video3d') {
+        this.defs.push(
+          `vec4 p_s${slot}(float sx, float sy, float st) { vec2 uv = (vec2(sx, sy) - u_tex_b_${slot}.xy) * u_tex_b_${slot}.zw; if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0 || u_tex_t_${slot}.y <= 0.0) return vec4(0.0); float f = u_tex_t_${slot}.x > 0.0 ? clamp(st / u_tex_t_${slot}.x, 0.0, 1.0) * (u_tex_t_${slot}.y - 1.0) : 0.0; float f0 = floor(f); float f1 = min(f0 + 1.0, u_tex_t_${slot}.y - 1.0); vec2 tc = vec2(uv.x, 1.0 - uv.y); return mix(texture(u_tex_${slot}, vec3(tc, f0)), texture(u_tex_${slot}, vec3(tc, f1)), f - f0); }`,
+        );
+      } else if (kind === 'wave1d') {
+        this.defs.push(
+          `float p_s${slot}(float st) { if (u_tex_b_${slot}.x <= 0.0 || st < 0.0 || st > u_tex_b_${slot}.x) return 0.0; return texture(u_tex_${slot}, vec2(st / u_tex_b_${slot}.x, 0.5)).r * 2.0 - 1.0; }`,
+        );
+      } else if (kind === 'spec2d') {
+        this.defs.push(
+          `float p_s${slot}(float st, float sf) { if (u_tex_b_${slot}.x <= 0.0 || u_tex_b_${slot}.y <= 0.0 || st < 0.0 || st > u_tex_b_${slot}.x || sf < 0.0 || sf > u_tex_b_${slot}.y) return 0.0; float q = texture(u_tex_${slot}, vec2(st / u_tex_b_${slot}.x, sf / u_tex_b_${slot}.y)).r; return q * q; }`,
+        );
+      }
+    }
+    return slot;
+  }
 
   constructor(private c: Compiler) {}
 
@@ -251,7 +299,7 @@ class Generator {
       })
       .join('\n');
     return `${HEADER}
-${this.protos.join('\n')}
+${this.samplerHeader()}${this.protos.join('\n')}
 ${this.defs.join('\n')}
 void main() {
   float x = u_center.x + (gl_FragCoord.x - 0.5 * u_size.x) / u_scale;
@@ -301,6 +349,34 @@ ${body}
     const complex = shape === COMPLEX;
     const fnames = Array.from({ length: complex ? 1 : shape }, (_, i) => this.name('f', `${sig}#${i}`));
     if (this.done.has(sig)) return { fnames, complex };
+    if (def.external) {
+      const ext = def.external;
+      const slot = this.registerSampler(ext.id, ext.kind);
+      const n = argDims.reduce((s, d) => s + slots(d), 0);
+      const params = Array.from({ length: n }, (_, i) => `float a${i}`).join(', ');
+      const header = (f: string) => `float ${f}(float x, float y${params ? ', ' + params : ''})`;
+      if (ext.kind === 'rgba2d') {
+        const swiz = ['r', 'g', 'b', 'a'];
+        for (let comp = 0; comp < 4; comp++) {
+          this.protos.push(`${header(fnames[comp])};`);
+          this.defs.push(`${header(fnames[comp])} { return p_s${slot}(a0, a1).${swiz[comp]}; }`);
+        }
+      } else if (ext.kind === 'video3d') {
+        const swiz = ['r', 'g', 'b', 'a'];
+        for (let comp = 0; comp < 4; comp++) {
+          this.protos.push(`${header(fnames[comp])};`);
+          this.defs.push(`${header(fnames[comp])} { return p_s${slot}(a0, a1, a2).${swiz[comp]}; }`);
+        }
+      } else if (ext.kind === 'wave1d') {
+        this.protos.push(`${header(fnames[0])};`);
+        this.defs.push(`${header(fnames[0])} { return p_s${slot}(a0); }`);
+      } else {
+        this.protos.push(`${header(fnames[0])};`);
+        this.defs.push(`${header(fnames[0])} { return p_s${slot}(a0, a1); }`);
+      }
+      this.done.add(sig);
+      return { fnames, complex: false };
+    }
     if (this.emitting.has(sig)) throw new GlslUnsupported('再帰する関数は GPU では計算できません');
     // z_n(c) = f(z_{n-1}(c)) の形の漸化式は、再帰ではなくループの関数にすれば GPU でも計算できる
     const rec = findRecurrence(def);
@@ -719,7 +795,7 @@ ${body}
     lines.push('  outColor = vec4(col * a, a);');
     lines.push('}');
 
-    return [HEADER, ...this.protos, ...this.defs, ...lines].join('\n');
+    return [HEADER, this.samplerHeader(), ...this.protos, ...this.defs, ...lines].join('\n');
   }
 
   pointCloudVertexShader(pointNode: Node, varNames: string[]): string {
@@ -737,6 +813,7 @@ ${body}
     }
     const out = this.expr(roots[0], params);
     this.cseVars.clear();
+    if (this.samplers.length > 0) throw new GlslUnsupported('点群の頂点シェーダーでは外部サンプラーを使えません');
     if (out.complex || out.length < 2) throw new GlslUnsupported('2 次元以上の点が必要です');
 
     const vsHeader = HEADER.replace('out vec4 outColor;\n', '') +

@@ -80,7 +80,7 @@ export function parseRowStatements(latex: string): Statement[] {
   return [parseStatement(latex)];
 }
 
-// 行に書かれたローマン体の複数文字の名前（\operatorname{lerp} など）を集める。
+// 行に書かれたローマン体の複数文字の名前（\operatorname{lerp} や \mathrm{file}2 など）を集める。
 // 入力欄で、同じ文字を打つと自動でローマン体にするのに使う（添字の中の下付き文字は除く）
 export function definedWords(latex: string): string[] {
   let toks: Token[];
@@ -90,12 +90,13 @@ export function definedWords(latex: string): string[] {
     return [];
   }
   const out: string[] = [];
-  // \operatorname{name} の形
+  // \operatorname{name} や \mathrm{name} の形
   for (let i = 0; i + 1 < toks.length; i++) {
     const r = readTextWord(toks, i);
     const inSub = isSym(toks[i - 1], '_') || (isSym(toks[i - 1], '{') && isSym(toks[i - 2], '_'));
-    if (r && !inSub && r.word.length >= 2 && /^[a-zA-Z]+$/.test(r.word) && !['where', 'for', 'otherwise', 'else', 'if'].includes(r.word)) {
+    if (r && !inSub && r.word.length >= 2 && /^[a-zA-Z][a-zA-Z0-9]*$/.test(r.word) && !['where', 'for', 'otherwise', 'else', 'if'].includes(r.word)) {
       out.push(r.word);
+      i = r.next - 1;
     }
   }
   return out;
@@ -103,12 +104,70 @@ export function definedWords(latex: string): string[] {
 
 const isSym = (tok: Token | undefined, v: string) => !!tok && tok.t === 'sym' && tok.v === v;
 
-// toks[i] から始まる \operatorname{…} や \text{…} の中身の文字列を読む。
-// MathLive は \operatorname{\mathrm{for}} のように入れ子で出すことがあるので、入れ子もたどる。
-// 読めなければ null、読めたら文字列と次のトークンの位置を返す
-function readTextWord(toks: Token[], i: number): { word: string; next: number } | null {
+const isReservedWord = (w: string) =>
+  w in COMPLEX_WORDS ||
+  w in INVERSE ||
+  CMD_FUNCTIONS.has(w) ||
+  PLAIN_FUNCTIONS.includes(w) ||
+  KEYWORDS.includes(w as 'where') ||
+  w === 'otherwise' ||
+  w === 'else' ||
+  w === 'if' ||
+  w === 'd';
+
+// 1 ブロック分の \operatorname{…} / \mathrm{…} / \text{…} / {\rm …} / \rm{…} を読む
+function readSingleTextWord(toks: Token[], i: number): { word: string; next: number; roman: boolean } | null {
   const t = toks[i];
-  if (!t || t.t !== 'cmd' || !TEXT_CMDS.has(t.v) || !isSym(toks[i + 1], '{')) return null;
+  if (!t) return null;
+  // {\rm foo123} の形
+  const t1 = toks[i + 1];
+  if (isSym(t, '{') && t1 && t1.t === 'cmd' && t1.v === 'rm') {
+    let j = i + 2;
+    let word = '';
+    while (!isSym(toks[j], '}')) {
+      const tok = toks[j];
+      if (!tok || tok.t === 'eof') return null;
+      if (tok.t === 'id' || tok.t === 'num') {
+        word += tok.v;
+        j++;
+        continue;
+      }
+      const inner = readSingleTextWord(toks, j);
+      if (!inner) return null;
+      word += inner.word;
+      j = inner.next;
+    }
+    return word ? { word, next: j + 1, roman: true } : null;
+  }
+  // \rm foo123（波括弧なし）または \rm{foo123}
+  if (t.t === 'cmd' && t.v === 'rm') {
+    if (isSym(toks[i + 1], '{')) {
+      let j = i + 2;
+      let word = '';
+      while (!isSym(toks[j], '}')) {
+        const tok = toks[j];
+        if (!tok || tok.t === 'eof') return null;
+        if (tok.t === 'id' || tok.t === 'num') {
+          word += tok.v;
+          j++;
+          continue;
+        }
+        const inner = readSingleTextWord(toks, j);
+        if (!inner) return null;
+        word += inner.word;
+        j = inner.next;
+      }
+      return word ? { word, next: j + 1, roman: true } : null;
+    }
+    let j = i + 1;
+    let word = '';
+    while (toks[j] && (toks[j].t === 'id' || (toks[j].t === 'num' && !(toks[j] as { v: string }).v.includes('.')))) {
+      word += (toks[j] as { v: string }).v;
+      j++;
+    }
+    return word ? { word, next: j, roman: true } : null;
+  }
+  if (t.t !== 'cmd' || !TEXT_CMDS.has(t.v) || !isSym(toks[i + 1], '{')) return null;
   let j = i + 2;
   let word = '';
   while (!isSym(toks[j], '}')) {
@@ -119,12 +178,39 @@ function readTextWord(toks: Token[], i: number): { word: string; next: number } 
       j++;
       continue;
     }
-    const inner = readTextWord(toks, j);
+    const inner = readSingleTextWord(toks, j);
     if (!inner) return null;
     word += inner.word;
     j = inner.next;
   }
-  return { word, next: j + 1 };
+  return { word, next: j + 1, roman: t.v === 'mathrm' };
+}
+
+// toks[i] から始まる \operatorname{…}・\mathrm{…}・\text{…}・{\rm …} の中身の文字列を読む。
+// MathLive は \rm で数字を打つと \mathrm{media}223\mathrm{AMSpec} のように数字の前後で \mathrm を分割して出すため、
+// \mathrm / {\rm …} の直後に整数（小数点なし）や後続の \mathrm / {\rm …} が続く場合は 1 つの名前として結合する。
+function readTextWord(toks: Token[], i: number): { word: string; next: number } | null {
+  const first = readSingleTextWord(toks, i);
+  if (!first) return null;
+  let word = first.word;
+  let next = first.next;
+  if (first.roman && word.length > 0 && !isReservedWord(word)) {
+    for (;;) {
+      const tok = toks[next];
+      if (tok && tok.t === 'num' && !tok.v.includes('.')) {
+        word += tok.v;
+        next++;
+        const after = readSingleTextWord(toks, next);
+        if (after && after.roman && after.word.length > 0) {
+          word += after.word;
+          next = after.next;
+          continue;
+        }
+      }
+      break;
+    }
+  }
+  return { word, next };
 }
 
 // 括弧の外にある w,h,e,r,e や f,o,r の並び、\text{where} などをキーワードに変える
@@ -437,9 +523,19 @@ class Parser {
           this.expectSym(']');
           return e;
         }
-        case '{':
+        case '{': {
           this.pos--;
+          const r = readTextWord(this.toks, this.pos);
+          if (r) {
+            this.pos = r.next;
+            if (r.word in COMPLEX_WORDS) return this.functionApp(COMPLEX_WORDS[r.word]);
+            if (r.word in INVERSE || CMD_FUNCTIONS.has(r.word) || PLAIN_FUNCTIONS.includes(r.word)) {
+              return this.functionApp(r.word);
+            }
+            return this.identifier(r.word);
+          }
           return this.group();
+        }
         case 'labs': {
           const e = this.expr();
           this.expectSym('rabs');
@@ -934,7 +1030,7 @@ class Parser {
     if (name === 'Re' || name === 'Im') return this.functionApp(name.toLowerCase());
     if (name === 'arg') return this.functionApp('arg');
     if (name === 'overline' || name === 'bar') return { k: 'call', name: 'conj', args: [this.group()] };
-    if (TEXT_CMDS.has(name)) {
+    if (TEXT_CMDS.has(name) || name === 'rm') {
       const word = this.rawWord();
       if (word in COMPLEX_WORDS) return this.functionApp(COMPLEX_WORDS[word]);
       if (word in INVERSE || CMD_FUNCTIONS.has(word) || PLAIN_FUNCTIONS.includes(word)) {
