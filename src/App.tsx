@@ -1175,31 +1175,27 @@ export function App() {
           />
         )}
           <div className="graph-tools">
-            {!layout.graphOnly && (
-              <button
-                onClick={() => setLayout((l) => ({ ...l, metaCollapsed: !l.metaCollapsed }))}
-                title={layout.metaCollapsed ? 'メタ情報を出す' : 'メタ情報を隠す'}
-              >
-                {layout.metaCollapsed ? '▴ メタ情報' : '▾ メタ情報'}
+            <div className="graph-tools-left">
+              <button onClick={toggleFullscreen} title="グラフを画面いっぱいに表示（Esc で戻る）">
+                {fullscreen ? '✕ 全画面を終了' : '⛶ 全画面'}
               </button>
-            )}
-            <button
-              onClick={() => setLayout((l) => ({ ...l, graphOnly: !l.graphOnly }))}
-              title={layout.graphOnly ? '元の表示に戻す（Esc）' : '式とメタ情報を隠して、グラフだけにする'}
-            >
-              {layout.graphOnly ? '⤡ 戻す' : '⤢ 最大化'}
-            </button>
-            <button onClick={toggleFullscreen} title="グラフを画面いっぱいに表示（Esc で戻る）">
-              {fullscreen ? '✕ 全画面を終了' : '⛶ 全画面'}
-            </button>
-            {activeFile.dim === '3d' ? (
-              <SpaceSettings view={view3d} onChange={setView3d} />
-            ) : (
-              <GraphSettings graph={graph} onChange={setGraph} />
-            )}
-            <button onClick={() => (activeFile.dim === '3d' ? setView3d(DEFAULT_VIEW_3D) : setView(DEFAULT_VIEW))} title="表示範囲を初期状態に戻す">
-              ⟲ 原点に戻す
-            </button>
+              <button
+                onClick={() => setLayout((l) => ({ ...l, graphOnly: !l.graphOnly }))}
+                title={layout.graphOnly ? '元の表示に戻す（Esc）' : '式とメタ情報を隠して、グラフだけにする'}
+              >
+                {layout.graphOnly ? '⤡ 戻す' : '⤢ 最大化'}
+              </button>
+              <button onClick={() => (activeFile.dim === '3d' ? setView3d(DEFAULT_VIEW_3D) : setView(DEFAULT_VIEW))} title="表示範囲を初期状態に戻す">
+                ⟲ 原点に戻す
+              </button>
+            </div>
+            <div className="graph-tools-right">
+              {activeFile.dim === '3d' ? (
+                <SpaceSettings view={view3d} onChange={setView3d} />
+              ) : (
+                <GraphSettings graph={graph} onChange={setGraph} />
+              )}
+            </div>
           </div>
           {exportLockHint && hasActiveExport && (
             <div className="graph-export-hint" role="status" aria-live="polite">

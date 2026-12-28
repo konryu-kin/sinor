@@ -333,17 +333,16 @@ export function GraphSettings({ graph, onChange }: { graph: GraphStyle; onChange
   const anyGuide = graph.grid || graph.minorGrid || graph.axes || graph.labels;
   const setAllGuides = (v: boolean) => onChange({ ...graph, grid: v, minorGrid: v, axes: v, labels: v });
 
-  const guideBtn = (key: 'grid' | 'minorGrid' | 'axes' | 'labels', label: string, icon: React.ReactNode) => (
-    <button
-      key={key}
-      type="button"
-      className={'sp-toggle gs-guide-btn' + (graph[key] ? ' active' : '')}
-      aria-pressed={graph[key]}
-      onClick={() => onChange({ ...graph, [key]: !graph[key] })}
-    >
-      {icon}
+  const guideCheck = (key: 'grid' | 'minorGrid' | 'axes' | 'labels', label: string, icon: React.ReactNode) => (
+    <label key={key} className="gs-check-item">
+      <input
+        type="checkbox"
+        checked={graph[key]}
+        onChange={() => onChange({ ...graph, [key]: !graph[key] })}
+      />
+      <span className="gs-check-icon" aria-hidden="true">{icon}</span>
       <span>{label}</span>
-    </button>
+    </label>
   );
 
   const bgOpts: { value: GraphStyle['background']; label: string; chip: string }[] = [
@@ -372,29 +371,29 @@ export function GraphSettings({ graph, onChange }: { graph: GraphStyle; onChange
                 {anyGuide ? 'すべてオフ' : 'すべてオン'}
               </button>
             </div>
-            <div className="gs-grid">
-              {guideBtn(
+            <div className="gs-check-list">
+              {guideCheck(
                 'grid',
                 '格子',
                 <svg width="13" height="13" viewBox="0 0 14 14" aria-hidden="true">
                   <path d="M1 5H13M1 9H13M5 1V13M9 1V13" stroke="currentColor" strokeWidth="1.2" fill="none" />
                 </svg>,
               )}
-              {guideBtn(
+              {guideCheck(
                 'minorGrid',
                 '細かい格子',
                 <svg width="13" height="13" viewBox="0 0 14 14" aria-hidden="true">
                   <path d="M1 4H13M1 7H13M1 10H13M4 1V13M7 1V13M10 1V13" stroke="currentColor" strokeWidth="0.9" fill="none" opacity="0.85" />
                 </svg>,
               )}
-              {guideBtn(
+              {guideCheck(
                 'axes',
                 '軸',
                 <svg width="13" height="13" viewBox="0 0 14 14" aria-hidden="true">
                   <path d="M1 7H13M7 1V13" stroke="currentColor" strokeWidth="1.5" fill="none" />
                 </svg>,
               )}
-              {guideBtn(
+              {guideCheck(
                 'labels',
                 '目盛り',
                 <svg width="13" height="13" viewBox="0 0 14 14" aria-hidden="true">
@@ -408,18 +407,18 @@ export function GraphSettings({ graph, onChange }: { graph: GraphStyle; onChange
             <div className="sp-head">
               <span className="sp-label">背景</span>
             </div>
-            <div className="sp-row">
+            <div className="gs-check-list">
               {bgOpts.map((o) => (
-                <button
-                  key={o.value}
-                  type="button"
-                  className={'sp-toggle gs-bg-btn' + (graph.background === o.value ? ' active' : '')}
-                  aria-pressed={graph.background === o.value}
-                  onClick={() => onChange({ ...graph, background: o.value })}
-                >
+                <label key={o.value} className="gs-check-item">
+                  <input
+                    type="radio"
+                    name="graph-bg"
+                    checked={graph.background === o.value}
+                    onChange={() => onChange({ ...graph, background: o.value })}
+                  />
                   <span className={`gs-chip ${o.chip}`} aria-hidden="true" />
                   <span>{o.label}</span>
-                </button>
+                </label>
               ))}
             </div>
           </div>
@@ -438,7 +437,7 @@ export function GraphSettings({ graph, onChange }: { graph: GraphStyle; onChange
   );
 }
 
-// 3D タブ用の表示設定ポップオーバー（投影方式・範囲クリップ・箱/軸/曲面格子・視点プリセット）
+// 3D タブ用の表示設定ポップオーバー（投影方式・範囲クリップ・箱/軸/曲面格子・陰影）
 export function SpaceSettings({ view, onChange }: { view: View3D; onChange: (v: View3D) => void }) {
   const [open, setOpen] = useState(false);
   const wrapRef = useRef<HTMLDivElement>(null);
@@ -466,9 +465,6 @@ export function SpaceSettings({ view, onChange }: { view: View3D; onChange: (v: 
   const ortho = view.ortho === true;
   const ao = view.ao !== false;
   const shadows = view.shadows === true;
-
-  const setPreset = (yaw: number, pitch: number) =>
-    onChange({ ...view, yaw, pitch, target: [0, 0, 0] });
 
   return (
     <div className="graph-settings" ref={wrapRef}>
@@ -511,40 +507,39 @@ export function SpaceSettings({ view, onChange }: { view: View3D; onChange: (v: 
             <div className="sp-head">
               <span className="sp-label">範囲とガイド</span>
             </div>
-            <div className="gs-grid">
-              <button
-                type="button"
-                className={'sp-toggle gs-guide-btn' + (clip ? ' active' : '')}
-                aria-pressed={clip}
-                title="[-r, r]³ の箱の外側を切り抜く"
-                onClick={() => onChange({ ...view, clip: !clip })}
-              >
-                <span>範囲クリップ</span>
-              </button>
-              <button
-                type="button"
-                className={'sp-toggle gs-guide-btn' + (showBox ? ' active' : '')}
-                aria-pressed={showBox}
-                onClick={() => onChange({ ...view, showBox: !showBox })}
-              >
-                <span>箱</span>
-              </button>
-              <button
-                type="button"
-                className={'sp-toggle gs-guide-btn' + (showAxes ? ' active' : '')}
-                aria-pressed={showAxes}
-                onClick={() => onChange({ ...view, showAxes: !showAxes })}
-              >
-                <span>軸・目盛り</span>
-              </button>
-              <button
-                type="button"
-                className={'sp-toggle gs-guide-btn' + (showGrid ? ' active' : '')}
-                aria-pressed={showGrid}
-                onClick={() => onChange({ ...view, showGrid: !showGrid })}
-              >
-                <span>曲面格子</span>
-              </button>
+            <div className="gs-check-list">
+              <label className="gs-check-item" title="[-r, r]³ の箱の外側を切り抜く">
+                <input
+                  type="checkbox"
+                  checked={clip}
+                  onChange={() => onChange({ ...view, clip: !clip })}
+                />
+                <span>範囲の制限</span>
+              </label>
+              <label className="gs-check-item">
+                <input
+                  type="checkbox"
+                  checked={showBox}
+                  onChange={() => onChange({ ...view, showBox: !showBox })}
+                />
+                <span>ボックスの表示</span>
+              </label>
+              <label className="gs-check-item">
+                <input
+                  type="checkbox"
+                  checked={showAxes}
+                  onChange={() => onChange({ ...view, showAxes: !showAxes })}
+                />
+                <span>軸・目盛りの表示</span>
+              </label>
+              <label className="gs-check-item">
+                <input
+                  type="checkbox"
+                  checked={showGrid}
+                  onChange={() => onChange({ ...view, showGrid: !showGrid })}
+                />
+                <span>曲面にグリッドを表示</span>
+              </label>
             </div>
           </div>
 
@@ -570,26 +565,6 @@ export function SpaceSettings({ view, onChange }: { view: View3D; onChange: (v: 
                 onClick={() => onChange({ ...view, shadows: !shadows })}
               >
                 シャドウ
-              </button>
-            </div>
-          </div>
-
-          <div className="sp-section">
-            <div className="sp-head">
-              <span className="sp-label">視点プリセット</span>
-            </div>
-            <div className="gs-grid">
-              <button type="button" className="sp-toggle" onClick={() => setPreset(0, 0.001)}>
-                正面 (YZ)
-              </button>
-              <button type="button" className="sp-toggle" onClick={() => setPreset(-Math.PI / 2, 0.001)}>
-                側面 (XZ)
-              </button>
-              <button type="button" className="sp-toggle" onClick={() => setPreset(-Math.PI / 2, Math.PI / 2)}>
-                上面 (XY)
-              </button>
-              <button type="button" className="sp-toggle" onClick={() => setPreset(DEFAULT_VIEW_3D.yaw, DEFAULT_VIEW_3D.pitch)}>
-                斜め既定
               </button>
             </div>
           </div>

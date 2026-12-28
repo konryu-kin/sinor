@@ -8,7 +8,9 @@ import {
   cameraBasis,
   clampPitch,
   DEFAULT_FOV,
+  eyeOf,
   project,
+  targetOf,
   tickStep,
   type CameraOverride,
   type Vec3,
@@ -146,6 +148,30 @@ export function SpaceCanvas({ program, t, view, dark, onViewChange, onErrors, sn
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [program, view, theme, ovKey, t, size]);
 
+  const orbitBy = (dx: number, dy: number, speed = 0.008) => {
+    const ov = overrideRef.current;
+    if (ov?.eye && !ov?.target) {
+      // カメラ位置だけ export で固定されているときは、その位置から見回す（視線方向を回転させる）
+      const eye = ov.eye;
+      onViewChange((v) => {
+        const cur = v.target ?? [0, 0, 0];
+        const rx = cur[0] - eye[0];
+        const ry = cur[1] - eye[1];
+        const rz = cur[2] - eye[2];
+        const dist = Math.hypot(rx, ry, rz) || effRange;
+        const yaw = Math.atan2(ry, rx) + dx * 0.006;
+        const pitch = clampPitch(Math.asin(Math.max(-1, Math.min(1, rz / dist))) + dy * 0.006);
+        const c = Math.cos(pitch);
+        return {
+          ...v,
+          target: [eye[0] + dist * c * Math.cos(yaw), eye[1] + dist * c * Math.sin(yaw), eye[2] + dist * Math.sin(pitch)],
+        };
+      });
+    } else {
+      onViewChange((v) => ({ ...v, yaw: v.yaw - dx * speed, pitch: clampPitch(v.pitch + dy * speed) }));
+    }
+  };
+
   // ドラッグで回転、Shift+ドラッグ または 右ドラッグでパン
   const drag = useRef<{ x: number; y: number; pan: boolean } | null>(null);
   const onPointerDown = (e: React.PointerEvent) => {
@@ -170,25 +196,8 @@ export function SpaceCanvas({ program, t, view, dark, onViewChange, onErrors, sn
         ];
         return { ...v, target: next };
       });
-    } else if (override?.eye && !override?.target) {
-      // カメラ位置だけ export で固定されているときは、その位置から見回す（視線方向を回転させる）
-      const eye = override.eye;
-      onViewChange((v) => {
-        const cur = v.target ?? [0, 0, 0];
-        const rx = cur[0] - eye[0];
-        const ry = cur[1] - eye[1];
-        const rz = cur[2] - eye[2];
-        const dist = Math.hypot(rx, ry, rz) || effRange;
-        const yaw = Math.atan2(ry, rx) + dx * 0.006;
-        const pitch = clampPitch(Math.asin(Math.max(-1, Math.min(1, rz / dist))) + dy * 0.006);
-        const c = Math.cos(pitch);
-        return {
-          ...v,
-          target: [eye[0] + dist * c * Math.cos(yaw), eye[1] + dist * c * Math.sin(yaw), eye[2] + dist * Math.sin(pitch)],
-        };
-      });
     } else {
-      onViewChange((v) => ({ ...v, yaw: v.yaw - dx * 0.008, pitch: clampPitch(v.pitch + dy * 0.008) }));
+      orbitBy(dx, dy);
     }
   };
   const onPointerUp = () => {
@@ -223,6 +232,12 @@ export function SpaceCanvas({ program, t, view, dark, onViewChange, onErrors, sn
         onPointerUp={onPointerUp}
         onPointerCancel={onPointerUp}
         onContextMenu={(e) => e.preventDefault()}
+      />
+      <ViewGizmo
+        view={view}
+        override={override}
+        onOrbit={(dx, dy) => orbitBy(dx, dy, 0.012)}
+        onSnap={(yaw, pitch) => onViewChange((v) => ({ ...v, yaw, pitch }))}
       />
       {failure && <div className="space-failure">{failure}</div>}
     </div>
@@ -266,6 +281,184 @@ function drawLabels(canvas: HTMLCanvasElement, view: View3D, color: string, over
     put([0.06, 0.06, s], text);
   }
   ctx.globalAlpha = 1;
+}
+
+interface GizmoAxis {
+  id: string;
+  label: string;
+  dir: Vec3;
+  color: string;
+  positive: boolean;
+  yaw: number;
+  pitch: number;
+  oppYaw: number;
+  oppPitch: number;
+}
+
+const GIZMO_AXES: GizmoAxis[] = [
+  { id: '+x', label: 'X', dir: [1, 0, 0], color: '#e65050', positive: true, yaw: 0, pitch: 0, oppYaw: Math.PI, oppPitch: 0 },
+  { id: '-x', label: '-X', dir: [-1, 0, 0], color: '#e65050', positive: false, yaw: Math.PI, pitch: 0, oppYaw: 0, oppPitch: 0 },
+  { id: '+y', label: 'Y', dir: [0, 1, 0], color: '#2e9e7c', positive: true, yaw: Math.PI / 2, pitch: 0, oppYaw: -Math.PI / 2, oppPitch: 0 },
+  { id: '-y', label: '-Y', dir: [0, -1, 0], color: '#2e9e7c', positive: false, yaw: -Math.PI / 2, pitch: 0, oppYaw: Math.PI / 2, oppPitch: 0 },
+  { id: '+z', label: 'Z', dir: [0, 0, 1], color: '#399ee6', positive: true, yaw: -Math.PI / 2, pitch: Math.PI / 2, oppYaw: -Math.PI / 2, oppPitch: -Math.PI / 2 },
+  { id: '-z', label: '-Z', dir: [0, 0, -1], color: '#399ee6', positive: false, yaw: -Math.PI / 2, pitch: -Math.PI / 2, oppYaw: -Math.PI / 2, oppPitch: Math.PI / 2 },
+];
+
+function angleDiff(a: number, b: number): number {
+  let d = (a - b) % (Math.PI * 2);
+  if (d > Math.PI) d -= Math.PI * 2;
+  if (d < -Math.PI) d += Math.PI * 2;
+  return Math.abs(d);
+}
+
+// Blender 風の 3D 軸ギズモ（ドラッグで回転、各軸の丸をクリックでその向きへスナップ）
+function ViewGizmo({
+  view,
+  override,
+  onOrbit,
+  onSnap,
+}: {
+  view: View3D;
+  override?: CameraOverride;
+  onOrbit: (dx: number, dy: number) => void;
+  onSnap: (yaw: number, pitch: number) => void;
+}) {
+  const dragRef = useRef<{ x: number; y: number; startX: number; startY: number; axis: GizmoAxis | null; moved: boolean } | null>(null);
+  const [hoverId, setHoverId] = useState<string | null>(null);
+
+  const eye = eyeOf(view, override);
+  const tgt = targetOf(view, override);
+  const dx0 = eye[0] - tgt[0];
+  const dy0 = eye[1] - tgt[1];
+  const dz0 = eye[2] - tgt[2];
+  const len = Math.hypot(dx0, dy0, dz0) || 1;
+  const toward: Vec3 = [dx0 / len, dy0 / len, dz0 / len];
+  const { right, up } = cameraBasis(view, override);
+
+  const C = 44;
+  const R = 29;
+  const projected = GIZMO_AXES.map((axis) => {
+    const sx = C + (axis.dir[0] * right[0] + axis.dir[1] * right[1] + axis.dir[2] * right[2]) * R;
+    const sy = C - (axis.dir[0] * up[0] + axis.dir[1] * up[1] + axis.dir[2] * up[2]) * R;
+    const depth = axis.dir[0] * toward[0] + axis.dir[1] * toward[1] + axis.dir[2] * toward[2];
+    return { axis, sx, sy, depth };
+  }).sort((a, b) => a.depth - b.depth);
+
+  const snapToAxis = (axis: GizmoAxis) => {
+    const isPole = Math.abs(axis.pitch) > Math.PI / 2 - 0.01;
+    const alreadyHere = isPole
+      ? Math.abs(view.pitch - axis.pitch) < 0.04
+      : Math.abs(view.pitch - axis.pitch) < 0.04 && angleDiff(view.yaw, axis.yaw) < 0.04;
+    if (axis.positive && alreadyHere) {
+      onSnap(axis.oppYaw, axis.oppPitch);
+    } else {
+      onSnap(axis.yaw, axis.pitch);
+    }
+  };
+
+  const onPointerDown = (e: React.PointerEvent, axis: GizmoAxis | null) => {
+    e.stopPropagation();
+    (e.currentTarget as Element).setPointerCapture(e.pointerId);
+    dragRef.current = { x: e.clientX, y: e.clientY, startX: e.clientX, startY: e.clientY, axis, moved: false };
+  };
+
+  const onPointerMove = (e: React.PointerEvent) => {
+    const d = dragRef.current;
+    if (!d) return;
+    e.stopPropagation();
+    const dx = e.clientX - d.x;
+    const dy = e.clientY - d.y;
+    const total = Math.hypot(e.clientX - d.startX, e.clientY - d.startY);
+    if (total > 3) d.moved = true;
+    d.x = e.clientX;
+    d.y = e.clientY;
+    if (d.moved) onOrbit(dx, dy);
+  };
+
+  const onPointerUp = (e: React.PointerEvent) => {
+    const d = dragRef.current;
+    dragRef.current = null;
+    if (!d) return;
+    e.stopPropagation();
+    if (!d.moved && d.axis) snapToAxis(d.axis);
+  };
+
+  return (
+    <div
+      className="view-gizmo"
+      title="ドラッグで回転 / 各軸をクリックで視点切替（再クリックで反対側）"
+      onPointerDown={(e) => onPointerDown(e, null)}
+      onPointerMove={onPointerMove}
+      onPointerUp={onPointerUp}
+      onPointerCancel={onPointerUp}
+      onContextMenu={(e) => e.preventDefault()}
+    >
+      <svg width="88" height="88" viewBox="0 0 88 88" aria-label="3D 視点ギズモ">
+        <circle className="view-gizmo-bg" cx={C} cy={C} r="40" />
+        {/* 棒を先にすべて描き、丸と文字が必ず上に来るようにする */}
+        {projected.map(({ axis, sx, sy, depth }) => {
+          if (!axis.positive) return null;
+          const alpha = depth < -0.15 ? 0.62 : 1;
+          return (
+            <line
+              key={`line-${axis.id}`}
+              x1={C}
+              y1={C}
+              x2={sx}
+              y2={sy}
+              stroke={axis.color}
+              strokeWidth="2.2"
+              strokeLinecap="round"
+              style={{ opacity: alpha }}
+              pointerEvents="none"
+            />
+          );
+        })}
+        {projected.map(({ axis, sx, sy, depth }) => {
+          const isHover = hoverId === axis.id;
+          const alpha = axis.positive ? (depth < -0.15 ? 0.62 : 1) : isHover ? 0.95 : depth < -0.15 ? 0.35 : 0.65;
+          const r = axis.positive ? 9 : 6.5;
+          return (
+            <g
+              key={axis.id}
+              className="view-gizmo-axis"
+              style={{ opacity: alpha }}
+              onPointerEnter={() => setHoverId(axis.id)}
+              onPointerLeave={() => setHoverId((cur) => (cur === axis.id ? null : cur))}
+              onPointerDown={(e) => onPointerDown(e, axis)}
+              onPointerMove={onPointerMove}
+              onPointerUp={onPointerUp}
+              onPointerCancel={onPointerUp}
+            >
+              <circle
+                cx={sx}
+                cy={sy}
+                r={r}
+                fill={axis.positive ? axis.color : isHover ? axis.color : 'transparent'}
+                stroke={axis.color}
+                strokeWidth={axis.positive ? (isHover ? 1.8 : 0) : 1.5}
+              />
+              {(axis.positive || isHover) && (
+                <text
+                  x={sx}
+                  y={sy + 0.5}
+                  textAnchor="middle"
+                  dominantBaseline="central"
+                  fill="#ffffff"
+                  fontSize={axis.positive ? '10.5' : '8.5'}
+                  fontWeight="700"
+                  fontFamily="system-ui, sans-serif"
+                  pointerEvents="none"
+                >
+                  {axis.label}
+                </text>
+              )}
+            </g>
+          );
+        })}
+      </svg>
+    </div>
+  );
 }
 
 function rgb(hex: string): RGB {
