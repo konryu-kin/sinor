@@ -2824,15 +2824,15 @@ function compileRow3d(
       ) {
         const opts3: InterpretOption[] =
           shape3 === 1
-            ? [{ id: 'volume-alpha', label: '3D ボリューム（密度）' }]
+            ? [{ id: 'volume-alpha', label: '色+密度' }]
             : shape3 === 4
               ? [
-                  { id: 'volume-rgb', label: '3D ボリューム (RGBA)' },
-                  { id: 'volume-hsv', label: '3D ボリューム (HSVA)' },
+                  { id: 'volume-rgb', label: '色+密度 (RGBA)' },
+                  { id: 'volume-hsv', label: '色+密度 (HSVA)' },
                 ]
               : [
-                  { id: 'volume-rgb', label: '3D ボリューム (RGB)' },
-                  { id: 'volume-hsv', label: '3D ボリューム (HSV)' },
+                  { id: 'volume-rgb', label: '色+密度 (RGB)' },
+                  { id: 'volume-hsv', label: '色+密度 (HSV)' },
                 ];
         const chosen: ResolvedInterpret =
           row.interpret && row.interpret !== 'auto' && opts3.some((o) => o.id === row.interpret)
@@ -2844,7 +2844,7 @@ function compileRow3d(
           push({ ...base(16), kind: 'volume3d', shader }, depsAll);
           return {
             kind: 'plot',
-            message: opts3.find((o) => o.id === chosen)?.label ?? '3D ボリューム',
+            message: opts3.find((o) => o.id === chosen)?.label ?? '色+密度',
             visual: volSpace === 'alpha' ? 'color-alpha' : 'color-multi',
             interpret: chosen,
             options: opts3,

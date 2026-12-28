@@ -165,6 +165,17 @@ void main() {
   gl_Position = vec4(p, 0.0, 1.0);
 }`;
 
+const BLIT_FS = `#version 300 es
+precision highp float;
+uniform sampler2D uColorTex;
+uniform sampler2D uDepthTex;
+out vec4 outColor;
+void main() {
+  ivec2 px = ivec2(gl_FragCoord.xy);
+  outColor = texelFetch(uColorTex, px, 0);
+  gl_FragDepth = texelFetch(uDepthTex, px, 0).r;
+}`;
+
 interface GpuMesh {
   vao: WebGLVertexArrayObject;
   buffers: WebGLBuffer[];
@@ -184,6 +195,11 @@ export class SpaceRenderer {
   private meshProg: WebGLProgram;
   private lineProg: WebGLProgram;
   private pointProg: WebGLProgram;
+  private blitProg: WebGLProgram;
+  private sceneFbo: WebGLFramebuffer | null = null;
+  private sceneColorTex: WebGLTexture | null = null;
+  private sceneDepthTex: WebGLTexture | null = null;
+  private sceneFboSize = { w: 0, h: 0 };
   private meshes: GpuMesh[] = [];
   private implicits: { prog: WebGLProgram; color: RGB; opacity: number; material: number }[] = [];
   private volumes: { prog: WebGLProgram; color: RGB; opacity: number }[] = [];
@@ -213,6 +229,7 @@ export class SpaceRenderer {
     this.meshProg = program(gl, MESH_VS, MESH_FS);
     this.lineProg = program(gl, LINE_VS, FLAT_FS);
     this.pointProg = program(gl, POINT_VS, POINT_FS);
+    this.blitProg = program(gl, FULLSCREEN_VS, BLIT_FS);
     this.emptyVao = gl.createVertexArray()!;
   }
 
@@ -308,14 +325,74 @@ export class SpaceRenderer {
     ];
   }
 
+  private ensureSceneFbo(w: number, h: number): boolean {
+    const gl = this.gl;
+    if (this.sceneFbo && this.sceneFboSize.w === w && this.sceneFboSize.h === h) return true;
+    this.releaseSceneFbo();
+    const colorTex = gl.createTexture();
+    const depthTex = gl.createTexture();
+    const fbo = gl.createFramebuffer();
+    if (!colorTex || !depthTex || !fbo) {
+      if (colorTex) gl.deleteTexture(colorTex);
+      if (depthTex) gl.deleteTexture(depthTex);
+      if (fbo) gl.deleteFramebuffer(fbo);
+      return false;
+    }
+    gl.bindTexture(gl.TEXTURE_2D, colorTex);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+
+    gl.bindTexture(gl.TEXTURE_2D, depthTex);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.DEPTH_COMPONENT24, w, h, 0, gl.DEPTH_COMPONENT, gl.UNSIGNED_INT, null);
+
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, colorTex, 0);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, depthTex, 0);
+    const complete = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.bindTexture(gl.TEXTURE_2D, null);
+    if (!complete) {
+      gl.deleteTexture(colorTex);
+      gl.deleteTexture(depthTex);
+      gl.deleteFramebuffer(fbo);
+      return false;
+    }
+    this.sceneFbo = fbo;
+    this.sceneColorTex = colorTex;
+    this.sceneDepthTex = depthTex;
+    this.sceneFboSize = { w, h };
+    return true;
+  }
+
+  private releaseSceneFbo() {
+    const gl = this.gl;
+    if (this.sceneFbo) gl.deleteFramebuffer(this.sceneFbo);
+    if (this.sceneColorTex) gl.deleteTexture(this.sceneColorTex);
+    if (this.sceneDepthTex) gl.deleteTexture(this.sceneDepthTex);
+    this.sceneFbo = null;
+    this.sceneColorTex = null;
+    this.sceneDepthTex = null;
+    this.sceneFboSize = { w: 0, h: 0 };
+  }
+
   draw(view: View3D, theme: Theme, transparent = false, override?: CameraOverride, t = 0) {
     const gl = this.gl;
     const { width: w, height: h } = this.canvas;
+    const useDepthFbo = this.volumes.length > 0 && this.ensureSceneFbo(w, h);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, useDepthFbo ? this.sceneFbo : null);
     gl.viewport(0, 0, w, h);
     const bg = override?.bgColor ?? theme.background;
     gl.clearColor(transparent ? 0 : bg[0], transparent ? 0 : bg[1], transparent ? 0 : bg[2], transparent ? 0 : 1);
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
     gl.enable(gl.DEPTH_TEST);
+    gl.depthFunc(gl.LESS);
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
     const mvp = viewProjection(view, w / h, override);
@@ -415,11 +492,34 @@ export class SpaceRenderer {
       gl.drawArrays(gl.POINTS, 0, p.count);
     }
 
-    gl.depthMask(false);
-    drawMeshes(true);
-    drawImplicits(true);
-    if (invMvp && this.volumes.length > 0) {
+    if (useDepthFbo && invMvp && this.volumes.length > 0 && this.sceneColorTex && this.sceneDepthTex) {
+      // 不透明パスの色・深度を既定フレームバッファへコピーし、ボリュームは深度テクスチャで手前の物体に遮蔽させる
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      gl.viewport(0, 0, w, h);
+      gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+      gl.disable(gl.BLEND);
+      gl.enable(gl.DEPTH_TEST);
+      gl.depthFunc(gl.ALWAYS);
+      gl.depthMask(true);
+      gl.useProgram(this.blitProg);
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, this.sceneColorTex);
+      gl.uniform1i(loc(gl, this.blitProg, 'uColorTex'), 0);
+      gl.activeTexture(gl.TEXTURE1);
+      gl.bindTexture(gl.TEXTURE_2D, this.sceneDepthTex);
+      gl.uniform1i(loc(gl, this.blitProg, 'uDepthTex'), 1);
+      gl.bindVertexArray(this.emptyVao);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+      gl.activeTexture(gl.TEXTURE1);
+      gl.bindTexture(gl.TEXTURE_2D, null);
+      gl.depthFunc(gl.LESS);
+      gl.enable(gl.BLEND);
+      gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+
+      gl.depthMask(false);
       gl.disable(gl.DEPTH_TEST);
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, this.sceneDepthTex);
       gl.bindVertexArray(this.emptyVao);
       for (const vol of this.volumes) {
         gl.useProgram(vol.prog);
@@ -430,15 +530,25 @@ export class SpaceRenderer {
         gl.uniform3fv(loc(gl, vol.prog, 'uColor'), vol.color);
         gl.uniform1f(loc(gl, vol.prog, 'uOpacity'), vol.opacity);
         gl.uniform1f(loc(gl, vol.prog, 'uClip'), clipFlag);
+        gl.uniform1i(loc(gl, vol.prog, 'uDepthTex'), 0);
         gl.drawArrays(gl.TRIANGLES, 0, 3);
       }
+      gl.bindTexture(gl.TEXTURE_2D, null);
       gl.enable(gl.DEPTH_TEST);
+      drawMeshes(true);
+      drawImplicits(true);
+    } else {
+      gl.depthMask(false);
+      drawMeshes(true);
+      drawImplicits(true);
     }
     gl.depthMask(true);
     gl.bindVertexArray(null);
   }
 
   dispose() {
+    this.releaseSceneFbo();
+    this.gl.deleteProgram(this.blitProg);
     this.release([...this.meshes, ...this.lines, ...this.points, ...this.boxFrame, ...this.axesFrame]);
     for (const p of this.implicitCache.values()) this.gl.deleteProgram(p);
     this.implicitCache.clear();

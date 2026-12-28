@@ -1362,6 +1362,7 @@ ${body}
       'uniform vec3 uColor;',
       'uniform float uOpacity;',
       'uniform float uClip;',
+      'uniform sampler2D uDepthTex;',
     ].join('\n');
 
     const main = [
@@ -1389,6 +1390,12 @@ ${body}
       '  vec2 tb = p_box(ro, rd, vec3(halfB));',
       '  float t0 = max(tb.x, 0.0);',
       '  float t1 = tb.y;',
+      '  float sceneDepth = texelFetch(uDepthTex, ivec2(gl_FragCoord.xy), 0).r;',
+      '  if (sceneDepth < 1.0) {',
+      '    vec4 pScene = uInvMVP * vec4(ndc, sceneDepth * 2.0 - 1.0, 1.0);',
+      '    pScene /= pScene.w;',
+      '    t1 = min(t1, dot(pScene.xyz - ro, rd));',
+      '  }',
       '  if (t1 <= t0) discard;',
       '  const int STEPS = 64;',
       '  float dt = (t1 - t0) / float(STEPS);',
