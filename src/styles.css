@@ -3471,13 +3471,23 @@ body.resizing-y * {
   gap: 2px;
 }
 
+.export-target-item {
+  border: 1px solid transparent;
+  border-radius: 6px;
+}
+
+.export-target-item.active {
+  background: color-mix(in srgb, var(--strong) 9%, var(--bg));
+  border-color: color-mix(in srgb, var(--strong) 20%, transparent);
+}
+
 .export-menu .export-target-btn {
   display: flex;
   align-items: center;
   justify-content: space-between;
   width: 100%;
   padding: 6px 9px;
-  border: 1px solid transparent;
+  border: none;
   border-radius: 6px;
   background: transparent;
   color: var(--text);
@@ -3493,10 +3503,12 @@ body.resizing-y * {
 }
 
 .export-menu .export-target-btn.active {
-  background: color-mix(in srgb, var(--strong) 9%, var(--bg));
-  border-color: color-mix(in srgb, var(--strong) 20%, transparent);
   color: var(--strong);
   font-weight: 500;
+}
+
+.export-menu .export-target-btn.active:hover {
+  background: transparent;
 }
 
 .export-target-sig {
@@ -3510,9 +3522,7 @@ body.resizing-y * {
   font-family: var(--sans);
   font-size: 11px;
   color: var(--muted);
-  background: color-mix(in srgb, var(--panel) 80%, transparent);
-  padding: 5px 8px;
-  border-radius: 5px;
+  padding: 0 9px 6px;
   line-height: 1.4;
 }
 

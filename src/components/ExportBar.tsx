@@ -122,8 +122,6 @@ export function ExportBar(p: Props) {
     setOpen(false);
   };
 
-  const activeMeta = META_BY_TARGET.get(selectedTarget) ?? targets[0];
-
   return (
     <div className="export-bar-wrap">
       <div className="export-bar" aria-label="export">
@@ -197,24 +195,28 @@ export function ExportBar(p: Props) {
                 >
                   <div className="export-menu-head">出力先</div>
                   <div className="export-target-list">
-                    {targets.map((t) => (
-                      <button
-                        key={t.target}
-                        type="button"
-                        className={'export-target-btn' + (selectedTarget === t.target ? ' active' : '')}
-                        onClick={() => {
-                          setSelectedTarget(t.target);
-                          const ex = visibleExports.find((b) => b.target === t.target);
-                          setVarInput(ex?.varName ?? '');
-                          setFocusTick((n) => n + 1);
-                        }}
-                      >
-                        <span className="export-target-label">{t.label}</span>
-                        <span className="export-target-sig">{t.sig}</span>
-                      </button>
-                    ))}
+                    {targets.map((t) => {
+                      const isActive = selectedTarget === t.target;
+                      return (
+                        <div key={t.target} className={'export-target-item' + (isActive ? ' active' : '')}>
+                          <button
+                            type="button"
+                            className={'export-target-btn' + (isActive ? ' active' : '')}
+                            onClick={() => {
+                              setSelectedTarget(t.target);
+                              const ex = visibleExports.find((b) => b.target === t.target);
+                              setVarInput(ex?.varName ?? '');
+                              setFocusTick((n) => n + 1);
+                            }}
+                          >
+                            <span className="export-target-label">{t.label}</span>
+                            <span className="export-target-sig">{t.sig}</span>
+                          </button>
+                          {isActive && <div className="export-target-desc">{t.desc}</div>}
+                        </div>
+                      );
+                    })}
                   </div>
-                  <div className="export-target-desc">{activeMeta.desc}</div>
                   <div className="export-menu-sep" />
                   <div className="export-menu-head">対応付ける変数</div>
                   <div className="export-var-form">
