@@ -200,6 +200,11 @@ export function generateImplicitShader(
   return new Generator(compiler).implicitShader(conds, style, rgb, eps);
 }
 
+// 3D の陰関数曲面（F(x, y, z) = 0）・不等式立体（F(x, y, z) <= 0 等）の GPU レイマーチング用フラグメントシェーダーを生成する
+export function generateImplicit3dShader(compiler: Compiler, conds: GlslImplicitCond[]): string {
+  return new Generator(compiler, true).implicit3dShader(conds);
+}
+
 // for で生成した大量の点群 (fx, fy) の座標計算ごと GPU 頂点シェーダーで行うためのコードを生成する
 export function generatePointCloudVertexShader(
   compiler: Compiler,
@@ -219,6 +224,15 @@ class Generator {
   private samplers: string[] = [];
   private samplerDecls: string[] = [];
   private samplerHelpers = new Set<string>();
+  private space3d: boolean;
+
+  private coordParams(): string[] {
+    return this.space3d ? ['float x', 'float y', 'float z'] : ['float x', 'float y'];
+  }
+
+  private coordArgs(): string[] {
+    return this.space3d ? ['x', 'y', 'z'] : ['x', 'y'];
+  }
 
   private glslHeader(): string {
     const z00 = Number.isFinite(this.c.zeroPowZero) ? lit(this.c.zeroPowZero) : 'P_NAN';
@@ -270,7 +284,12 @@ class Generator {
     return slot;
   }
 
-  constructor(private c: Compiler) {}
+  constructor(
+    private c: Compiler,
+    space3d = false,
+  ) {
+    this.space3d = space3d;
+  }
 
   shader(fields: GlslField[]): string {
     const body = fields
@@ -348,17 +367,21 @@ ${body}
     const shape = this.c.shape(body) ?? 1;
     const complex = shape === COMPLEX;
     const fnames = Array.from({ length: complex ? 1 : shape }, (_, i) => this.name('v', `${name}#${i}`));
-    const calls = (): GExpr => (complex ? cx(`${fnames[0]}(x, y)`) : fnames.map((f) => `${f}(x, y)`));
+    const calls = (): GExpr => {
+      const ca = this.coordArgs().join(', ');
+      return complex ? cx(`${fnames[0]}(${ca})`) : fnames.map((f) => `${f}(${ca})`);
+    };
     if (this.done.has(id) || this.emitting.has(id)) return calls();
     this.emitting.add(id);
     const vs = this.expr(body, []);
+    const cp = this.coordParams().join(', ');
     if (complex) {
-      this.protos.push(`vec2 ${fnames[0]}(float x, float y);`);
-      this.defs.push(`vec2 ${fnames[0]}(float x, float y) { return ${asVec2(vs)}; }`);
+      this.protos.push(`vec2 ${fnames[0]}(${cp});`);
+      this.defs.push(`vec2 ${fnames[0]}(${cp}) { return ${asVec2(vs)}; }`);
     } else {
       vs.forEach((v, i) => {
-        this.protos.push(`float ${fnames[i]}(float x, float y);`);
-        this.defs.push(`float ${fnames[i]}(float x, float y) { return ${v}; }`);
+        this.protos.push(`float ${fnames[i]}(${cp});`);
+        this.defs.push(`float ${fnames[i]}(${cp}) { return ${v}; }`);
       });
     }
     this.done.add(id);
@@ -378,7 +401,7 @@ ${body}
       const slot = this.registerSampler(ext.id, ext.kind);
       const n = argDims.reduce((s, d) => s + slots(d), 0);
       const params = Array.from({ length: n }, (_, i) => `float a${i}`).join(', ');
-      const header = (f: string) => `float ${f}(float x, float y${params ? ', ' + params : ''})`;
+      const header = (f: string) => `float ${f}(${this.coordParams().join(', ')}${params ? ', ' + params : ''})`;
       if (ext.kind === 'rgba2d') {
         const swiz = ['r', 'g', 'b', 'a'];
         for (let comp = 0; comp < 4; comp++) {
@@ -415,15 +438,16 @@ ${body}
     const general = def.general ? this.expr(def.general.body, layout(def.general.params, argDims)) : null;
     const cases = def.cases.map((c) => ({ key: c.key, vs: this.expr(c.body, layout(c.params, argDims)) }));
     const test = (key: number[]) => key.map((k, i) => `a${i} == ${lit(k)}`).join(' && ');
+    const cp = this.coordParams().join(', ');
     if (complex) {
-      const sigText = `vec2 ${fnames[0]}(float x, float y${n ? ', ' + params : ''})`;
+      const sigText = `vec2 ${fnames[0]}(${cp}${n ? ', ' + params : ''})`;
       const lines = cases.map((c) => `if (${test(c.key)}) return ${asVec2(c.vs)};`);
       lines.push(`return ${general ? asVec2(general) : 'vec2(P_NAN)'};`);
       this.protos.push(sigText + ';');
       this.defs.push(`${sigText} { ${lines.join(' ')} }`);
     } else {
       for (let comp = 0; comp < shape; comp++) {
-        const sigText = `float ${fnames[comp]}(float x, float y${n ? ', ' + params : ''})`;
+        const sigText = `float ${fnames[comp]}(${cp}${n ? ', ' + params : ''})`;
         const lines = cases.map((c) => `if (${test(c.key)}) return ${c.vs[comp]};`);
         lines.push(`return ${general ? general[comp] : 'P_NAN'};`);
         this.protos.push(sigText + ';');
@@ -467,7 +491,7 @@ ${body}
       `return vec4(${[...prev, ...Array(4 - dim).fill('0.0')].join(', ')}); }`;
     this.protos.push(sig + ';');
     this.defs.push(code);
-    const args = ['x', 'y', ...Array.from({ length: size }, (_, i) => `a${i}`)].join(', ');
+    const args = [...this.coordArgs(), ...Array.from({ length: size }, (_, i) => `a${i}`)].join(', ');
     fnames.forEach((f, comp) => {
       const s = this.helperSig(f, size);
       this.protos.push(s + ';');
@@ -492,7 +516,7 @@ ${body}
         const p = findParam(params, node.name);
         if (p?.complex) return cx(`vec2(a${p.offset}, a${p.offset + 1})`);
         if (p) return Array.from({ length: p.dim }, (_, i) => `a${p.offset + i}`);
-        if (node.name === 'x' || node.name === 'y') return [node.name];
+        if (node.name === 'x' || node.name === 'y' || (this.space3d && node.name === 'z')) return [node.name];
         if (node.name === 't') return ['u_t'];
         if (node.name in CONSTANTS) return [lit(CONSTANTS[node.name])];
         if (!this.c.vars.has(node.name) && this.c.isImaginaryUnit(node.name, params)) return cx('vec2(0.0, 1.0)');
@@ -599,7 +623,7 @@ ${body}
           const v = asVec2(e);
           return [`(${v}).x`, `(${v}).y`];
         });
-        const call = (f: string) => `${f}(x, y${args.length ? ', ' + args.join(', ') : ''})`;
+        const call = (f: string) => `${f}(${this.coordArgs().join(', ')}${args.length ? ', ' + args.join(', ') : ''})`;
         return complex ? cx(call(fnames[0])) : fnames.map(call);
       }
       case 'piecewise': {
@@ -649,7 +673,7 @@ ${body}
 
   private helperSig(name: string, n: number): string {
     const ps = Array.from({ length: n }, (_, i) => `float a${i}`);
-    return `float ${name}(${['float x', 'float y', ...ps].join(', ')})`;
+    return `float ${name}(${[...this.coordParams(), ...ps].join(', ')})`;
   }
 
   // ∑・∏・∫ は式の中に書けないループなので、ループを含む関数にして呼び出す
@@ -659,7 +683,7 @@ ${body}
     const lo = this.scalar(node.lo, params);
     const hi = this.scalar(node.hi, params);
     const body = this.expr(node.body, inner);
-    const call = (f: string) => `${f}(${['x', 'y', ...this.argNames(params)].join(', ')})`;
+    const call = (f: string) => `${f}(${[...this.coordArgs(), ...this.argNames(params)].join(', ')})`;
     // 複素数は vec2 のまま足す（∏ は複素数の積）
     const T = body.complex ? 'vec2' : 'float';
     const zero = body.complex ? 'vec2(0.0)' : '0.0';
@@ -699,7 +723,7 @@ ${body}
       if (body.complex) throw new GlslUnsupported('複素数の微分は GPU では計算できません');
       return body.map((b) => {
         const name = this.bodyHelper(b, off + 1);
-        const call = (v: string) => `${name}(${['x', 'y', ...args, v].join(', ')})`;
+        const call = (v: string) => `${name}(${[...this.coordArgs(), ...args, v].join(', ')})`;
         const h = step(at);
         return `((${call(`(${at}) + ${h}`)} - ${call(`(${at}) - ${h}`)}) / (2.0 * ${h}))`;
       });
@@ -707,14 +731,16 @@ ${body}
     const body = this.expr(node.body, params);
     if (body.complex) throw new GlslUnsupported('複素数の微分は GPU では計算できません');
     const p = findParam(params, node.v);
-    if (!p && node.v !== 'x' && node.v !== 'y') throw new GlslUnsupported(`d/d${node.v} は GPU では計算できません`);
+    if (!p && node.v !== 'x' && node.v !== 'y' && !(this.space3d && node.v === 'z')) {
+      throw new GlslUnsupported(`d/d${node.v} は GPU では計算できません`);
+    }
     return body.map((b) => {
       const name = this.bodyHelper(b, off);
       const target = p ? `a${p.offset}` : node.v;
       const h = step(target);
       const call = (sign: string) => {
         const shift = (v: string) => (v === target ? `${v} ${sign} ${h}` : v);
-        return `${name}(${['x', 'y', ...args].map(shift).join(', ')})`;
+        return `${name}(${[...this.coordArgs(), ...args].map(shift).join(', ')})`;
       };
       return `((${call('+')} - ${call('-')}) / (2.0 * ${h}))`;
     });
@@ -866,6 +892,235 @@ ${body}
       '}',
     ];
     return [vsHeader, ...this.protos, ...this.defs, ...main].join('\n');
+  }
+
+  implicit3dShader(conds: GlslImplicitCond[]): string {
+    const eqConds = conds.filter((c) => c.rel === '=');
+    const ineqConds = conds.filter((c) => c.rel !== '=');
+    const zParam: Param[] = [{ name: 'z', offset: 0, dim: 1 }];
+    const optNodes = conds.map((c) => optimizeAst(c.node, this.c.fns, this.c.vars));
+    const { lets, roots } = extractCse(optNodes, (n) => this.c.shape(n, zParam) === 1);
+    const cseLines: string[] = [];
+    for (const b of lets) {
+      const val = this.expr(b.node, []);
+      if (val.complex || val.length !== 1) throw new GlslUnsupported('3D 陰関数では実数の式のみ対応しています');
+      cseLines.push(`  float ${b.name} = ${val[0]};`);
+      this.cseVars.add(b.name);
+    }
+    const eqExprs: string[] = [];
+    const ineqExprs: string[] = [];
+    conds.forEach((c, i) => {
+      const s = this.scalar(roots[i], []);
+      if (c.rel === '=') eqExprs.push(s);
+      else ineqExprs.push(s);
+    });
+    this.cseVars.clear();
+    if (this.samplers.length > 0) {
+      throw new GlslUnsupported('3D 陰関数の GPU 描画では外部メディア関数はまだ参照できません');
+    }
+
+    const evalEqFn =
+      eqExprs.length === 1
+        ? [
+            'float p_eq(vec3 sp) {',
+            '  vec3 mp = sp * uRange;',
+            '  float x = mp.x; float y = mp.y; float z = mp.z;',
+            ...cseLines,
+            `  return ${eqExprs[0]};`,
+            '}',
+          ]
+        : eqExprs.length > 1
+          ? [
+              'float p_eq(vec3 sp) {',
+              '  vec3 mp = sp * uRange;',
+              '  float x = mp.x; float y = mp.y; float z = mp.z;',
+              ...cseLines,
+              `  float m = 0.0;`,
+              ...eqExprs.map((e) => `  { float v = ${e}; if (isnan(v) || isinf(v)) return P_NAN; m = max(m, abs(v)); }`),
+              '  return m;',
+              '}',
+            ]
+          : [];
+
+    const evalInFn =
+      ineqExprs.length > 0
+        ? [
+            'float p_in(vec3 sp) {',
+            '  vec3 mp = sp * uRange;',
+            '  float x = mp.x; float y = mp.y; float z = mp.z;',
+            ...cseLines,
+            '  float m = 1e30;',
+            ...ineqExprs.map((e) => `  { float v = ${e}; if (isnan(v)) return -1e30; m = min(m, v); }`),
+            '  return m;',
+            '}',
+          ]
+        : ['float p_in(vec3 sp) { return 1.0; }'];
+
+    const isSolid = eqConds.length === 0;
+    const isSingleEq = eqConds.length === 1;
+
+    const gradFn = isSolid
+      ? [
+          'vec3 p_grad(vec3 p) {',
+          '  float e = 0.0025;',
+          '  vec2 k = vec2(1.0, -1.0);',
+          '  vec3 g = k.xyy * (-p_in(p + k.xyy * e)) + k.yyx * (-p_in(p + k.yyx * e)) + k.yxy * (-p_in(p + k.yxy * e)) + k.xxx * (-p_in(p + k.xxx * e));',
+          '  float l = length(g);',
+          '  return l > 1e-9 ? g / l : vec3(0.0, 0.0, 1.0);',
+          '}',
+        ]
+      : [
+          'vec3 p_grad(vec3 p) {',
+          '  float e = 0.0025;',
+          '  vec2 k = vec2(1.0, -1.0);',
+          '  vec3 g = k.xyy * p_eq(p + k.xyy * e) + k.yyx * p_eq(p + k.yyx * e) + k.yxy * p_eq(p + k.yxy * e) + k.xxx * p_eq(p + k.xxx * e);',
+          '  float l = length(g);',
+          '  return l > 1e-9 ? g / l : vec3(0.0, 0.0, 1.0);',
+          '}',
+        ];
+
+    const marchBody = isSolid
+      ? [
+          '  bool hit = false;',
+          '  vec3 pHit = vec3(0.0);',
+          '  vec3 nHit = vec3(0.0, 0.0, 1.0);',
+          '  float v0 = p_in(ro + rd * t0);',
+          '  if (v0 >= 0.0) {',
+          '    hit = true;',
+          '    pHit = ro + rd * t0;',
+          '    vec3 ap = abs(pHit);',
+          '    if (ap.x >= ap.y && ap.x >= ap.z) nHit = vec3(sign(pHit.x), 0.0, 0.0);',
+          '    else if (ap.y >= ap.z) nHit = vec3(0.0, sign(pHit.y), 0.0);',
+          '    else nHit = vec3(0.0, 0.0, sign(pHit.z));',
+          '  } else {',
+          '    const int STEPS = 160;',
+          '    float dt = (t1 - t0) / float(STEPS);',
+          '    float tPrev = t0;',
+          '    for (int i = 1; i <= STEPS; i++) {',
+          '      float tCur = t0 + dt * float(i);',
+          '      float vCur = p_in(ro + rd * tCur);',
+          '      if (vCur >= 0.0) {',
+          '        float a = tPrev; float b = tCur;',
+          '        for (int j = 0; j < 8; j++) {',
+          '          float mid = 0.5 * (a + b);',
+          '          if (p_in(ro + rd * mid) >= 0.0) b = mid; else a = mid;',
+          '        }',
+          '        pHit = ro + rd * (0.5 * (a + b));',
+          '        nHit = p_grad(pHit);',
+          '        hit = true;',
+          '        break;',
+          '      }',
+          '      tPrev = tCur;',
+          '    }',
+          '  }',
+        ]
+      : isSingleEq
+        ? [
+            '  bool hit = false;',
+            '  vec3 pHit = vec3(0.0);',
+            '  vec3 nHit = vec3(0.0, 0.0, 1.0);',
+            '  const int STEPS = 180;',
+            '  float dt = (t1 - t0) / float(STEPS);',
+            '  float tPrev = t0;',
+            '  float fPrev = p_eq(ro + rd * t0);',
+            '  bool okPrev = !isnan(fPrev) && !isinf(fPrev);',
+            '  for (int i = 1; i <= STEPS; i++) {',
+            '    float tCur = t0 + dt * float(i);',
+            '    float fCur = p_eq(ro + rd * tCur);',
+            '    bool okCur = !isnan(fCur) && !isinf(fCur);',
+            '    if (okPrev && okCur && ((fPrev <= 0.0 && fCur >= 0.0) || (fPrev >= 0.0 && fCur <= 0.0))) {',
+            '      float a = tPrev; float b = tCur; float fa = fPrev;',
+            '      for (int j = 0; j < 8; j++) {',
+            '        float mid = 0.5 * (a + b);',
+            '        float fm = p_eq(ro + rd * mid);',
+            '        if (isnan(fm) || isinf(fm)) break;',
+            '        if ((fa <= 0.0 && fm <= 0.0) || (fa >= 0.0 && fm >= 0.0)) { a = mid; fa = fm; } else { b = mid; }',
+            '      }',
+            '      vec3 cand = ro + rd * (0.5 * (a + b));',
+            '      if (p_in(cand) >= 0.0) {',
+            '        pHit = cand;',
+            '        nHit = p_grad(pHit);',
+            '        hit = true;',
+            '        break;',
+            '      }',
+            '    }',
+            '    tPrev = tCur; fPrev = fCur; okPrev = okCur;',
+            '  }',
+          ]
+        : [
+            '  bool hit = false;',
+            '  vec3 pHit = vec3(0.0);',
+            '  vec3 nHit = vec3(0.0, 0.0, 1.0);',
+            '  const int STEPS = 180;',
+            '  float dt = (t1 - t0) / float(STEPS);',
+            '  float eps = 0.04 * uRange;',
+            '  for (int i = 0; i <= STEPS; i++) {',
+            '    float tCur = t0 + dt * float(i);',
+            '    vec3 cand = ro + rd * tCur;',
+            '    float v = p_eq(cand);',
+            '    if (!isnan(v) && v <= eps && p_in(cand) >= 0.0) {',
+            '      pHit = cand;',
+            '      nHit = p_grad(pHit);',
+            '      hit = true;',
+            '      break;',
+            '    }',
+            '  }',
+          ];
+
+    const uniforms3d = [
+      'uniform mat4 uMVP;',
+      'uniform mat4 uInvMVP;',
+      'uniform vec3 uEye;',
+      'uniform vec2 uViewport;',
+      'uniform float uRange;',
+      'uniform vec3 uColor;',
+      'uniform float uOpacity;',
+      'uniform float uGrid;',
+      'uniform float uClip;',
+    ].join('\n');
+
+    const main = [
+      'vec2 p_box(vec3 ro, vec3 rd, vec3 b) {',
+      '  vec3 inv = 1.0 / (rd + vec3(equal(rd, vec3(0.0))) * 1e-12);',
+      '  vec3 t0 = (-b - ro) * inv;',
+      '  vec3 t1 = (b - ro) * inv;',
+      '  vec3 tmin = min(t0, t1);',
+      '  vec3 tmax = max(t0, t1);',
+      '  return vec2(max(max(tmin.x, tmin.y), tmin.z), min(min(tmax.x, tmax.y), tmax.z));',
+      '}',
+      'void main() {',
+      '  vec2 ndc = (gl_FragCoord.xy / uViewport) * 2.0 - 1.0;',
+      '  vec4 pNear = uInvMVP * vec4(ndc, -1.0, 1.0); pNear /= pNear.w;',
+      '  vec4 pFar  = uInvMVP * vec4(ndc,  1.0, 1.0); pFar  /= pFar.w;',
+      '  vec3 ro = pNear.xyz;',
+      '  vec3 rd = normalize(pFar.xyz - pNear.xyz);',
+      '  float halfB = uClip > 0.5 ? 1.0001 : 3.0;',
+      '  vec2 tb = p_box(ro, rd, vec3(halfB));',
+      '  float t0 = max(tb.x, 0.0);',
+      '  float t1 = tb.y;',
+      '  if (t1 <= t0) discard;',
+      ...marchBody,
+      '  if (!hit) discard;',
+      '  vec3 n = normalize(nHit);',
+      '  vec3 v = normalize(uEye - pHit);',
+      '  if (dot(n, v) < 0.0) n = -n;',
+      '  vec3 l = normalize(v + vec3(0.25, 0.15, 0.5));',
+      '  float diff = max(dot(n, l), 0.0);',
+      '  float spec = pow(max(dot(n, normalize(l + v)), 0.0), 48.0) * 0.18;',
+      '  vec3 c = uColor * (0.38 + 0.62 * diff) + spec;',
+      '  if (uGrid > 0.0) {',
+      '    vec3 g = pHit / uGrid;',
+      '    vec3 d = abs(fract(g - 0.5) - 0.5) / max(fwidth(g), vec3(1e-6));',
+      '    float line = 1.0 - min(min(min(d.x, d.y), d.z), 1.0);',
+      '    c = mix(c, c * 0.55, line * 0.35);',
+      '  }',
+      '  vec4 cp = uMVP * vec4(pHit, 1.0);',
+      '  gl_FragDepth = (cp.z / cp.w) * 0.5 + 0.5;',
+      '  outColor = vec4(c, uOpacity);',
+      '}',
+    ];
+
+    return [this.glslHeader(), uniforms3d, ...this.protos, ...this.defs, ...evalEqFn, ...evalInFn, ...gradFn, ...main].join('\n');
   }
 
   private cond(c: Cond, params: Param[]): string {

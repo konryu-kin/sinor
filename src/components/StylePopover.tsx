@@ -137,11 +137,20 @@ export function StylePopover(props: Props) {
   };
 
   // 行の描画種別に応じて、実際に効くセクションだけを表示する
-  const showColor = !visual || visual === 'line' || visual === 'ineq' || visual === 'point' || visual === 'color-alpha';
-  const showLine = !visual || visual === 'line' || visual === 'ineq';
+  const is3d = visual === 'curve3d' || visual === 'point3d' || visual === 'surface' || visual === 'solid';
+  const showColor = !visual || visual === 'line' || visual === 'ineq' || visual === 'point' || visual === 'color-alpha' || is3d;
+  const showLine = !visual || visual === 'line' || visual === 'ineq' || visual === 'curve3d';
   const showFill = !visual || visual === 'ineq';
-  const showPoint = !visual || visual === 'point';
-  const showStandaloneOpacity = visual === 'point' || visual === 'color-alpha' || visual === 'color-gray' || visual === 'color-multi';
+  const showPoint = !visual || visual === 'point' || visual === 'point3d';
+  const showStandaloneOpacity =
+    visual === 'point' ||
+    visual === 'point3d' ||
+    visual === 'surface' ||
+    visual === 'solid' ||
+    visual === 'color-alpha' ||
+    visual === 'color-gray' ||
+    visual === 'color-multi';
+  const opacityLabel = visual === 'surface' ? '面' : visual === 'solid' ? '立体' : '不透明度';
 
   const commitHex = (raw: string) => {
     const t = raw.trim();
@@ -217,33 +226,37 @@ export function StylePopover(props: Props) {
       {showLine && (
         <div className="sp-section">
           <div className="sp-head">
-            <button
-              className={'sp-vis-btn' + (s.lineHidden ? ' hidden' : '')}
-              style={{ '--c': color } as React.CSSProperties}
-              title={s.lineHidden ? '線を表示する' : '線を非表示にする'}
-              aria-label={s.lineHidden ? '線を表示する' : '線を非表示にする'}
-              onClick={() => set({ lineHidden: !s.lineHidden })}
-            >
-              <svg width="16" height="16" viewBox="0 0 20 20" aria-hidden="true">
-                <path
-                  d="M 2.5 13.5 C 5.5 4.5, 8 4.5, 10 10 S 14.5 15.5, 17.5 6.5"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="2.2"
-                  strokeLinecap="round"
-                />
-              </svg>
-            </button>
-            <span className="sp-label">線</span>
+            {!is3d && (
+              <button
+                className={'sp-vis-btn' + (s.lineHidden ? ' hidden' : '')}
+                style={{ '--c': color } as React.CSSProperties}
+                title={s.lineHidden ? '線を表示する' : '線を非表示にする'}
+                aria-label={s.lineHidden ? '線を表示する' : '線を非表示にする'}
+                onClick={() => set({ lineHidden: !s.lineHidden })}
+              >
+                <svg width="16" height="16" viewBox="0 0 20 20" aria-hidden="true">
+                  <path
+                    d="M 2.5 13.5 C 5.5 4.5, 8 4.5, 10 10 S 14.5 15.5, 17.5 6.5"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2.2"
+                    strokeLinecap="round"
+                  />
+                </svg>
+              </button>
+            )}
+            <span className="sp-label">{is3d ? '空間曲線' : '線'}</span>
           </div>
-          <div className={'sp-controls' + (s.lineHidden ? ' is-off' : '')}>
-            <div className="sp-row">
-              {DASHES.map((d) => (
-                <button key={d.value} className={'sp-toggle' + (s.dash === d.value ? ' active' : '')} onClick={() => set({ dash: d.value })}>
-                  {d.label}
-                </button>
-              ))}
-            </div>
+          <div className={'sp-controls' + (s.lineHidden && !is3d ? ' is-off' : '')}>
+            {!is3d && (
+              <div className="sp-row">
+                {DASHES.map((d) => (
+                  <button key={d.value} className={'sp-toggle' + (s.dash === d.value ? ' active' : '')} onClick={() => set({ dash: d.value })}>
+                    {d.label}
+                  </button>
+                ))}
+              </div>
+            )}
             <Slider
               label="太さ"
               min={0.5}
@@ -305,18 +318,20 @@ export function StylePopover(props: Props) {
           <div className="sp-head">
             <span className="sp-label">点</span>
           </div>
-          <div className="sp-row">
-            {SHAPES.map((p) => (
-              <button
-                key={p.value}
-                className={'sp-toggle' + (s.pointShape === p.value ? ' active' : '')}
-                title={p.value}
-                onClick={() => set({ pointShape: p.value })}
-              >
-                {p.label}
-              </button>
-            ))}
-          </div>
+          {visual !== 'point3d' && (
+            <div className="sp-row">
+              {SHAPES.map((p) => (
+                <button
+                  key={p.value}
+                  className={'sp-toggle' + (s.pointShape === p.value ? ' active' : '')}
+                  title={p.value}
+                  onClick={() => set({ pointShape: p.value })}
+                >
+                  {p.label}
+                </button>
+              ))}
+            </div>
+          )}
           <Slider
             label="大きさ"
             min={1}
@@ -334,7 +349,7 @@ export function StylePopover(props: Props) {
       {showStandaloneOpacity && (
         <div className="sp-section">
           <div className="sp-head">
-            <span className="sp-label">不透明度</span>
+            <span className="sp-label">{opacityLabel}</span>
           </div>
           <Slider
             label="不透明度"
@@ -350,24 +365,26 @@ export function StylePopover(props: Props) {
         </div>
       )}
 
-      <div className="sp-section">
-        <div className="sp-head">
-          <span className="sp-label">合成モード</span>
+      {!is3d && (
+        <div className="sp-section">
+          <div className="sp-head">
+            <span className="sp-label">合成モード</span>
+          </div>
+          <div className="sp-blend-grid">
+            {BLENDS.map((b) => (
+              <button
+                key={b.value}
+                type="button"
+                className={'sp-toggle sp-blend-btn' + (s.blend === b.value ? ' active' : '')}
+                aria-pressed={s.blend === b.value}
+                onClick={() => set({ blend: b.value })}
+              >
+                {b.label}
+              </button>
+            ))}
+          </div>
         </div>
-        <div className="sp-blend-grid">
-          {BLENDS.map((b) => (
-            <button
-              key={b.value}
-              type="button"
-              className={'sp-toggle sp-blend-btn' + (s.blend === b.value ? ' active' : '')}
-              aria-pressed={s.blend === b.value}
-              onClick={() => set({ blend: b.value })}
-            >
-              {b.label}
-            </button>
-          ))}
-        </div>
-      </div>
+      )}
 
       <div className="sp-footer">
         <button onClick={() => onChange(latest.current.color, undefined)}>デフォルトに戻す</button>

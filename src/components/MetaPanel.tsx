@@ -514,7 +514,7 @@ export function SpaceSettings({ view, onChange }: { view: View3D; onChange: (v: 
               <button type="button" className="sp-toggle" onClick={() => setPreset(-Math.PI / 2, 0.001)}>
                 側面 (XZ)
               </button>
-              <button type="button" className="sp-toggle" onClick={() => setPreset(-Math.PI / 2, Math.PI / 2 - 0.01)}>
+              <button type="button" className="sp-toggle" onClick={() => setPreset(-Math.PI / 2, Math.PI / 2)}>
                 上面 (XY)
               </button>
               <button type="button" className="sp-toggle" onClick={() => setPreset(DEFAULT_VIEW_3D.yaw, DEFAULT_VIEW_3D.pitch)}>

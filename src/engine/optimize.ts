@@ -340,7 +340,7 @@ function structuralKey(n: Node, memo: Map<Node, string | null>): string | null {
   return k;
 }
 
-export function extractCse(roots: Node[], isScalar: (n: Node) => boolean, prefix = '__cse'): { lets: CseBinding[]; roots: Node[] } {
+export function extractCse(roots: Node[], isScalar: (n: Node) => boolean, prefix = 'p_cse'): { lets: CseBinding[]; roots: Node[] } {
   const keyMemo = new Map<Node, string | null>();
   const counts = new Map<string, number>();
   const sample = new Map<string, Node>();

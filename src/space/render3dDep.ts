@@ -39,7 +39,7 @@ export function render3dTabDep(
     const effRange = override?.range ?? v3.range;
     const { scene } = buildScene(dep.program, { range: effRange, t, clip: v3.clip });
     sharedRenderer.setScene(scene);
-    sharedRenderer.draw(v3, dark ? DARK : LIGHT, true, override);
+    sharedRenderer.draw(v3, dark ? DARK : LIGHT, true, override, t);
 
     const gl = sharedCanvas.getContext('webgl2') as WebGL2RenderingContext | null;
     if (!gl) return null;

@@ -4,6 +4,8 @@ import { parseProject } from '../project';
 import {
   curvePolylines,
   eyeOf,
+  invert4,
+  multiply,
   parametricSurfaceMesh,
   project,
   sanitizeView3D,
@@ -32,18 +34,38 @@ describe('3次元のプログラム', () => {
   it('点と空間曲線', () => {
     const p = build3d('P=\\left(1,2,3\\right)', '\\left(\\cos s,\\sin s,s\\right)\\operatorname{for}0\\le s\\le2\\pi');
     expect(p.plots.map((q) => q.kind)).toEqual(['point', 'parametric']);
-    expect(last(p, 2)).toMatchObject({ status: 'plot', message: '空間曲線（0 ≤ s ≤ 2π）', visual: 'line' });
+    expect(last(p, 2)).toMatchObject({ status: 'plot', message: '空間曲線（0 ≤ s ≤ 2π）', visual: 'curve3d' });
     // 点列は全部の点を描く
     const q = build3d('P_{n}=\\left(0,0,0\\right),\\left(1,1,1\\right)');
     expect(q.plots.map((r) => r.kind)).toEqual(['point', 'point']);
   });
 
-  it('z は予約されていて定義できない。描けない式は案内を出す', () => {
+  it('z は予約されていて定義できない。陰関数・不等式は 3D GPU 描画になる', () => {
     expect(last(build3d('z=3'), 1).status).toBe('plot');
-    expect(last(build3d('x^{2}+y^{2}=1'), 1).status).toBe('unsupported');
+    expect(last(build3d('x^{2}+y^{2}=1'), 1)).toMatchObject({ status: 'plot', message: '陰関数曲面（GPU）', visual: 'surface' });
     // 2次元では z は普通の名前
     const p2 = buildProgram([{ name: 'main', rows: rows('z=3', 'z+1') }], 'main');
     expect(p2.results.get('1')).toMatchObject({ status: 'value', values: [4] });
+  });
+
+  it('3次元の陰関数曲面・不等式立体・for 条件クリップ・t アニメーション', () => {
+    const p = build3d(
+      'x^{2}+y^{2}+z^{2}=9',
+      'x^{2}+y^{2}+z^{2}\\le9',
+      '1\\le x^{2}+y^{2}+z^{2}\\le4',
+      '\\sin\\left(x+t\\right)+\\sin y+\\sin z=0\\operatorname{for}z\\ge0',
+    );
+    expect(p.plots.map((q) => q.kind)).toEqual(['implicit3d', 'implicit3d', 'implicit3d', 'implicit3d']);
+    expect(p.animated).toBe(true);
+    expect(p.results.get('0')).toMatchObject({ status: 'plot', visual: 'surface' });
+    expect(p.results.get('1')).toMatchObject({ status: 'plot', visual: 'solid' });
+    expect(p.results.get('2')).toMatchObject({ status: 'plot', visual: 'solid' });
+    expect(p.results.get('3')).toMatchObject({ status: 'plot', visual: 'surface' });
+    const { scene } = buildScene(p, { range: 5, t: 0 });
+    expect(scene.implicits?.length).toBe(4);
+    expect(scene.implicits?.[0].shader).toContain('gl_FragDepth');
+    expect(scene.implicits?.[1].shader).toContain('p_in');
+    expect(scene.implicits?.[3].shader).toContain('u_t');
   });
 
   it('定義や値は 2次元と同じ', () => {
@@ -141,12 +163,30 @@ describe('3次元の幾何', () => {
     expect(scene.pointClouds?.[0].count).toBe(100);
   });
 
-  it('平行投影と注視点パン', () => {
+  it('平行投影と注視点パン、および invert4 の逆行列精度', () => {
     const view = { yaw: 0, pitch: 0.3, range: 5, target: [1, 2, 0] as [number, number, number], ortho: true };
     // target が正規化座標 (0.2, 0.4, 0) で画面中央に写る
-    const s = project(viewProjection(view, 1.5), [0.2, 0.4, 0], 300, 200)!;
+    const mOrtho = viewProjection(view, 1.5);
+    const s = project(mOrtho, [0.2, 0.4, 0], 300, 200)!;
     expect(s[0]).toBeCloseTo(150);
     expect(s[1]).toBeCloseTo(100);
+    for (const m of [mOrtho, viewProjection({ yaw: 0.5, pitch: 0.4, range: 5 }, 1.6)]) {
+      const id = multiply(m, invert4(m));
+      for (let r = 0; r < 4; r++) {
+        for (let c = 0; c < 4; c++) {
+          expect(id[c * 4 + r]).toBeCloseTo(r === c ? 1 : 0, 4);
+        }
+      }
+    }
+  });
+
+  it('真上 (pitch = π/2) でも yaw に応じて回転でき、固定されない', () => {
+    const m0 = viewProjection({ yaw: 0, pitch: Math.PI / 2, range: 5 }, 1);
+    const m1 = viewProjection({ yaw: Math.PI / 2, pitch: Math.PI / 2, range: 5 }, 1);
+    const p0 = project(m0, [0.5, 0, 0], 200, 200)!;
+    const p1 = project(m1, [0.5, 0, 0], 200, 200)!;
+    // yaw が 90° 回ると、(0.5, 0, 0) の投影位置も 90° 回転する
+    expect(Math.hypot(p0[0] - p1[0], p0[1] - p1[1])).toBeGreaterThan(10);
   });
 });
 

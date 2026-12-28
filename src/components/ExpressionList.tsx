@@ -937,6 +937,64 @@ function RowBadge(p: {
         </svg>
       );
       break;
+    case 'curve3d':
+      // 空間曲線（2D と統一した滑らかな曲線）
+      inner = (
+        <svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true">
+          <path
+            d="M 2.5 13.5 C 5.5 4.5, 8 4.5, 10 10 S 14.5 15.5, 17.5 6.5"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2.1"
+            strokeLinecap="round"
+          />
+        </svg>
+      );
+      break;
+    case 'point3d':
+      // 3D の点（2D と統一したシンプルな丸点）
+      inner = (
+        <svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true">
+          <circle cx="10" cy="10" r="4.5" fill="currentColor" />
+        </svg>
+      );
+      break;
+    case 'surface':
+      // 曲面（波打つ面を斜めから見たシルエット＋格子線）
+      inner = (
+        <svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true">
+          <path
+            d="M 5.5 6.2 Q 10.5 3.6, 16.5 6.8 L 14.2 13.8 Q 8.5 11.4, 3.2 13.8 Z"
+            fill="currentColor"
+            opacity="0.32"
+          />
+          <path
+            d="M 5.5 6.2 Q 10.5 3.6, 16.5 6.8 L 14.2 13.8 Q 8.5 11.4, 3.2 13.8 Z"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.5"
+            strokeLinejoin="round"
+          />
+          <path
+            d="M 4.4 10 Q 9.5 7.5, 15.3 10.3 M 10.4 5.2 L 8.7 12.6"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.15"
+            opacity="0.85"
+          />
+        </svg>
+      );
+      break;
+    case 'solid':
+      // 立体（塗りつぶした立方体）
+      inner = (
+        <svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true">
+          <path d="M 10 2.8 L 16.5 6.4 L 10 10 L 3.5 6.4 Z" fill="currentColor" opacity="0.55" />
+          <path d="M 3.5 6.4 L 10 10 L 10 17.2 L 3.5 13.6 Z" fill="currentColor" opacity="0.85" />
+          <path d="M 16.5 6.4 L 10 10 L 10 17.2 L 16.5 13.6 Z" fill="currentColor" />
+        </svg>
+      );
+      break;
   }
 
   const isLight =

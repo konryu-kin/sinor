@@ -72,8 +72,8 @@ export function sanitizeView3D(raw: unknown): View3D {
   };
 }
 
-// 真上・真下を越えて回らないようにする
-export const clampPitch = (p: number) => Math.max(-1.55, Math.min(1.55, p));
+// 真上・真下を越えて回らないようにする（真上ちょうどでも yaw に合わせて画面が回る）
+export const clampPitch = (p: number) => Math.max(-Math.PI / 2, Math.min(Math.PI / 2, p));
 
 export function targetOf(view: View3D, override?: CameraOverride): Vec3 {
   const r = override?.range ?? view.range;
@@ -128,10 +128,10 @@ export const normalize = (a: Vec3): Vec3 => {
   return [a[0] / l, a[1] / l, a[2] / l];
 };
 
-// eye から target を見るカメラ（z が上。真上・真下に近いときは y 軸を予備の上方向にする）
-export function lookAt(eye: Vec3, target: Vec3 = [0, 0, 0]): Mat4 {
+// eye から target を見るカメラ。up を渡さないときは z が上（真上・真下に近いときは y 軸を予備の上方向にする）
+export function lookAt(eye: Vec3, target: Vec3 = [0, 0, 0], up?: Vec3): Mat4 {
   const f = normalize(sub(target, eye));
-  const upRef: Vec3 = Math.abs(f[2]) > 0.999 ? [0, 1, 0] : [0, 0, 1];
+  const upRef: Vec3 = up ?? (Math.abs(f[2]) > 0.999 ? [0, 1, 0] : [0, 0, 1]);
   const s = normalize(cross(f, upRef));
   const u = cross(s, f);
   // prettier-ignore
@@ -155,10 +155,62 @@ export function multiply(a: Mat4, b: Mat4): Mat4 {
   return m;
 }
 
+// 4×4 列優先行列の逆行列（GPU レイマーチングのレイ生成に使う）
+export function invert4(m: Mat4): Mat4 {
+  const out = new Float32Array(16);
+  const a00 = m[0], a01 = m[1], a02 = m[2], a03 = m[3];
+  const a10 = m[4], a11 = m[5], a12 = m[6], a13 = m[7];
+  const a20 = m[8], a21 = m[9], a22 = m[10], a23 = m[11];
+  const a30 = m[12], a31 = m[13], a32 = m[14], a33 = m[15];
+
+  const b00 = a00 * a11 - a01 * a10;
+  const b01 = a00 * a12 - a02 * a10;
+  const b02 = a00 * a13 - a03 * a10;
+  const b03 = a01 * a12 - a02 * a11;
+  const b04 = a01 * a13 - a03 * a11;
+  const b05 = a02 * a13 - a03 * a12;
+  const b06 = a20 * a31 - a21 * a30;
+  const b07 = a20 * a32 - a22 * a30;
+  const b08 = a20 * a33 - a23 * a30;
+  const b09 = a21 * a32 - a22 * a31;
+  const b10 = a21 * a33 - a23 * a31;
+  const b11 = a22 * a33 - a23 * a32;
+
+  let det = b00 * b11 - b01 * b10 + b02 * b09 + b03 * b08 - b04 * b07 + b05 * b06;
+  if (!det || !Number.isFinite(det)) return out;
+  det = 1 / det;
+
+  out[0] = (a11 * b11 - a12 * b10 + a13 * b09) * det;
+  out[1] = (a02 * b10 - a01 * b11 - a03 * b09) * det;
+  out[2] = (a31 * b05 - a32 * b04 + a33 * b03) * det;
+  out[3] = (a22 * b04 - a21 * b05 - a23 * b03) * det;
+  out[4] = (a12 * b08 - a10 * b11 - a13 * b07) * det;
+  out[5] = (a00 * b11 - a02 * b08 + a03 * b07) * det;
+  out[6] = (a32 * b02 - a30 * b05 - a33 * b01) * det;
+  out[7] = (a20 * b05 - a22 * b02 + a23 * b01) * det;
+  out[8] = (a10 * b10 - a11 * b08 + a13 * b06) * det;
+  out[9] = (a01 * b08 - a00 * b10 - a03 * b06) * det;
+  out[10] = (a30 * b04 - a31 * b02 + a33 * b00) * det;
+  out[11] = (a21 * b02 - a20 * b04 - a23 * b00) * det;
+  out[12] = (a11 * b07 - a10 * b09 - a12 * b06) * det;
+  out[13] = (a00 * b09 - a01 * b07 + a02 * b06) * det;
+  out[14] = (a31 * b01 - a30 * b03 - a32 * b00) * det;
+  out[15] = (a20 * b03 - a21 * b01 + a22 * b00) * det;
+  return out;
+}
+
+// 手動の回転（yaw / pitch）で見ているときの画面の上方向。真上から見ても yaw に合わせて回るように、視線に垂直な向きを直接求める
+// （固定の z 軸との外積だと真上付近で向きが定まらず、予備の y 軸に切り替わって角度が固まってしまう）
+function upOf(view: View3D, override?: CameraOverride): Vec3 | undefined {
+  if (override?.eye || override?.target) return undefined;
+  const sp = Math.sin(view.pitch);
+  return [-sp * Math.cos(view.yaw), -sp * Math.sin(view.yaw), Math.cos(view.pitch)];
+}
+
 // 視点と投影をまとめた行列
 export function viewProjection(view: View3D, aspect: number, override?: CameraOverride): Mat4 {
   const proj = view.ortho ? orthographic(aspect) : perspective(aspect, override?.fov ?? view.fov ?? DEFAULT_FOV);
-  return multiply(proj, lookAt(eyeOf(view, override), targetOf(view, override)));
+  return multiply(proj, lookAt(eyeOf(view, override), targetOf(view, override), upOf(view, override)));
 }
 
 // カメラの右方向・上方向ベクトル（パン操作用）
@@ -166,7 +218,7 @@ export function cameraBasis(view: View3D, override?: CameraOverride): { right: V
   const eye = eyeOf(view, override);
   const tgt = targetOf(view, override);
   const f = normalize(sub(tgt, eye));
-  const upRef: Vec3 = Math.abs(f[2]) > 0.999 ? [0, 1, 0] : [0, 0, 1];
+  const upRef: Vec3 = upOf(view, override) ?? (Math.abs(f[2]) > 0.999 ? [0, 1, 0] : [0, 0, 1]);
   const s = normalize(cross(f, upRef));
   const u = cross(s, f);
   return { right: s, up: u };

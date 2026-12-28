@@ -93,7 +93,7 @@ export function SpaceCanvas({ program, t, view, dark, onViewChange, onErrors, sn
         const { scene } = buildScene(program, { range: snapRange, t: snapT, clip: view.clip });
         snapRenderer.setScene(scene);
         const snapTheme = opts.dark ? DARK : LIGHT;
-        snapRenderer.draw(view, snapTheme, !!opts.transparent, snapOv);
+        snapRenderer.draw(view, snapTheme, !!opts.transparent, snapOv, snapT);
         const out = document.createElement('canvas');
         out.width = off.width;
         out.height = off.height;
@@ -121,7 +121,7 @@ export function SpaceCanvas({ program, t, view, dark, onViewChange, onErrors, sn
 
   // 毎回描き直す（回すときは行列が変わるだけなので軽い）
   useEffect(() => {
-    renderer.current?.draw(view, theme, false, override);
+    renderer.current?.draw(view, theme, false, override, t);
     drawLabels(labelRef.current!, view, theme.text, override);
   });
 

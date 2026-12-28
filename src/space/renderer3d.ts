@@ -1,12 +1,14 @@
 // photon3D の WebGL2 での描画。曲面（陰影と格子つき）、太さのある線、丸い点、箱と軸。
 // 図形（Scene）は変わったときだけ GPU に送り、カメラを回すときは行列だけ変えて描き直す。
 
-import { eyeOf, type CameraOverride, type Mesh, tickStep, type Vec3, viewProjection, type View3D } from './geometry';
+import { eyeOf, invert4, type CameraOverride, type Mesh, tickStep, type Vec3, viewProjection, type View3D } from './geometry';
 
 export type RGB = [number, number, number];
 
 export interface Scene {
   surfaces: { mesh: Mesh; color: RGB; opacity: number }[];
+  // 陰関数曲面・不等式立体（GPU レイマーチング用フラグメントシェーダー）
+  implicits?: { shader: string; color: RGB; opacity: number }[];
   // 折れ線（シーンの座標）
   lines: { points: Vec3[]; color: RGB; width: number; opacity: number }[];
   points: { p: Vec3; color: RGB; size: number; opacity: number }[];
@@ -128,6 +130,12 @@ void main() {
   outColor = vec4(uColor * (r > 0.72 ? 0.7 : 1.0), uOpacity);
 }`;
 
+const FULLSCREEN_VS = `#version 300 es
+void main() {
+  vec2 p = vec2((gl_VertexID & 1) * 4 - 1, (gl_VertexID & 2) * 2 - 1);
+  gl_Position = vec4(p, 0.0, 1.0);
+}`;
+
 interface GpuMesh {
   vao: WebGLVertexArrayObject;
   buffers: WebGLBuffer[];
@@ -146,6 +154,9 @@ export class SpaceRenderer {
   private lineProg: WebGLProgram;
   private pointProg: WebGLProgram;
   private meshes: GpuMesh[] = [];
+  private implicits: { prog: WebGLProgram; color: RGB; opacity: number }[] = [];
+  private implicitCache = new Map<string, WebGLProgram>();
+  private emptyVao: WebGLVertexArrayObject;
   private lines: GpuLine[] = [];
   private boxFrame: GpuLine[] = [];
   private axesFrame: GpuLine[] = [];
@@ -160,6 +171,7 @@ export class SpaceRenderer {
     this.meshProg = program(gl, MESH_VS, MESH_FS);
     this.lineProg = program(gl, LINE_VS, FLAT_FS);
     this.pointProg = program(gl, POINT_VS, POINT_FS);
+    this.emptyVao = gl.createVertexArray()!;
   }
 
   // 図形を GPU に送る（前の図形は消す）
@@ -182,6 +194,20 @@ export class SpaceRenderer {
         gl.bindVertexArray(null);
         return { vao, buffers, count: s.mesh.indices.length, color: s.color, opacity: s.opacity };
       });
+    this.implicits = [];
+    for (const imp of scene.implicits ?? []) {
+      let prog = this.implicitCache.get(imp.shader);
+      if (!prog) {
+        try {
+          prog = program(gl, FULLSCREEN_VS, imp.shader);
+          this.implicitCache.set(imp.shader, prog);
+        } catch (e) {
+          console.warn('3D implicit shader compile failed:', e);
+          continue;
+        }
+      }
+      this.implicits.push({ prog, color: imp.color, opacity: imp.opacity });
+    }
     this.lines = scene.lines.map((l) => this.uploadLine(l.points, l.color, l.width, l.opacity)).filter((l) => l.count > 0);
     this.points = [
       ...scene.points.map((p) => {
@@ -201,7 +227,7 @@ export class SpaceRenderer {
     ];
   }
 
-  draw(view: View3D, theme: Theme, transparent = false, override?: CameraOverride) {
+  draw(view: View3D, theme: Theme, transparent = false, override?: CameraOverride, t = 0) {
     const gl = this.gl;
     const { width: w, height: h } = this.canvas;
     gl.viewport(0, 0, w, h);
@@ -211,18 +237,40 @@ export class SpaceRenderer {
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
     const mvp = viewProjection(view, w / h, override);
+    const invMvp = this.implicits.length > 0 ? invert4(mvp) : null;
     const eye = eyeOf(view, override);
     const effRange = override?.range ?? view.range;
     const clipFlag = view.clip !== false ? 1 : 0;
+    const gridStep = view.showGrid !== false ? tickStep(effRange) / effRange : 0;
     const cw = 'clientWidth' in this.canvas && this.canvas.clientWidth > 0 ? this.canvas.clientWidth : w;
     const dpr = w / Math.max(1, cw);
     if (!transparent && this.frameColor !== theme.frame.join()) this.buildFrame(theme.frame);
 
-    // 不透明な曲面 → 箱と軸・線・点 → 半透明な曲面（奥の物が透けて見えるように最後に、深度は書かない）
+    const drawImplicits = (isTrans: boolean) => {
+      if (!invMvp) return;
+      gl.bindVertexArray(this.emptyVao);
+      for (const imp of this.implicits) {
+        if (imp.opacity < 1 !== isTrans) continue;
+        gl.useProgram(imp.prog);
+        gl.uniformMatrix4fv(loc(gl, imp.prog, 'uMVP'), false, mvp);
+        gl.uniformMatrix4fv(loc(gl, imp.prog, 'uInvMVP'), false, invMvp);
+        gl.uniform3fv(loc(gl, imp.prog, 'uEye'), eye);
+        gl.uniform2f(loc(gl, imp.prog, 'uViewport'), w, h);
+        gl.uniform1f(loc(gl, imp.prog, 'uRange'), effRange);
+        gl.uniform1f(loc(gl, imp.prog, 'u_t'), t);
+        gl.uniform3fv(loc(gl, imp.prog, 'uColor'), imp.color);
+        gl.uniform1f(loc(gl, imp.prog, 'uOpacity'), imp.opacity);
+        gl.uniform1f(loc(gl, imp.prog, 'uGrid'), gridStep);
+        gl.uniform1f(loc(gl, imp.prog, 'uClip'), clipFlag);
+        gl.drawArrays(gl.TRIANGLES, 0, 3);
+      }
+    };
+
+    // 不透明な曲面・陰関数 → 箱と軸・線・点 → 半透明な曲面・陰関数（奥の物が透けて見えるように最後に、深度は書かない）
     gl.useProgram(this.meshProg);
     gl.uniformMatrix4fv(loc(gl, this.meshProg, 'uMVP'), false, mvp);
     gl.uniform3fv(loc(gl, this.meshProg, 'uEye'), eye);
-    gl.uniform1f(loc(gl, this.meshProg, 'uGrid'), view.showGrid !== false ? tickStep(effRange) / effRange : 0);
+    gl.uniform1f(loc(gl, this.meshProg, 'uGrid'), gridStep);
     gl.uniform1f(loc(gl, this.meshProg, 'uClip'), clipFlag);
     const drawMeshes = (isTrans: boolean) => {
       for (const m of this.meshes) {
@@ -234,6 +282,7 @@ export class SpaceRenderer {
       }
     };
     drawMeshes(false);
+    drawImplicits(false);
 
     gl.useProgram(this.lineProg);
     gl.uniformMatrix4fv(loc(gl, this.lineProg, 'uMVP'), false, mvp);
@@ -267,13 +316,18 @@ export class SpaceRenderer {
     gl.useProgram(this.meshProg);
     gl.depthMask(false);
     drawMeshes(true);
+    drawImplicits(true);
     gl.depthMask(true);
     gl.bindVertexArray(null);
   }
 
   dispose() {
     this.release([...this.meshes, ...this.lines, ...this.points, ...this.boxFrame, ...this.axesFrame]);
+    for (const p of this.implicitCache.values()) this.gl.deleteProgram(p);
+    this.implicitCache.clear();
+    this.gl.deleteVertexArray(this.emptyVao);
     this.meshes = [];
+    this.implicits = [];
     this.lines = [];
     this.points = [];
     this.boxFrame = [];

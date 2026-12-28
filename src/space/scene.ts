@@ -67,7 +67,7 @@ export function evalCameraOverride(program: Program, t: number): CameraOverride 
 // 描いている途中のエラー（深すぎる再帰など）は行ごとに返す
 export function buildScene(program: Program, o: SceneOptions): { scene: Scene; errors: Map<string, string> } {
   clock.t = o.t;
-  const scene: Scene = { surfaces: [], lines: [], points: [], pointClouds: [] };
+  const scene: Scene = { surfaces: [], implicits: [], lines: [], points: [], pointClouds: [] };
   const errors = new Map<string, string>();
   const span = o.clip === false ? 2.5 : 1;
   for (const plot of program.plots) {
@@ -88,6 +88,9 @@ export function buildScene(program: Program, o: SceneOptions): { scene: Scene; e
             color,
             opacity,
           });
+          break;
+        case 'implicit3d':
+          (scene.implicits ??= []).push({ shader: plot.shader, color, opacity });
           break;
         case 'parametric': {
           const tMin = plot.tMinFn ? plot.tMinFn(NaN, NaN, []) : plot.tMin;

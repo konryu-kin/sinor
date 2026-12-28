@@ -23,7 +23,14 @@ import {
   type Param,
   type VarDef,
 } from './compiler';
-import { generateImplicitShader, generatePointCloudVertexShader, generateShader, GlslUnsupported } from './glsl';
+import {
+  generateImplicit3dShader,
+  generateImplicitShader,
+  generatePointCloudVertexShader,
+  generateShader,
+  GlslUnsupported,
+  type GlslImplicitCond,
+} from './glsl';
 import { compileFast } from './jsgen';
 import { resolveStyle, type BlendMode, type RowStyle, type Style } from './style';
 import { definedWords, parseRowStatements, ParseError } from './parser';
@@ -273,6 +280,12 @@ export type Plot =
       kind: 'parametric-surface';
       fns: Evaluator[];
       ranges: { loFn: Evaluator; hiFn: Evaluator }[];
+    })
+  // 3次元の陰関数曲面・不等式立体（GPU レイマーチング）
+  | (PlotBase & {
+      kind: 'implicit3d';
+      shader: string;
+      hasEq: boolean;
     });
 
 // 色マッピング（x, y を含む式、または定数・t の式を色として解釈したもの）
@@ -346,7 +359,12 @@ export type RowVisual =
   | 'color-alpha'
   | 'color-gray'
   | 'color-multi'
-  | 'tone';
+  | 'tone'
+  // 3次元: 空間曲線・点・曲面・立体
+  | 'curve3d'
+  | 'point3d'
+  | 'surface'
+  | 'solid';
 
 export interface QuickFix {
   label: string;
@@ -860,6 +878,15 @@ export function buildProgram(sourceFiles: SourceFile[], activeName: string, opti
         status: e instanceof Unsupported ? 'unsupported' : 'error',
         message: errorMessage(e),
       });
+    }
+  }
+
+  // 3次元では線・点のアイコンとスタイルを 3D 用に分ける
+  if (program.space) {
+    for (const [id, r] of results) {
+      if ((r.status === 'plot' || r.status === 'definition') && (r.visual === 'line' || r.visual === 'point')) {
+        results.set(id, { ...r, visual: r.visual === 'line' ? 'curve3d' : 'point3d' });
+      }
     }
   }
 
@@ -2518,7 +2545,7 @@ function compileRow3d(
     const fast = !row.hidden ? compileFast(c, body, params)?.[0] : null;
     push({ ...base(cost), kind: 'surface', axis, fn: fast ?? fn }, c.dependencies(body, paramNames));
     const label = axis === 'z' ? '曲面 z = f(x, y)' : axis === 'x' ? '曲面 x = f(y, z)' : '曲面 y = f(x, z)';
-    return { kind: 'plot', message: label, visual: 'line' };
+    return { kind: 'plot', message: label, visual: 'surface' };
   };
   const usage = '3次元で描けるのは、曲面（z = f(x, y) 等）、媒介変数曲面、空間曲線、点 (a, b, c) です';
 
@@ -2549,7 +2576,7 @@ function compileRow3d(
       return {
         kind: 'plot',
         message: `媒介変数曲面（${names.join(', ')}）`,
-        visual: 'line',
+        visual: 'surface',
       };
     }
     if (ranges.length > 2) throw new Unsupported('3次元の媒介変数表示は 2 変数（曲面）までです');
@@ -2615,6 +2642,40 @@ function compileRow3d(
     if (isVar(rhs, 'x') && !c.dependencies(lhs, ['z']).has('x')) return surface('x', lhs);
     if (isVar(lhs, 'y') && !c.dependencies(rhs, ['z']).has('y')) return surface('y', rhs);
     if (isVar(rhs, 'y') && !c.dependencies(lhs, ['z']).has('y')) return surface('y', lhs);
+  }
+  // 3次元の陰関数曲面（F(x, y, z) = 0）・不等式立体（F(x, y, z) <= 0 等）→ GPU レイマーチング
+  if (ops.length >= 1) {
+    const conds: GlslImplicitCond[] = [];
+    const pushCmp = (a: Node, op: CmpOp, b: Node) => {
+      if (op === '=') conds.push({ node: bin('-', a, b), rel: '=' });
+      else if (op === '<=') conds.push({ node: bin('-', b, a), rel: '>=' });
+      else if (op === '<') conds.push({ node: bin('-', b, a), rel: '>' });
+      else if (op === '>=') conds.push({ node: bin('-', a, b), rel: '>=' });
+      else if (op === '>') conds.push({ node: bin('-', a, b), rel: '>' });
+    };
+    for (let i = 0; i < ops.length; i++) pushCmp(items[i], ops[i], items[i + 1]);
+    for (const fc of forConds) {
+      for (let i = 0; i < fc.ops.length; i++) pushCmp(fc.items[i], fc.ops[i], fc.items[i + 1]);
+    }
+    if (conds.length > 0) {
+      const deps = new Set<string>();
+      for (const cd of conds) {
+        for (const d of c.dependencies(cd.node, ['z'])) deps.add(d);
+      }
+      try {
+        const shader = generateImplicit3dShader(c, conds);
+        const hasEq = conds.some((cd) => cd.rel === '=');
+        push({ ...base(12), kind: 'implicit3d', shader, hasEq }, deps);
+        return {
+          kind: 'plot',
+          message: hasEq ? '陰関数曲面（GPU）' : '3次元不等式（GPU）',
+          visual: hasEq ? 'surface' : 'solid',
+        };
+      } catch (e) {
+        if (e instanceof GlslUnsupported) throw new Unsupported(`3次元陰関数の GPU 描画に未対応: ${e.message}`);
+        throw e;
+      }
+    }
   }
   throw new Unsupported(usage);
 }
