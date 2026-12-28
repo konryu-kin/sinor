@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { clock } from '../engine/compiler';
 import { buildProgram, evalPlotStyle, parseExportVarName, type ExportBinding, type Program, type Row } from '../engine/program';
 import { parseProject } from '../project';
 import {
@@ -434,5 +435,66 @@ describe('export 欄（カメラ・表示範囲の変数バインディング）
       status: 'error',
       message: '"bubble" が定義されていません',
     });
+  });
+
+  it('for で t を指定したときスタイル数式の t は時間ではなく for 変数を使う', () => {
+    const prevT = clock.t;
+    clock.t = 999;
+    try {
+      const p = buildProgram(
+        [
+          {
+            name: 'main',
+            rows: [
+              {
+                id: '1',
+                latex: '\\left(\\cos t,\\sin t,t\\right)\n\\operatorname{for}0\\le t\\le 2',
+                color: '#000000',
+                style: { colorExpr: '\\left(t/2,0,0\\right)' },
+              },
+            ],
+          },
+        ],
+        'main',
+        { space: true },
+      );
+      expect(p.animated).toBe(false);
+      expect(p.styleErrors.size).toBe(0);
+      const { scene } = buildScene(p, { range: 5, t: 999, curveSteps: 20 });
+      expect(scene.lines.length).toBe(1);
+      const colors = scene.lines[0].colors!;
+      expect(colors).toBeDefined();
+      expect(colors[0]).toBeLessThan(0.15);
+      expect(colors[colors.length - 4]).toBeGreaterThan(0.85);
+    } finally {
+      clock.t = prevT;
+    }
+  });
+
+  it('3D の 16 本以上の媒介変数曲線（parametric-batch）も描画される', () => {
+    const p = buildProgram(
+      [
+        {
+          name: 'main',
+          rows: [
+            {
+              id: '1',
+              latex: '\\left(\\cos s+2\\cos 2s,\\sin s-2\\sin 2s,\\sin 3s\\right)+\\left(u/2,0,0\\right)\n\\operatorname{for}0\\le s\\le 2\\pi\n\\operatorname{for}u=1,2,\\ldots,30',
+              color: '#a37acc',
+              style: { colorExpr: '\\left(u/30,0.8,1\\right)', colorSpace: 'hsv' },
+            },
+          ],
+        },
+      ],
+      'main',
+      { space: true },
+    );
+    expect(p.styleErrors.size).toBe(0);
+    expect(p.results.get('1')).toMatchObject({ status: 'plot', message: '空間曲線 × 30', visual: 'curve3d' });
+    expect(p.plots[0].kind).toBe('parametric-batch');
+    const { scene } = buildScene(p, { range: 5, t: 0, curveSteps: 40 });
+    expect(scene.lines.length).toBe(30);
+    expect(scene.lines[0].colors).toBeDefined();
+    expect(scene.lines[29].colors).toBeDefined();
   });
 });

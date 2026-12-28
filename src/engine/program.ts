@@ -2052,6 +2052,7 @@ function tryCompileParameterizedFor(
       }
       return null;
     }
+    if (program.space) return null;
     if (count > MAX_CURVE_INSTANCES) {
       throw new CompileError(`曲線の for は ${MAX_CURVE_INSTANCES.toLocaleString()} 本までです`);
     }
@@ -2108,9 +2109,9 @@ function tryCompileParameterizedFor(
     } catch {
       return null;
     }
-    if (pShape === null || pShape === COMPLEX || pShape < 2) return null;
+    if (pShape === null || pShape === COMPLEX || pShape < 2 || (program.space && pShape > 3)) return null;
     const pDeps = c.dependencies(body, paramNames);
-    if (pDeps.has('x') || pDeps.has('y')) return null;
+    if (pDeps.has('x') || pDeps.has('y') || (program.space && pDeps.has('z'))) return null;
     const compiled = c.compile(body, pParams);
     const fast = !row.hidden ? compileFast(c, body, pParams) : null;
     const loFn = compileFast(c, rangeRaw.lo, params)?.[0] ?? c.compileScalar(rangeRaw.lo, params, '媒介変数の下限').fn;
@@ -2139,7 +2140,11 @@ function tryCompileParameterizedFor(
         count,
       });
     }
-    return { status: 'plot', message: `媒介変数表示 × ${count.toLocaleString()}`, visual: 'line' };
+    return {
+      status: 'plot',
+      message: `${program.space ? '空間曲線' : '媒介変数表示'} × ${count.toLocaleString()}`,
+      visual: program.space ? 'curve3d' : 'line',
+    };
   }
 
   let shape: number | null = null;

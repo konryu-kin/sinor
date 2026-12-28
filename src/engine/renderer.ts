@@ -965,10 +965,17 @@ function drawPlots(
             n = drawExplicitX(ctx, width, height, view, resolvePlotStyle(plot, NaN, NaN, []), step);
             break;
           case 'parametric':
-            n = drawParametric(ctx, width, height, view, resolvePlotStyle(plot, NaN, NaN, []), step);
+            n = drawParametric(ctx, width, height, view, plot, step);
             break;
           case 'parametric-region':
-            n = drawParametricRegion(ctx, width, height, view, resolvePlotStyle(plot, NaN, NaN, []), opts);
+            n = drawParametricRegion(
+              ctx,
+              width,
+              height,
+              view,
+              resolvePlotStyle(plot, NaN, NaN, plot.ranges.map((r) => r.loFn(NaN, NaN, []))),
+              opts,
+            );
             break;
           case 'point':
             n = drawPoint(ctx, width, height, view, plot);
@@ -1987,7 +1994,7 @@ function sampleParametricSegments(
   view: View,
   plot: ParametricPlot,
   step: number,
-  onSeg: (x0: number, y0: number, x1: number, y1: number) => void,
+  onSeg: (x0: number, y0: number, x1: number, y1: number, u: number) => void,
 ): number {
   const fx = plot.fns[0];
   const fy = plot.fns[1];
@@ -2025,12 +2032,12 @@ function sampleParametricSegments(
   let lastX = NaN;
   let lastY = NaN;
   let hasLast = false;
-  const emitPt = (px: number, py: number, ok: boolean) => {
+  const emitPt = (px: number, py: number, ok: boolean, u: number) => {
     if (!ok) {
       hasLast = false;
       return;
     }
-    if (hasLast && Math.hypot(px - lastX, py - lastY) <= jumpMax) onSeg(lastX, lastY, px, py);
+    if (hasLast && Math.hypot(px - lastX, py - lastY) <= jumpMax) onSeg(lastX, lastY, px, py, u);
     lastX = px;
     lastY = py;
     hasLast = true;
@@ -2042,12 +2049,12 @@ function sampleParametricSegments(
       depth >= maxDepth ||
       (aok && bok && ((ax < -m && bx < -m) || (ax > w + m && bx > w + m) || (ay < -m && by < -m) || (ay > h + m && by > h + m)))
     ) {
-      emitPt(bx, by, bok);
+      emitPt(bx, by, bok, bt);
       return;
     }
     if (!aok && !bok) {
       if (depth >= 2) {
-        emitPt(bx, by, bok);
+        emitPt(bx, by, bok, bt);
         return;
       }
       const mt = (at + bt) * 0.5;
@@ -2057,7 +2064,7 @@ function sampleParametricSegments(
         subdivide(at, ax, ay, false, mt, mx, my, true, depth + 1);
         subdivide(mt, mx, my, true, bt, bx, by, false, depth + 1);
       } else {
-        emitPt(bx, by, false);
+        emitPt(bx, by, false, bt);
       }
       return;
     }
@@ -2065,7 +2072,7 @@ function sampleParametricSegments(
     const dy = by - ay;
     const dist = aok && bok ? Math.hypot(dx, dy) : Infinity;
     if (dist <= minSeg) {
-      emitPt(bx, by, bok);
+      emitPt(bx, by, bok, bt);
       return;
     }
     const mt = (at + bt) * 0.5;
@@ -2085,15 +2092,15 @@ function sampleParametricSegments(
       subdivide(at, ax, ay, aok, mt, mx, my, mok, depth + 1);
       subdivide(mt, mx, my, mok, bt, bx, by, bok, depth + 1);
     } else {
-      emitPt(mx, my, mok);
-      emitPt(bx, by, bok);
+      emitPt(mx, my, mok, mt);
+      emitPt(bx, by, bok, bt);
     }
   };
 
   const n0 = 64;
   sample(tMin);
   let pt = tMin, px = sx, py = sy, pok = sok;
-  emitPt(px, py, pok);
+  emitPt(px, py, pok, tMin);
   for (let i = 1; i <= n0; i++) {
     const ct = tMin + ((tMax - tMin) * i) / n0;
     sample(ct);
@@ -2115,19 +2122,65 @@ function drawParametric(
   plot: ParametricPlot,
   step: number,
 ): number {
-  if (plot.style.lineHidden || plot.style.width <= 0 || plot.style.opacity <= 0) return 0;
-  beginLine(ctx, plot.color, plot.style);
-  ctx.beginPath();
+  if (plot.style.lineHidden) return 0;
+  if (!plot.styleFns) {
+    if (plot.style.width <= 0 || plot.style.opacity <= 0) return 0;
+    beginLine(ctx, plot.color, plot.style);
+    ctx.beginPath();
+    let lastX = NaN;
+    let lastY = NaN;
+    const evals = sampleParametricSegments(w, h, view, plot, step, (x0, y0, x1, y1) => {
+      if (x0 !== lastX || y0 !== lastY) ctx.moveTo(x0, y0);
+      ctx.lineTo(x1, y1);
+      lastX = x1;
+      lastY = y1;
+    });
+    ctx.stroke();
+    endLine(ctx);
+    return evals;
+  }
+
+  // スタイル数式があるときは媒介変数 u を渡して評価し、色・太さ・不透明度が変わる区間で線を引き分ける
+  const pArg = [0];
+  let hasStroke = false;
+  let curKey = '';
   let lastX = NaN;
   let lastY = NaN;
-  const evals = sampleParametricSegments(w, h, view, plot, step, (x0, y0, x1, y1) => {
+  const flush = () => {
+    if (hasStroke) {
+      ctx.stroke();
+      endLine(ctx);
+      hasStroke = false;
+    }
+  };
+  const evals = sampleParametricSegments(w, h, view, plot, step, (x0, y0, x1, y1, u) => {
+    pArg[0] = u;
+    const wx = view.cx + (x1 - w / 2) / view.scale;
+    const wy = view.cy - (y1 - h / 2) / view.scale;
+    const st = evalPlotStyle(plot, wx, wy, pArg);
+    if (st.width <= 0 || st.opacity <= 0) {
+      flush();
+      lastX = NaN;
+      lastY = NaN;
+      return;
+    }
+    const css = rgbTupleToCss(st.rgb);
+    const key = `${css}|${st.width.toFixed(2)}|${st.opacity.toFixed(3)}`;
+    if (!hasStroke || key !== curKey) {
+      flush();
+      beginLine(ctx, css, { ...plot.style, width: st.width, opacity: st.opacity });
+      ctx.beginPath();
+      hasStroke = true;
+      curKey = key;
+      lastX = NaN;
+      lastY = NaN;
+    }
     if (x0 !== lastX || y0 !== lastY) ctx.moveTo(x0, y0);
     ctx.lineTo(x1, y1);
     lastX = x1;
     lastY = y1;
   });
-  ctx.stroke();
-  endLine(ctx);
+  flush();
   return evals;
 }
 

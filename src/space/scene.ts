@@ -88,6 +88,7 @@ export function evalCameraOverride(program: Program, t: number): CameraOverride 
 export function buildScene(program: Program, o: SceneOptions): { scene: Scene; errors: Map<string, string> } {
   clock.t = o.t;
   const scene: Scene = {
+    range: o.range,
     surfaces: [],
     implicits: [],
     volumes: [],
@@ -117,6 +118,7 @@ export function buildScene(program: Program, o: SceneOptions): { scene: Scene; e
             color: baseSt.rgb,
             opacity: baseSt.opacity,
             material,
+            zoomInvariant: true,
             ...(plot.meshShader ? { shader: plot.meshShader } : {}),
           });
           break;
@@ -136,9 +138,119 @@ export function buildScene(program: Program, o: SceneOptions): { scene: Scene; e
           const tMin = plot.tMinFn ? plot.tMinFn(NaN, NaN, []) : plot.tMin;
           const tMax = plot.tMaxFn ? plot.tMaxFn(NaN, NaN, []) : plot.tMax;
           if (!Number.isFinite(tMin) || !Number.isFinite(tMax) || tMin >= tMax) break;
-          const st = plot.styleFns ? evalPlotStyle(plot, NaN, NaN, [tMin]) : baseSt;
-          for (const points of curvePolylines(plot.fns, tMin, tMax, o.range, o.curveSteps ?? 1500)) {
-            scene.lines.push({ points, color: st.rgb, width: st.width, opacity: st.opacity });
+          const steps = o.curveSteps ?? 1500;
+          if (!plot.styleFns) {
+            for (const points of curvePolylines(plot.fns, tMin, tMax, o.range, steps)) {
+              scene.lines.push({ points, color: baseSt.rgb, width: baseSt.width, opacity: baseSt.opacity });
+            }
+            break;
+          }
+          // スタイル数式があるときは頂点ごとの色・太さ・不透明度を 1 本のポリラインにまとめて送る（大量のドローコールを避ける）
+          const pArg = [0];
+          const sArg = [0, 0];
+          const invR = 1 / o.range;
+          const hasDynColor = !!(plot.styleFns.color || plot.styleFns.opacity);
+          const hasDynWidth = !!plot.styleFns.width;
+          let curPts: Vec3[] = [];
+          let curCols: number[] = [];
+          let curWidths: number[] = [];
+          const flush = () => {
+            if (curPts.length > 1) {
+              scene.lines.push({
+                points: curPts,
+                color: baseSt.rgb,
+                width: baseSt.width,
+                opacity: baseSt.opacity,
+                ...(hasDynColor ? { colors: new Float32Array(curCols) } : {}),
+                ...(hasDynWidth ? { widths: new Float32Array(curWidths) } : {}),
+              });
+            }
+            curPts = [];
+            curCols = [];
+            curWidths = [];
+          };
+          for (let i = 0; i <= steps; i++) {
+            const u = tMin + ((tMax - tMin) * i) / steps;
+            pArg[0] = u;
+            const wx = plot.fns[0] ? plot.fns[0](NaN, NaN, pArg) : 0;
+            const wy = plot.fns[1] ? plot.fns[1](NaN, NaN, pArg) : 0;
+            const wz = plot.fns[2] ? plot.fns[2](NaN, NaN, pArg) : 0;
+            if (!Number.isFinite(wx) || !Number.isFinite(wy) || !Number.isFinite(wz)) {
+              flush();
+              continue;
+            }
+            curPts.push([wx * invR, wy * invR, wz * invR]);
+            if (hasDynColor || hasDynWidth) {
+              sArg[0] = u;
+              sArg[1] = wz;
+              const st = evalPlotStyle(plot, wx, wy, sArg);
+              if (hasDynColor) curCols.push(st.rgb[0], st.rgb[1], st.rgb[2], st.opacity);
+              if (hasDynWidth) curWidths.push(st.width);
+            }
+          }
+          flush();
+          break;
+        }
+        case 'parametric-batch': {
+          if (plot.style.lineHidden || plot.count === 0) break;
+          const invR = 1 / o.range;
+          const steps = Math.max(24, Math.min(o.curveSteps ?? 1500, Math.round(60000 / Math.max(1, plot.count))));
+          const hasStyle = !!plot.styleFns;
+          const hasDynColor = !!(plot.styleFns?.color || plot.styleFns?.opacity);
+          const hasDynWidth = !!plot.styleFns?.width;
+          const rangeArg = new Array<number>(plot.forStride);
+          const pArg = new Array<number>(1 + plot.forStride);
+          const sArg = new Array<number>(1 + plot.forStride + 1);
+          const [fx, fy, fz] = plot.fns;
+          for (let ci = 0; ci < plot.count; ci++) {
+            const off = ci * plot.forStride;
+            for (let k = 0; k < plot.forStride; k++) {
+              const v = plot.forValues[off + k];
+              rangeArg[k] = v;
+              pArg[k + 1] = v;
+              sArg[k + 1] = v;
+            }
+            const tMin = plot.loFn(NaN, NaN, rangeArg);
+            const tMax = plot.hiFn(NaN, NaN, rangeArg);
+            if (!Number.isFinite(tMin) || !Number.isFinite(tMax) || tMin >= tMax) continue;
+            let curPts: Vec3[] = [];
+            let curCols: number[] = [];
+            let curWidths: number[] = [];
+            const flush = () => {
+              if (curPts.length > 1) {
+                scene.lines.push({
+                  points: curPts,
+                  color: baseSt.rgb,
+                  width: baseSt.width,
+                  opacity: baseSt.opacity,
+                  ...(hasDynColor ? { colors: new Float32Array(curCols) } : {}),
+                  ...(hasDynWidth ? { widths: new Float32Array(curWidths) } : {}),
+                });
+              }
+              curPts = [];
+              curCols = [];
+              curWidths = [];
+            };
+            for (let i = 0; i <= steps; i++) {
+              const u = tMin + ((tMax - tMin) * i) / steps;
+              pArg[0] = u;
+              const wx = fx ? fx(NaN, NaN, pArg) : 0;
+              const wy = fy ? fy(NaN, NaN, pArg) : 0;
+              const wz = fz ? fz(NaN, NaN, pArg) : 0;
+              if (!Number.isFinite(wx) || !Number.isFinite(wy) || !Number.isFinite(wz)) {
+                flush();
+                continue;
+              }
+              curPts.push([wx * invR, wy * invR, wz * invR]);
+              if (hasStyle && (hasDynColor || hasDynWidth)) {
+                sArg[0] = u;
+                sArg[1 + plot.forStride] = wz;
+                const st = evalPlotStyle(plot, wx, wy, sArg);
+                if (hasDynColor) curCols.push(st.rgb[0], st.rgb[1], st.rgb[2], st.opacity);
+                if (hasDynWidth) curWidths.push(st.width);
+              }
+            }
+            flush();
           }
           break;
         }

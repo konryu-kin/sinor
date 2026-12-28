@@ -117,7 +117,10 @@ export function SpaceCanvas({ program, t, view, dark, onViewChange, onErrors, sn
   }, [snapshotRef, program, view]);
 
   const prevErrorsEmpty = useRef(true);
-  // 式・t・表示範囲・クリップ設定が変わったら図形を作り直す
+  // 陽関数曲面 z=f(x,y) 等がある場合のみ表示範囲（ズーム）変化で図形を作り直す。
+  // 媒介変数曲線・曲面・点・点群は GPU の uScale で拡大縮小するため再計算しない
+  const hasDomainSurface = program.plots.some((p) => p.kind === 'surface');
+  const buildRange = hasDomainSurface ? effRange : 0;
   useEffect(() => {
     const r = renderer.current;
     if (!r) return;
@@ -128,7 +131,7 @@ export function SpaceCanvas({ program, t, view, dark, onViewChange, onErrors, sn
       onErrors(errors);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [program, t, effRange, view.clip]);
+  }, [program, t, view.clip, buildRange]);
 
   // override は毎レンダー新しいオブジェクトになり得るので、中身が変わったときだけ再描画する
   const ovKey = override
