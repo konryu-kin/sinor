@@ -1470,6 +1470,58 @@ math-field:focus-within::part(virtual-keyboard-toggle) {
   gap: 7px;
 }
 
+.sp-head-toggle {
+  cursor: pointer;
+  user-select: none;
+  border-radius: 6px;
+  padding: 2px 4px;
+  margin: -2px -4px;
+  transition: background 0.12s;
+}
+
+.sp-head-toggle:hover {
+  background: color-mix(in srgb, var(--border) 38%, transparent);
+}
+
+.sp-head-toggle:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.sp-sec-icon {
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  color: var(--c, var(--text));
+  background: color-mix(in srgb, var(--c, var(--border)) 15%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--c, var(--border)) 38%, rgba(0, 0, 0, 0.14));
+}
+
+.sp-color-dot {
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  background: var(--c, var(--text));
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.12);
+}
+
+.sp-chevron {
+  margin-left: auto;
+  color: var(--muted);
+  transition: transform 0.14s ease;
+  flex-shrink: 0;
+}
+
+.sp-section-body {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
 .sp-label {
   color: var(--muted);
   font-size: 11px;
@@ -1681,6 +1733,148 @@ math-field:focus-within::part(virtual-keyboard-toggle) {
   grid-template-columns: 52px minmax(0, 1fr) 72px;
   align-items: center;
   gap: 8px;
+}
+
+.sp-slider.has-fx {
+  grid-template-columns: 52px minmax(0, 1fr) 68px 26px;
+  gap: 6px;
+}
+
+.sp-slider-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.sp-fx-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 22px;
+  padding: 0 6px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--panel);
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 11px;
+  font-style: italic;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.sp-fx-btn:hover {
+  border-color: var(--accent);
+  color: var(--strong);
+}
+
+.sp-fx-btn.active {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 14%, var(--panel));
+  color: var(--accent-text);
+}
+
+.sp-expr-box {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin-top: 2px;
+  padding-top: 6px;
+  border-top: 1px dashed var(--border);
+}
+
+.sp-expr-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.sp-expr-label {
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.sp-space-btns {
+  display: inline-flex;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  overflow: hidden;
+}
+
+.sp-space-btn {
+  border: 0;
+  background: var(--panel);
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 10px;
+  padding: 2px 7px;
+  cursor: pointer;
+}
+
+.sp-space-btn.active {
+  background: var(--accent);
+  color: #fff;
+}
+
+.sp-expr-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.sp-expr-clear {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--panel);
+  color: var(--muted);
+  font-size: 13px;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.sp-expr-clear:hover {
+  border-color: var(--error);
+  color: var(--error);
+}
+
+.sp-interpret-row {
+  display: flex;
+  align-items: center;
+  margin-top: 2px;
+}
+
+.sp-sub-box {
+  margin-left: 10px;
+  padding: 7px 9px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--strong) 4.5%, var(--bg));
+  border: 1px solid color-mix(in srgb, var(--border) 65%, transparent);
+}
+
+.sp-sub-box .sp-slider {
+  grid-template-columns: minmax(0, 1fr) 68px;
+}
+
+.sp-sub-box .sp-slider-label {
+  display: none;
+}
+
+.sp-expr-sublabel {
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.sp-expr-err {
+  font-size: 11px;
+  color: var(--error);
+  line-height: 1.35;
 }
 
 .sp-slider-label {

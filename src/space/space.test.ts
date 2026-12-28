@@ -68,6 +68,81 @@ describe('3次元のプログラム', () => {
     expect(scene.implicits?.[3].shader).toContain('u_t');
   });
 
+  it('行スタイル数式（表面色・不透明度・点群色/サイズ・where/for スコープ）・3D ボリューム・光源/背景 export', () => {
+    const p = buildProgram(
+      [
+        {
+          name: 'main',
+          rows: [
+            { id: '0', latex: 'L=\\left(\\cos t,\\sin t,1\\right)', color: '#ff0000' },
+            { id: '1', latex: 'B=\\left(0.1,0.12,0.2\\right)', color: '#ff0000' },
+            {
+              id: '2',
+              latex: 'x^{2}+y^{2}+z^{2}=9',
+              color: '#399ee6',
+              style: { colorExpr: '\\left(0.5+0.5\\sin x,0.7,0.9\\right)', colorSpace: 'hsv', opacityExpr: '0.8' },
+            },
+            {
+              id: '3',
+              latex: 'z=\\sin\\left(x+y\\right)',
+              color: '#2e9e7c',
+              style: { colorExpr: '\\left(0.2,0.5+0.5\\cos z,0.8\\right)' },
+            },
+            {
+              id: '4',
+              latex: '\\left(\\cos k,\\sin k,k/10\\right)\n\\operatorname{where}s=k/20\n\\operatorname{for}k=1,2,\\ldots,20',
+              color: '#e8833a',
+              style: { colorExpr: '\\left(s,0.8,1\\right)', colorSpace: 'hsv', pointSizeExpr: '2+6s' },
+            },
+            {
+              id: '5',
+              latex: '\\exp\\left(-\\left(x^{2}+y^{2}+z^{2}\\right)/4\\right)',
+              color: '#a37acc',
+            },
+          ],
+          exports: [
+            { target: 'lightDir', varName: 'L' },
+            { target: 'bgColor', varName: 'B' },
+          ],
+        },
+      ],
+      'main',
+      { space: true },
+    );
+    expect(p.exportErrors.size).toBe(0);
+    expect(p.styleErrors.size).toBe(0);
+    expect(p.animated).toBe(true);
+    expect(p.plots.map((q) => q.kind)).toEqual(['point', 'point', 'implicit3d', 'surface', 'point-cloud', 'volume3d']);
+    const { scene } = buildScene(p, { range: 5, t: 0 });
+    expect(scene.implicits?.[0].shader).toContain('p_hsv');
+    expect(scene.implicits?.[0].shader).toContain('p_surfOpacity');
+    // 定数の不透明度 0.8 はシェーダーに埋め込まれず uniform（scene.implicits[0].opacity）で渡る
+    expect(scene.implicits?.[0].opacity).toBeCloseTo(0.8);
+    expect(scene.implicits?.[0].shader).toContain('return uOpacity;');
+    // z=sin(x+y) 自身の色数式だけがあり、他の行には影響しない
+    expect(scene.surfaces[0].shader).toContain('p_surfColor');
+    expect(scene.pointClouds?.[0].colors?.length).toBe(20 * 4);
+    expect(scene.pointClouds?.[0].sizes?.length).toBe(20);
+    expect(scene.pointClouds?.[0].sizes?.[19]).toBeCloseTo(8);
+    expect(scene.volumes?.length).toBe(1);
+    const ov = evalCameraOverride(p, 0)!;
+    expect(ov.lightDir).toEqual([1, 0, 1]);
+    expect(ov.bgColor).toEqual([0.1, 0.12, 0.2]);
+  });
+
+  it('スタイル数式に構文エラーや未定義変数があると styleErrors に記録される', () => {
+    const p = buildProgram(
+      [
+        {
+          name: 'main',
+          rows: [{ id: '0', latex: 'y=x', color: '#399ee6', style: { colorExpr: 'unknownVar' } }],
+        },
+      ],
+      'main',
+    );
+    expect(p.styleErrors.has('0')).toBe(true);
+  });
+
   it('定義や値は 2次元と同じ', () => {
     const p = build3d('f\\left(x\\right)=x^{2}', 'f\\left(3\\right)');
     expect(last(p, 2)).toEqual({ status: 'value', values: [9] });

@@ -71,6 +71,7 @@ export function App() {
     return f?.view3d ?? DEFAULT_VIEW_3D;
   });
   const [errors3d, setErrors3d] = useState<Map<string, string>>(() => new Map());
+  const [ms3d, setMs3d] = useState<number | null>(null);
   // export がオンの状態でキャンバスを操作しようとしたときにグラフ右下へ出す案内
   const [exportLockHint, setExportLockHint] = useState(false);
   const exportHintTimer = useRef<number | null>(null);
@@ -863,7 +864,9 @@ export function App() {
 
   const setAllExportsEnabled = (enabled: boolean) => {
     const dimTargets = new Set<ExportTarget>(
-      activeFile.dim === '3d' ? ['camPos', 'camTarget', 'camFov', 'viewRange'] : ['viewCenter', 'viewScale'],
+      activeFile.dim === '3d'
+        ? ['camPos', 'camTarget', 'camFov', 'viewRange', 'lightDir', 'bgColor']
+        : ['viewCenter', 'viewScale'],
     );
     setFiles((fs) =>
       fs.map((f) => {
@@ -876,10 +879,11 @@ export function App() {
   };
 
   const hasActiveExport = useMemo(() => {
-    const dimTargets = new Set<ExportTarget>(
+    // 視点操作と競合するターゲットのみロック案内の対象にする（光源方向・背景色は操作を妨げない）
+    const lockTargets = new Set<ExportTarget>(
       activeFile.dim === '3d' ? ['camPos', 'camTarget', 'camFov', 'viewRange'] : ['viewCenter', 'viewScale'],
     );
-    return (activeFile.exports ?? []).some((b) => dimTargets.has(b.target) && b.enabled !== false);
+    return (activeFile.exports ?? []).some((b) => lockTargets.has(b.target) && b.enabled !== false);
   }, [activeFile.dim, activeFile.exports]);
 
   useEffect(() => {
@@ -1053,12 +1057,41 @@ export function App() {
     else fileInput.current?.click();
   };
 
-  // 描画中のエラーと音のエラーをまとめて行の下に出す
+  const stats3d = useMemo<RenderStats | null>(() => {
+    if (activeFile.dim !== '3d' || ms3d === null) return null;
+    return {
+      ms: ms3d,
+      samples: 0,
+      ops: 0,
+      cpuOps: 0,
+      calls: 0,
+      fieldMode: null,
+      fieldNote: null,
+      thread: 'main',
+      warnings: errors3d,
+      perRow: new Map(),
+    };
+  }, [activeFile.dim, ms3d, errors3d]);
+
+  const activeStats = activeFile.dim === '3d' ? stats3d : stats;
+
+  const styleColorDims = useMemo(() => {
+    const m = new Map<string, number>();
+    for (const p of program.plots) {
+      if (p.styleFns?.color && !m.has(p.rowId)) {
+        m.set(p.rowId, p.styleFns.color.length);
+      }
+    }
+    return m;
+  }, [program.plots]);
+
+  // 描画中のエラー・スタイル式エラー・音のエラーをまとめて行の下に出す
   const warnings = useMemo(() => {
     const m = new Map(activeFile.dim === '3d' ? errors3d : (stats?.warnings ?? []));
+    for (const [k, v] of program.styleErrors) m.set(k, v);
     for (const [k, v] of audio.current!.errors) m.set(k, v);
     return m;
-  }, [activeFile.dim, errors3d, stats]);
+  }, [activeFile.dim, errors3d, stats, program.styleErrors]);
 
   // ドラッグ＆ドロップで行の順番を入れ替える（フォルダー行なら中の行も一緒に動かす）
   const moveRow = (fromId: string, toId: string, position: 'before' | 'after') => {
@@ -1119,6 +1152,7 @@ export function App() {
             onErrors={setErrors3d}
             snapshotRef={snapshotRef}
             onSize={setCanvasSize}
+            onDrawMs={setMs3d}
           />
         ) : (
           <GraphCanvas
@@ -1206,12 +1240,14 @@ export function App() {
           style={layout.metaHeight ? { height: layout.metaHeight } : undefined}
         >
         <MetaPanel
-          stats={stats}
+          stats={activeStats}
           throughput={throughput.current}
           rowIds={shownRows.map((r) => r.id)}
           program={program}
           view={shownView}
           onViewChange={setView}
+          view3d={view3d}
+          onView3dChange={setView3d}
           canvasSize={canvasSize}
           step={step}
           onStepChange={setStep}
@@ -1288,6 +1324,7 @@ export function App() {
           key={shownActive + (snap ? ':snap' : '')}
           rows={shownRows}
           results={program.results}
+          styleColorDims={styleColorDims}
           warnings={warnings}
           focusId={focusId}
           copiedId={snap ? null : copiedRowId}
@@ -1452,7 +1489,7 @@ export function App() {
       )}
     </div>
     <StatusBar
-      stats={stats}
+      stats={activeStats}
       program={program}
       throughput={throughput.current}
       step={step}

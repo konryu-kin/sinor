@@ -17,6 +17,8 @@ const TARGETS_3D: TargetMeta[] = [
   { target: 'camTarget', label: '注視点', sig: '(x, y, z)', desc: '3D カメラが向く先の点' },
   { target: 'camFov', label: '画角', sig: 'rad', desc: '透視投影の縦画角（ラジアン、既定 ≈ 0.56）' },
   { target: 'viewRange', label: '表示範囲', sig: 'r > 0', desc: '箱・目盛りの半径 r（[-r, r]）' },
+  { target: 'lightDir', label: '光源方向', sig: '(x, y, z)', desc: '3D 光源へ向かう方向ベクトル' },
+  { target: 'bgColor', label: '背景色', sig: '(r, g, b)', desc: '3D 空間の背景色（各成分 0〜1）' },
 ];
 
 const TARGETS_2D: TargetMeta[] = [

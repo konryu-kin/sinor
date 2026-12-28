@@ -11,6 +11,8 @@ export type RowKind = 'expr' | 'note' | 'folder';
 interface Props {
   rows: Row[];
   results: Map<string, RowResult>;
+  // 式リストの行 ID とその色の数式の成分数（1 ならグレースケール、3 なら RGB/HSV 解釈を出す）
+  styleColorDims?: Map<string, number>;
   // 描画中に起きたエラー（深すぎる再帰など）
   warnings: Map<string, string>;
   focusId: string | null;
@@ -498,6 +500,9 @@ export function ExpressionList(props: Props) {
                 color={row.color}
                 style={row.style}
                 visual={visual}
+                words={props.words}
+                colorDim={props.styleColorDims?.get(row.id)}
+                styleError={warning}
                 onChange={(color, style) => props.onStyleChange(row.id, color, style)}
                 onClose={() => setStyling(null)}
               />

@@ -1,19 +1,32 @@
 // photon3D の WebGL2 での描画。曲面（陰影と格子つき）、太さのある線、丸い点、箱と軸。
 // 図形（Scene）は変わったときだけ GPU に送り、カメラを回すときは行列だけ変えて描き直す。
 
+import type { Material3D } from '../engine/style';
 import { eyeOf, invert4, type CameraOverride, type Mesh, tickStep, type Vec3, viewProjection, type View3D } from './geometry';
 
 export type RGB = [number, number, number];
 
+const MAT_ID: Record<Material3D, number> = { standard: 0, emissive: 1, matte: 2, metallic: 3 };
+
 export interface Scene {
-  surfaces: { mesh: Mesh; color: RGB; opacity: number }[];
+  surfaces: { mesh: Mesh; color: RGB; opacity: number; material?: Material3D; shader?: string | null }[];
   // 陰関数曲面・不等式立体（GPU レイマーチング用フラグメントシェーダー）
-  implicits?: { shader: string; color: RGB; opacity: number }[];
+  implicits?: { shader: string; color: RGB; opacity: number; material?: Material3D }[];
+  // 3D ボリューム（霧・発光・密度場の GPU レイマーチング）
+  volumes?: { shader: string; color: RGB; opacity: number }[];
   // 折れ線（シーンの座標）
   lines: { points: Vec3[]; color: RGB; width: number; opacity: number }[];
   points: { p: Vec3; color: RGB; size: number; opacity: number }[];
-  // 大量点群（1 回の drawArrays で全点を描画）
-  pointClouds?: { positions: Float32Array; count: number; color: RGB; size: number; opacity: number }[];
+  // 大量点群（1 回の drawArrays で全点を描画。colors: RGBA 4成分/点, sizes: 直径スケール 1成分/点）
+  pointClouds?: {
+    positions: Float32Array;
+    count: number;
+    color: RGB;
+    size: number;
+    opacity: number;
+    colors?: Float32Array;
+    sizes?: Float32Array;
+  }[];
 }
 
 export interface Theme {
@@ -45,16 +58,29 @@ uniform float uOpacity;
 uniform vec3 uEye;
 uniform float uGrid;
 uniform float uClip;
+uniform vec3 uLightDir;
+uniform int uMaterial;
 out vec4 outColor;
 void main() {
   if (uClip > 0.5 && any(greaterThan(abs(vPos), vec3(1.0001)))) discard;
-  vec3 n = normalize(vNormal);
-  vec3 v = normalize(uEye - vPos);
-  if (dot(n, v) < 0.0) n = -n;
-  vec3 l = normalize(v + vec3(0.25, 0.15, 0.5));
-  float diff = max(dot(n, l), 0.0);
-  float spec = pow(max(dot(n, normalize(l + v)), 0.0), 48.0) * 0.18;
-  vec3 c = uColor * (0.38 + 0.62 * diff) + spec;
+  vec3 c = uColor;
+  if (uMaterial != 1) {
+    vec3 n = normalize(vNormal);
+    vec3 v = normalize(uEye - vPos);
+    if (dot(n, v) < 0.0) n = -n;
+    vec3 l = length(uLightDir) > 0.5 ? normalize(uLightDir) : normalize(v + vec3(0.25, 0.15, 0.5));
+    float diff = max(dot(n, l), 0.0);
+    if (uMaterial == 2) {
+      c = uColor * (0.30 + 0.70 * diff);
+    } else if (uMaterial == 3) {
+      float spec = pow(max(dot(n, normalize(l + v)), 0.0), 64.0) * 0.65;
+      float fres = pow(1.0 - max(dot(n, v), 0.0), 3.0) * 0.25;
+      c = uColor * (0.22 + 0.58 * diff + fres) + mix(vec3(1.0), uColor, 0.65) * spec;
+    } else {
+      float spec = pow(max(dot(n, normalize(l + v)), 0.0), 48.0) * 0.18;
+      c = uColor * (0.38 + 0.62 * diff) + spec;
+    }
+  }
   if (uGrid > 0.0) {
     vec2 g = vPos.xy / uGrid;
     vec2 d = abs(fract(g - 0.5) - 0.5) / max(fwidth(g), vec2(1e-6));
@@ -105,20 +131,23 @@ void main() {
 
 const POINT_VS = `#version 300 es
 in vec3 aPos;
+in vec4 aColor;
+in float aSize;
 uniform mat4 uMVP;
-uniform float uSize;
+uniform float uDpr;
 out vec3 vPos;
+out vec4 vColor;
 void main() {
   vPos = aPos;
+  vColor = aColor;
   gl_Position = uMVP * vec4(aPos, 1.0);
-  gl_PointSize = uSize;
+  gl_PointSize = aSize * 2.0 * uDpr;
 }`;
 
 const POINT_FS = `#version 300 es
 precision highp float;
 in vec3 vPos;
-uniform vec3 uColor;
-uniform float uOpacity;
+in vec4 vColor;
 uniform float uClip;
 out vec4 outColor;
 void main() {
@@ -127,7 +156,7 @@ void main() {
   float r = length(d) * 2.0;
   if (r > 1.0) discard;
   // 縁を少し暗くして、重なった点や曲面の上でも見分けやすくする
-  outColor = vec4(uColor * (r > 0.72 ? 0.7 : 1.0), uOpacity);
+  outColor = vec4(vColor.rgb * (r > 0.72 ? 0.7 : 1.0), vColor.a);
 }`;
 
 const FULLSCREEN_VS = `#version 300 es
@@ -142,6 +171,8 @@ interface GpuMesh {
   count: number;
   color: RGB;
   opacity: number;
+  material: number;
+  prog?: WebGLProgram;
 }
 
 interface GpuLine extends GpuMesh {
@@ -154,15 +185,26 @@ export class SpaceRenderer {
   private lineProg: WebGLProgram;
   private pointProg: WebGLProgram;
   private meshes: GpuMesh[] = [];
-  private implicits: { prog: WebGLProgram; color: RGB; opacity: number }[] = [];
+  private implicits: { prog: WebGLProgram; color: RGB; opacity: number; material: number }[] = [];
+  private volumes: { prog: WebGLProgram; color: RGB; opacity: number }[] = [];
   private implicitCache = new Map<string, WebGLProgram>();
+  private meshColorCache = new Map<string, WebGLProgram>();
   private emptyVao: WebGLVertexArrayObject;
   private lines: GpuLine[] = [];
   private boxFrame: GpuLine[] = [];
   private axesFrame: GpuLine[] = [];
   // 箱と軸を作ったときの色（色が変わったら作り直す）
   private frameColor = '';
-  private points: { vao: WebGLVertexArrayObject; buffers: WebGLBuffer[]; count: number; color: RGB; size: number; opacity: number }[] = [];
+  private points: {
+    vao: WebGLVertexArrayObject;
+    buffers: WebGLBuffer[];
+    count: number;
+    color: RGB;
+    size: number;
+    opacity: number;
+    hasColors: boolean;
+    hasSizes: boolean;
+  }[] = [];
 
   constructor(readonly canvas: HTMLCanvasElement | OffscreenCanvas) {
     const gl = canvas.getContext('webgl2', { antialias: true, preserveDrawingBuffer: true, premultipliedAlpha: false }) as WebGL2RenderingContext | null;
@@ -181,18 +223,39 @@ export class SpaceRenderer {
     this.meshes = scene.surfaces
       .filter((s) => s.mesh.indices.length > 0)
       .map((s) => {
+        let prog = this.meshProg;
+        if (s.shader) {
+          let mp = this.meshColorCache.get(s.shader);
+          if (!mp) {
+            try {
+              mp = program(gl, MESH_VS, s.shader);
+              this.meshColorCache.set(s.shader, mp);
+            } catch (e) {
+              console.warn('3D mesh shader compile failed:', e);
+            }
+          }
+          if (mp) prog = mp;
+        }
         const vao = gl.createVertexArray()!;
         gl.bindVertexArray(vao);
         const buffers = [
-          attrib(gl, this.meshProg, 'aPos', s.mesh.positions, 3),
-          attrib(gl, this.meshProg, 'aNormal', s.mesh.normals, 3),
+          attrib(gl, prog, 'aPos', s.mesh.positions, 3),
+          attrib(gl, prog, 'aNormal', s.mesh.normals, 3),
         ];
         const ib = gl.createBuffer()!;
         gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ib);
         gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, s.mesh.indices, gl.STATIC_DRAW);
         buffers.push(ib);
         gl.bindVertexArray(null);
-        return { vao, buffers, count: s.mesh.indices.length, color: s.color, opacity: s.opacity };
+        return {
+          vao,
+          buffers,
+          count: s.mesh.indices.length,
+          color: s.color,
+          opacity: s.opacity,
+          material: MAT_ID[s.material ?? 'standard'],
+          prog,
+        };
       });
     this.implicits = [];
     for (const imp of scene.implicits ?? []) {
@@ -206,7 +269,21 @@ export class SpaceRenderer {
           continue;
         }
       }
-      this.implicits.push({ prog, color: imp.color, opacity: imp.opacity });
+      this.implicits.push({ prog, color: imp.color, opacity: imp.opacity, material: MAT_ID[imp.material ?? 'standard'] });
+    }
+    this.volumes = [];
+    for (const vol of scene.volumes ?? []) {
+      let prog = this.implicitCache.get(vol.shader);
+      if (!prog) {
+        try {
+          prog = program(gl, FULLSCREEN_VS, vol.shader);
+          this.implicitCache.set(vol.shader, prog);
+        } catch (e) {
+          console.warn('3D volume shader compile failed:', e);
+          continue;
+        }
+      }
+      this.volumes.push({ prog, color: vol.color, opacity: vol.opacity });
     }
     this.lines = scene.lines.map((l) => this.uploadLine(l.points, l.color, l.width, l.opacity)).filter((l) => l.count > 0);
     this.points = [
@@ -215,14 +292,18 @@ export class SpaceRenderer {
         gl.bindVertexArray(vao);
         const buffers = [attrib(gl, this.pointProg, 'aPos', new Float32Array(p.p), 3)];
         gl.bindVertexArray(null);
-        return { vao, buffers, count: 1, color: p.color, size: p.size, opacity: p.opacity };
+        return { vao, buffers, count: 1, color: p.color, size: p.size, opacity: p.opacity, hasColors: false, hasSizes: false };
       }),
       ...(scene.pointClouds ?? []).map((pc) => {
         const vao = gl.createVertexArray()!;
         gl.bindVertexArray(vao);
         const buffers = [attrib(gl, this.pointProg, 'aPos', pc.positions, 3)];
+        const hasColors = !!(pc.colors && pc.colors.length === pc.count * 4);
+        const hasSizes = !!(pc.sizes && pc.sizes.length === pc.count);
+        if (hasColors) buffers.push(attrib(gl, this.pointProg, 'aColor', pc.colors!, 4));
+        if (hasSizes) buffers.push(attrib(gl, this.pointProg, 'aSize', pc.sizes!, 1));
         gl.bindVertexArray(null);
-        return { vao, buffers, count: pc.count, color: pc.color, size: pc.size, opacity: pc.opacity };
+        return { vao, buffers, count: pc.count, color: pc.color, size: pc.size, opacity: pc.opacity, hasColors, hasSizes };
       }),
     ];
   }
@@ -231,17 +312,21 @@ export class SpaceRenderer {
     const gl = this.gl;
     const { width: w, height: h } = this.canvas;
     gl.viewport(0, 0, w, h);
-    gl.clearColor(transparent ? 0 : theme.background[0], transparent ? 0 : theme.background[1], transparent ? 0 : theme.background[2], transparent ? 0 : 1);
+    const bg = override?.bgColor ?? theme.background;
+    gl.clearColor(transparent ? 0 : bg[0], transparent ? 0 : bg[1], transparent ? 0 : bg[2], transparent ? 0 : 1);
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
     gl.enable(gl.DEPTH_TEST);
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
     const mvp = viewProjection(view, w / h, override);
-    const invMvp = this.implicits.length > 0 ? invert4(mvp) : null;
+    const invMvp = this.implicits.length > 0 || this.volumes.length > 0 ? invert4(mvp) : null;
     const eye = eyeOf(view, override);
     const effRange = override?.range ?? view.range;
     const clipFlag = view.clip !== false ? 1 : 0;
     const gridStep = view.showGrid !== false ? tickStep(effRange) / effRange : 0;
+    const lightDir: Vec3 = override?.lightDir ?? [0, 0, 0];
+    const aoFlag = view.ao !== false ? 1 : 0;
+    const shadowFlag = view.shadows === true ? 1 : 0;
     const cw = 'clientWidth' in this.canvas && this.canvas.clientWidth > 0 ? this.canvas.clientWidth : w;
     const dpr = w / Math.max(1, cw);
     if (!transparent && this.frameColor !== theme.frame.join()) this.buildFrame(theme.frame);
@@ -262,21 +347,30 @@ export class SpaceRenderer {
         gl.uniform1f(loc(gl, imp.prog, 'uOpacity'), imp.opacity);
         gl.uniform1f(loc(gl, imp.prog, 'uGrid'), gridStep);
         gl.uniform1f(loc(gl, imp.prog, 'uClip'), clipFlag);
+        gl.uniform3fv(loc(gl, imp.prog, 'uLightDir'), lightDir);
+        gl.uniform1i(loc(gl, imp.prog, 'uMaterial'), imp.material);
+        gl.uniform1f(loc(gl, imp.prog, 'uAO'), aoFlag);
+        gl.uniform1f(loc(gl, imp.prog, 'uShadows'), shadowFlag);
         gl.drawArrays(gl.TRIANGLES, 0, 3);
       }
     };
 
-    // 不透明な曲面・陰関数 → 箱と軸・線・点 → 半透明な曲面・陰関数（奥の物が透けて見えるように最後に、深度は書かない）
-    gl.useProgram(this.meshProg);
-    gl.uniformMatrix4fv(loc(gl, this.meshProg, 'uMVP'), false, mvp);
-    gl.uniform3fv(loc(gl, this.meshProg, 'uEye'), eye);
-    gl.uniform1f(loc(gl, this.meshProg, 'uGrid'), gridStep);
-    gl.uniform1f(loc(gl, this.meshProg, 'uClip'), clipFlag);
+    // 不透明な曲面・陰関数 → 箱と軸・線・点 → 半透明な曲面・陰関数・ボリューム（奥の物が透けて見えるように最後に、深度は書かない）
     const drawMeshes = (isTrans: boolean) => {
       for (const m of this.meshes) {
         if (m.opacity < 1 !== isTrans) continue;
-        gl.uniform3fv(loc(gl, this.meshProg, 'uColor'), m.color);
-        gl.uniform1f(loc(gl, this.meshProg, 'uOpacity'), m.opacity);
+        const mp = m.prog ?? this.meshProg;
+        gl.useProgram(mp);
+        gl.uniformMatrix4fv(loc(gl, mp, 'uMVP'), false, mvp);
+        gl.uniform3fv(loc(gl, mp, 'uEye'), eye);
+        gl.uniform1f(loc(gl, mp, 'uGrid'), gridStep);
+        gl.uniform1f(loc(gl, mp, 'uClip'), clipFlag);
+        gl.uniform1f(loc(gl, mp, 'uRange'), effRange);
+        gl.uniform1f(loc(gl, mp, 'u_t'), t);
+        gl.uniform3fv(loc(gl, mp, 'uLightDir'), lightDir);
+        gl.uniform3fv(loc(gl, mp, 'uColor'), m.color);
+        gl.uniform1f(loc(gl, mp, 'uOpacity'), m.opacity);
+        gl.uniform1i(loc(gl, mp, 'uMaterial'), m.material);
         gl.bindVertexArray(m.vao);
         gl.drawElements(gl.TRIANGLES, m.count, gl.UNSIGNED_INT, 0);
       }
@@ -305,18 +399,41 @@ export class SpaceRenderer {
     gl.useProgram(this.pointProg);
     gl.uniformMatrix4fv(loc(gl, this.pointProg, 'uMVP'), false, mvp);
     gl.uniform1f(loc(gl, this.pointProg, 'uClip'), clipFlag);
+    gl.uniform1f(loc(gl, this.pointProg, 'uDpr'), dpr);
+    const colorLoc = gl.getAttribLocation(this.pointProg, 'aColor');
+    const sizeLoc = gl.getAttribLocation(this.pointProg, 'aSize');
     for (const p of this.points) {
-      gl.uniform3fv(loc(gl, this.pointProg, 'uColor'), p.color);
-      gl.uniform1f(loc(gl, this.pointProg, 'uOpacity'), p.opacity);
-      gl.uniform1f(loc(gl, this.pointProg, 'uSize'), p.size * 2 * dpr);
       gl.bindVertexArray(p.vao);
+      if (!p.hasColors && colorLoc >= 0) {
+        gl.disableVertexAttribArray(colorLoc);
+        gl.vertexAttrib4f(colorLoc, p.color[0], p.color[1], p.color[2], p.opacity);
+      }
+      if (!p.hasSizes && sizeLoc >= 0) {
+        gl.disableVertexAttribArray(sizeLoc);
+        gl.vertexAttrib1f(sizeLoc, p.size);
+      }
       gl.drawArrays(gl.POINTS, 0, p.count);
     }
 
-    gl.useProgram(this.meshProg);
     gl.depthMask(false);
     drawMeshes(true);
     drawImplicits(true);
+    if (invMvp && this.volumes.length > 0) {
+      gl.disable(gl.DEPTH_TEST);
+      gl.bindVertexArray(this.emptyVao);
+      for (const vol of this.volumes) {
+        gl.useProgram(vol.prog);
+        gl.uniformMatrix4fv(loc(gl, vol.prog, 'uInvMVP'), false, invMvp);
+        gl.uniform2f(loc(gl, vol.prog, 'uViewport'), w, h);
+        gl.uniform1f(loc(gl, vol.prog, 'uRange'), effRange);
+        gl.uniform1f(loc(gl, vol.prog, 'u_t'), t);
+        gl.uniform3fv(loc(gl, vol.prog, 'uColor'), vol.color);
+        gl.uniform1f(loc(gl, vol.prog, 'uOpacity'), vol.opacity);
+        gl.uniform1f(loc(gl, vol.prog, 'uClip'), clipFlag);
+        gl.drawArrays(gl.TRIANGLES, 0, 3);
+      }
+      gl.enable(gl.DEPTH_TEST);
+    }
     gl.depthMask(true);
     gl.bindVertexArray(null);
   }
@@ -325,9 +442,12 @@ export class SpaceRenderer {
     this.release([...this.meshes, ...this.lines, ...this.points, ...this.boxFrame, ...this.axesFrame]);
     for (const p of this.implicitCache.values()) this.gl.deleteProgram(p);
     this.implicitCache.clear();
+    for (const p of this.meshColorCache.values()) this.gl.deleteProgram(p);
+    this.meshColorCache.clear();
     this.gl.deleteVertexArray(this.emptyVao);
     this.meshes = [];
     this.implicits = [];
+    this.volumes = [];
     this.lines = [];
     this.points = [];
     this.boxFrame = [];
@@ -376,7 +496,7 @@ export class SpaceRenderer {
       attrib(gl, this.lineProg, 'aCorner', c, 2),
     ];
     gl.bindVertexArray(null);
-    return { vao, buffers, count: segs * 6, color, width, opacity };
+    return { vao, buffers, count: segs * 6, color, width, opacity, material: 0 };
   }
 
   private release(items: { vao: WebGLVertexArrayObject; buffers: WebGLBuffer[] }[]) {

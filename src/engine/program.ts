@@ -26,10 +26,13 @@ import {
 import {
   generateImplicit3dShader,
   generateImplicitShader,
+  generateMesh3dShader,
   generatePointCloudVertexShader,
   generateShader,
+  generateVolume3dShader,
   GlslUnsupported,
   type GlslImplicitCond,
+  type GlslStyleExpr,
 } from './glsl';
 import { compileFast } from './jsgen';
 import { resolveStyle, type BlendMode, type RowStyle, type Style } from './style';
@@ -51,6 +54,9 @@ export type RowInterpret =
   | 'color-hsv'
   | 'color-hsl'
   | 'color-domain'
+  | 'volume-rgb'
+  | 'volume-hsv'
+  | 'volume-alpha'
   | 'tone'
   | 'tone-wave'
   | 'tone-spec'
@@ -78,6 +84,9 @@ export const ROW_INTERPRETS: readonly RowInterpret[] = [
   'color-hsv',
   'color-hsl',
   'color-domain',
+  'volume-rgb',
+  'volume-hsv',
+  'volume-alpha',
   'tone',
   'tone-wave',
   'tone-spec',
@@ -153,9 +162,19 @@ export interface TabView3D {
   showBox?: boolean;
   showAxes?: boolean;
   showGrid?: boolean;
+  ao?: boolean;
+  shadows?: boolean;
 }
 
-export type ExportTarget = 'camPos' | 'camTarget' | 'camFov' | 'viewRange' | 'viewCenter' | 'viewScale';
+export type ExportTarget =
+  | 'camPos'
+  | 'camTarget'
+  | 'camFov'
+  | 'viewRange'
+  | 'lightDir'
+  | 'bgColor'
+  | 'viewCenter'
+  | 'viewScale';
 
 export interface ExportBinding {
   target: ExportTarget;
@@ -200,10 +219,26 @@ export interface Runtime {
   error: string | null;
 }
 
+// 行のスタイルパネルに入力された数式をコンパイルした結果
+export interface StyleFns {
+  color?: Evaluator[];
+  colorSpace?: 'rgb' | 'hsv';
+  colorNode?: Node;
+  width?: Evaluator;
+  pointSize?: Evaluator;
+  opacity?: Evaluator;
+  opacityNode?: Node;
+  fillOpacity?: Evaluator;
+  fillOpacityNode?: Node;
+  // x, y, z 座標に依存するか
+  needsCoords?: boolean;
+}
+
 interface PlotBase {
   rowId: string;
   color: string;
   style: Style;
+  styleFns?: StyleFns;
   // 1回評価するのにかかる演算数の概算
   cost: number;
   runtime: Runtime;
@@ -274,18 +309,24 @@ export type Plot =
       gpuPointShader?: string | null;
     })
   // 3次元の陽関数曲面 z = f(x, y) / x = f(y, z) / y = f(x, z)
-  | (PlotBase & { kind: 'surface'; axis?: 'z' | 'x' | 'y'; fn: Evaluator })
+  | (PlotBase & { kind: 'surface'; axis?: 'z' | 'x' | 'y'; fn: Evaluator; meshShader?: string | null })
   // 3次元の媒介変数曲面 (u, v) -> (x, y, z)
   | (PlotBase & {
       kind: 'parametric-surface';
       fns: Evaluator[];
       ranges: { loFn: Evaluator; hiFn: Evaluator }[];
+      meshShader?: string | null;
     })
   // 3次元の陰関数曲面・不等式立体（GPU レイマーチング）
   | (PlotBase & {
       kind: 'implicit3d';
       shader: string;
       hasEq: boolean;
+    })
+  // 3次元の空間ボリューム（霧・発光・密度場の GPU レイマーチング）
+  | (PlotBase & {
+      kind: 'volume3d';
+      shader: string;
     });
 
 // 色マッピング（x, y を含む式、または定数・t の式を色として解釈したもの）
@@ -403,6 +444,8 @@ export interface Program {
   tabDeps: TabDep[];
   // このプログラムが参照する外部サンプラー（id -> ExternalSampler）
   externalSamplers: Map<string, ExternalSampler>;
+  // スタイルパネルの数式で起きたコンパイルエラー（行 ID -> メッセージ）
+  styleErrors: Map<string, string>;
   // export 欄で紐付けた外部パラメータ評価関数（カメラ位置・注視点・表示範囲など）
   exportFns: Map<ExportTarget, Evaluator[]>;
   exportErrors: Map<ExportTarget, string>;
@@ -456,6 +499,7 @@ export function buildProgram(sourceFiles: SourceFile[], activeName: string, opti
     space: !!options.space,
     tabDeps: [],
     externalSamplers: new Map(),
+    styleErrors: new Map(),
     exportFns: new Map(),
     exportErrors: new Map(),
     exportCandidates: [],
@@ -706,6 +750,8 @@ export function buildProgram(sourceFiles: SourceFile[], activeName: string, opti
     camTarget: { dim: 3, label: '3 次元の点 (x, y, z)' },
     camFov: { dim: 1, label: '数（ラジアン）' },
     viewRange: { dim: 1, label: '正の数' },
+    lightDir: { dim: 3, label: '3 次元の方向 (x, y, z)' },
+    bgColor: { dim: 3, label: 'RGB の組 (r, g, b)' },
     viewCenter: { dim: 2, label: '2 次元の点 (x, y)' },
     viewScale: { dim: 1, label: '正の数' },
   };
@@ -854,7 +900,7 @@ export function buildProgram(sourceFiles: SourceFile[], activeName: string, opti
       let interpret: ResolvedInterpret | undefined;
       let options: InterpretOption[] | undefined;
       for (const [i, inst] of instances.entries()) {
-        const r = compileRow(inst.items, p.stmt.ops, inst.ranges, inst.conds, p.row, `${p.row.id}#${i}`, compiler, program);
+        const r = compileRow(inst.items, p.stmt.ops, inst.ranges, inst.conds, p.row, `${p.row.id}#${i}`, compiler, program, inst.env);
         if (r.interpret) interpret = r.interpret;
         if (r.options) options = r.options;
         if (r.kind === 'value') values.push(r.value);
@@ -1576,10 +1622,13 @@ function expandLists(instances: ExpandedInstance[], c: Compiler): ExpandedInstan
     if (out.length + len > MAX_INSTANCES) throw new CompileError(`列が長すぎます（${MAX_INSTANCES} 個まで描けます）`);
     for (let k = 1; k <= len; k++) {
       const map = new Map<string, Node>([...lists.keys()].map((name) => [name, { k: 'apply', name, sub: [num(k)], args: null }]));
+      const nextEnv = new Map(inst.env);
+      for (const [name, node] of map) nextEnv.set(name, node);
       out.push({
         items: inst.items.map((n) => substitute(n, map)),
         ranges: inst.ranges,
         conds: inst.conds.map((cd) => ({ items: cd.items.map((n) => substitute(n, map)), ops: cd.ops })),
+        env: nextEnv,
       });
     }
   }
@@ -1635,6 +1684,7 @@ interface ExpandedInstance {
   items: Node[];
   ranges: ParamRange[];
   conds: Cond[];
+  env?: Map<string, Node>;
 }
 
 // where / for の補足節を「下の段が上の段を補足する」向き（下から上）に展開する
@@ -1733,6 +1783,7 @@ function expandClauses(stmt: ExprStatement, c: Compiler): ExpandedInstance[] {
         items: st.env.size > 0 ? cd.items.map((n) => substitute(n, st.env)) : cd.items,
         ops: cd.ops,
       })),
+      ...(st.env.size > 0 ? { env: st.env } : {}),
     };
   });
 }
@@ -1993,11 +2044,13 @@ function tryCompileParameterizedFor(
     const stride = varNames.length;
     const forValues = new Float32Array(count * stride);
     for (let i = 0; i < count * stride; i++) forValues[i] = grid[i];
+    const styleFns = compileStyleExprs(row, whereEnv, params, c, program);
     if (!row.hidden) {
       program.plots.push({
         rowId: row.id,
         color: row.color,
         style: resolveStyle(row.style),
+        ...(styleFns ? { styleFns } : {}),
         cost,
         runtime: { error: null },
         animated: isAnim,
@@ -2046,11 +2099,13 @@ function tryCompileParameterizedFor(
     const stride = varNames.length;
     const forValues = new Float32Array(count * stride);
     for (let i = 0; i < count * stride; i++) forValues[i] = grid[i];
+    const styleFns = compileStyleExprs(row, whereEnv, pParams, c, program);
     if (!row.hidden) {
       program.plots.push({
         rowId: row.id,
         color: row.color,
         style: resolveStyle(row.style),
+        ...(styleFns ? { styleFns } : {}),
         cost: compiled.cost,
         runtime: { error: null },
         animated: isAnim,
@@ -2092,11 +2147,13 @@ function tryCompileParameterizedFor(
     const stride = varNames.length;
     const forValues = new Float32Array(count * stride);
     for (let i = 0; i < count * stride; i++) forValues[i] = grid[i];
+    const styleFns = compileStyleExprs(row, whereEnv, params, c, program);
     if (!row.hidden) {
       program.plots.push({
         rowId: row.id,
         color: row.color,
         style: resolveStyle(row.style),
+        ...(styleFns ? { styleFns } : {}),
         cost: compiled.cost,
         runtime: { error: null },
         animated: isAnim,
@@ -2133,8 +2190,9 @@ function tryCompileParameterizedFor(
     const stride = varNames.length;
     const forValues = new Float32Array(count * stride);
     for (let i = 0; i < count * stride; i++) forValues[i] = grid[i];
+    const styleFns = compileStyleExprs(row, whereEnv, params, c, program);
     let gpuPointShader: string | null = null;
-    if (!row.hidden && stride <= 4) {
+    if (!row.hidden && stride <= 4 && !styleFns) {
       try {
         gpuPointShader = generatePointCloudVertexShader(c, body, varNames);
       } catch (e) {
@@ -2146,6 +2204,7 @@ function tryCompileParameterizedFor(
         rowId: row.id,
         color: row.color,
         style: resolveStyle(row.style),
+        ...(styleFns ? { styleFns } : {}),
         cost: compiled.cost,
         runtime: { error: null },
         animated: isAnim,
@@ -2312,6 +2371,111 @@ function wrapWithConds(node: Node, conds: Cond[]): Node {
   return cur;
 }
 
+// 行のスタイルパネルに入力された数式（色・太さ・大きさ・不透明度・塗り）を、
+// その行自身の where / for / 媒介変数スコープを使ってコンパイルする
+function compileStyleExprs(
+  row: Row,
+  env: Map<string, Node> | undefined,
+  params: Param[],
+  c: Compiler,
+  program: Program,
+): StyleFns | undefined {
+  const st = row.style;
+  if (!st) return undefined;
+  const colorRaw = st.colorExpr?.trim() ?? '';
+  const widthRaw = st.widthExpr?.trim() ?? '';
+  const pointSizeRaw = st.pointSizeExpr?.trim() ?? '';
+  const opacityRaw = st.opacityExpr?.trim() ?? '';
+  const fillOpacityRaw = st.fillOpacityExpr?.trim() ?? '';
+  if (!colorRaw && !widthRaw && !pointSizeRaw && !opacityRaw && !fillOpacityRaw) return undefined;
+
+  const baseNames = params.map((p) => p.name);
+  const nextOff = params.reduce((m, p) => Math.max(m, p.offset + p.dim), 0);
+  const styleParams: Param[] = program.space ? [...params, { name: 'z', offset: nextOff, dim: 1 }] : params;
+  const paramNames = program.space ? [...baseNames, 'z'] : baseNames;
+
+  const parseExpr = (raw: string, label: string): { node: Node; deps: Set<string> } => {
+    const stmts = parseRowStatements(raw);
+    if (stmts.length !== 1 || stmts[0].ops.length !== 0 || stmts[0].clauses.length !== 0 || stmts[0].items.length !== 1) {
+      throw new CompileError(`${label}の数式は単一の式で書いてください`);
+    }
+    let node = stmts[0].items[0];
+    if (env && env.size > 0) node = substitute(node, env);
+    const deps = c.dependencies(node, baseNames);
+    if (deps.has('t')) program.animated = true;
+    return { node, deps };
+  };
+
+  const out: StyleFns = {};
+  let hasAny = false;
+  const hasXYZ = (deps: Set<string>) => deps.has('x') || deps.has('y') || (program.space && deps.has('z'));
+  // 3D では t 依存・定数は uColor/uOpacity uniform で毎フレーム反映できるため、GLSL 埋め込みは座標依存のみにする
+  // 2D では implicit GPU シェーダー用に座標または t 依存を埋め込む
+  const needsGlsl = (deps: Set<string>) => hasXYZ(deps) || (!program.space && deps.has('t'));
+  const markCoords = (deps: Set<string>) => {
+    if (hasXYZ(deps)) out.needsCoords = true;
+  };
+
+  const compileScalarStyle = (raw: string, label: string): { fn: Evaluator; node: Node; needsGlsl: boolean } | null => {
+    if (!raw) return null;
+    const { node, deps } = parseExpr(raw, label);
+    if (hasXYZ(deps)) out.needsCoords = true;
+    const compiled = c.compile(node, styleParams);
+    if (compiled.pair || compiled.fns.length !== 1) {
+      throw new CompileError(`${label}の数式は実数の式にしてください`);
+    }
+    const fast = !row.hidden ? compileFast(c, node, styleParams) : null;
+    return { fn: fast?.[0] ?? compiled.fns[0], node, needsGlsl: needsGlsl(deps) };
+  };
+
+  try {
+    if (colorRaw) {
+      const { node, deps } = parseExpr(colorRaw, '色');
+      const ng = needsGlsl(deps);
+      markCoords(deps);
+      const compiled = c.compile(node, styleParams);
+      if (compiled.pair || (compiled.fns.length !== 1 && compiled.fns.length !== 3)) {
+        throw new CompileError('色の数式は (r, g, b) の 3 成分または 1 成分にしてください');
+      }
+      const fast = !row.hidden ? compileFast(c, node, styleParams) : null;
+      out.color = fast ?? compiled.fns;
+      out.colorSpace = st.colorSpace ?? 'rgb';
+      if (ng) out.colorNode = node;
+      hasAny = true;
+    }
+    const w = compileScalarStyle(widthRaw, '太さ');
+    if (w) {
+      out.width = w.fn;
+      hasAny = true;
+    }
+    const ps = compileScalarStyle(pointSizeRaw, '点の大きさ');
+    if (ps) {
+      out.pointSize = ps.fn;
+      hasAny = true;
+    }
+    const op = compileScalarStyle(opacityRaw, '不透明度');
+    if (op) {
+      out.opacity = op.fn;
+      if (op.needsGlsl) out.opacityNode = op.node;
+      hasAny = true;
+    }
+    const fo = compileScalarStyle(fillOpacityRaw, '塗りの濃さ');
+    if (fo) {
+      out.fillOpacity = fo.fn;
+      if (fo.needsGlsl) out.fillOpacityNode = fo.node;
+      hasAny = true;
+    }
+  } catch (e) {
+    if (!program.styleErrors.has(row.id)) {
+      program.styleErrors.set(row.id, errorMessage(e));
+    }
+    return undefined;
+  }
+
+  void paramNames;
+  return hasAny ? out : undefined;
+}
+
 // 1つの式（for を展開した後）を分類してコンパイルし、program に追加する
 function compileRow(
   items: Node[],
@@ -2322,9 +2486,19 @@ function compileRow(
   key: string,
   c: Compiler,
   program: Program,
+  env?: Map<string, Node>,
 ): RowOutcome {
   const style = resolveStyle(row.style);
-  const base = (cost: number): PlotBase => ({ rowId: row.id, color: row.color, style, cost, runtime: { error: null } });
+  const rangeParams: Param[] = ranges.map((r, idx) => ({ name: r.name, offset: idx, dim: 1 }));
+  const styleFns = compileStyleExprs(row, env, rangeParams, c, program);
+  const base = (cost: number): PlotBase => ({
+    rowId: row.id,
+    color: row.color,
+    style,
+    ...(styleFns ? { styleFns } : {}),
+    cost,
+    runtime: { error: null },
+  });
   const push = (p: Plot, deps: Set<string>) => {
     const isAnim = deps.has('t');
     if (isAnim) program.animated = true;
@@ -2332,7 +2506,7 @@ function compileRow(
   };
   const range = ranges.length === 1 ? ranges[0] : null;
   if (program.space) {
-    return compileRow3d(items, ops, ranges, forConds, row, key, c, base, push, program);
+    return compileRow3d(items, ops, ranges, forConds, row, key, c, base, push, program, styleFns);
   }
 
   if (ops.length === 0) {
@@ -2514,7 +2688,40 @@ function compileRow(
   let gpuShader: string | null = null;
   if (!row.hidden && plotBase.style.dash === 'solid') {
     try {
-      gpuShader = generateImplicitShader(c, glslConds, plotBase.style, hexToRgb(row.color), program.tolerance);
+      const styleExpr: GlslStyleExpr | undefined =
+        plotBase.styleFns &&
+        (plotBase.styleFns.colorNode ||
+          plotBase.styleFns.opacityNode ||
+          plotBase.styleFns.fillOpacityNode ||
+          plotBase.styleFns.width)
+          ? {
+              colorNode: plotBase.styleFns.colorNode,
+              colorSpace: plotBase.styleFns.colorSpace,
+              opacityNode: plotBase.styleFns.opacityNode,
+              fillOpacityNode: plotBase.styleFns.fillOpacityNode,
+              ...(row.style?.widthExpr?.trim()
+                ? {
+                    widthNode: (() => {
+                      const stmts = parseRowStatements(row.style!.widthExpr!);
+                      let n = stmts[0].items[0];
+                      if (env && env.size > 0) n = substitute(n, env);
+                      return n;
+                    })(),
+                  }
+                : {}),
+            }
+          : undefined;
+      const evalSt = plotBase.styleFns ? evalPlotStyle(plotBase, NaN, NaN, []) : null;
+      const effStyle: Style = evalSt
+        ? {
+            ...plotBase.style,
+            width: plotBase.styleFns?.needsCoords ? plotBase.style.width : evalSt.width,
+            opacity: plotBase.styleFns?.opacityNode ? plotBase.style.opacity : evalSt.opacity,
+            fillOpacity: plotBase.styleFns?.fillOpacityNode ? plotBase.style.fillOpacity : evalSt.fillOpacity,
+          }
+        : plotBase.style;
+      const effRgb: [number, number, number] = evalSt && !plotBase.styleFns?.colorNode ? evalSt.rgb : hexToRgb(row.color);
+      gpuShader = generateImplicitShader(c, glslConds, effStyle, effRgb, program.tolerance, styleExpr);
     } catch (e) {
       if (!(e instanceof GlslUnsupported)) throw e;
     }
@@ -2536,14 +2743,29 @@ function compileRow3d(
   base: (cost: number) => PlotBase,
   push: (p: Plot, deps: Set<string>) => void,
   program: Program,
+  styleFns?: StyleFns,
 ): RowOutcome {
+  const buildMeshShader = (): string | null => {
+    if (!styleFns?.needsCoords || (!styleFns.colorNode && !styleFns.opacityNode)) return null;
+    try {
+      return generateMesh3dShader(c, {
+        colorNode: styleFns.colorNode,
+        colorSpace: styleFns.colorSpace,
+        opacityNode: styleFns.opacityNode,
+      });
+    } catch (e) {
+      if (e instanceof GlslUnsupported) return null;
+      throw e;
+    }
+  };
   const surface = (axis: 'z' | 'x' | 'y', rawBody: Node): RowOutcome => {
     const body = forConds.length > 0 ? wrapWithConds(rawBody, forConds) : rawBody;
     const params: Param[] = axis === 'z' ? [] : [{ name: 'z', offset: 0, dim: 1 }];
     const paramNames = axis === 'z' ? [] : ['z'];
     const { fn, cost } = c.compileScalar(body, params, `${axis} = … の右辺`);
     const fast = !row.hidden ? compileFast(c, body, params)?.[0] : null;
-    push({ ...base(cost), kind: 'surface', axis, fn: fast ?? fn }, c.dependencies(body, paramNames));
+    const meshShader = !row.hidden ? buildMeshShader() : null;
+    push({ ...base(cost), kind: 'surface', axis, fn: fast ?? fn, ...(meshShader ? { meshShader } : {}) }, c.dependencies(body, paramNames));
     const label = axis === 'z' ? '曲面 z = f(x, y)' : axis === 'x' ? '曲面 x = f(y, z)' : '曲面 y = f(x, z)';
     return { kind: 'plot', message: label, visual: 'surface' };
   };
@@ -2564,12 +2786,14 @@ function compileRow3d(
       if (dim < 2 || dim > 3) throw new Unsupported('3次元の媒介変数曲面は (x, y, z) の式に for を 2 つ付けて書きます');
       if (deps.has('x') || deps.has('y') || deps.has('z')) throw new Unsupported('媒介変数曲面の式に x, y, z は使えません');
       if (ranges.some((r) => r.dynamic)) deps.add('t');
+      const meshShader = !row.hidden ? buildMeshShader() : null;
       push(
         {
           ...base(compiled.cost),
           kind: 'parametric-surface',
           fns,
           ranges: ranges.map((r) => ({ loFn: r.loFn ?? (() => r.lo), hiFn: r.hiFn ?? (() => r.hi) })),
+          ...(meshShader ? { meshShader } : {}),
         },
         deps,
       );
@@ -2582,6 +2806,55 @@ function compileRow3d(
     if (ranges.length > 2) throw new Unsupported('3次元の媒介変数表示は 2 変数（曲面）までです');
 
     const range = ranges.length === 1 ? ranges[0] : null;
+    if (!range) {
+      // 3D の空間ボリューム（x, y, z に依存する 3〜4 成分、または z を含むスカラー、または明示指定）
+      const zParam: Param[] = [{ name: 'z', offset: 0, dim: 1 }];
+      const depsAll = c.dependencies(e, []);
+      const hasXYZ = depsAll.has('x') || depsAll.has('y') || depsAll.has('z');
+      const hasZ = depsAll.has('z');
+      const shape3 = c.shape(e, zParam);
+      const wants3dVol =
+        row.interpret === 'volume-rgb' ||
+        row.interpret === 'volume-hsv' ||
+        row.interpret === 'volume-alpha';
+      if (
+        shape3 !== null &&
+        shape3 !== COMPLEX &&
+        (wants3dVol || (shape3 >= 3 && hasXYZ) || (shape3 === 1 && hasZ))
+      ) {
+        const opts3: InterpretOption[] =
+          shape3 === 1
+            ? [{ id: 'volume-alpha', label: '3D ボリューム（密度）' }]
+            : shape3 === 4
+              ? [
+                  { id: 'volume-rgb', label: '3D ボリューム (RGBA)' },
+                  { id: 'volume-hsv', label: '3D ボリューム (HSVA)' },
+                ]
+              : [
+                  { id: 'volume-rgb', label: '3D ボリューム (RGB)' },
+                  { id: 'volume-hsv', label: '3D ボリューム (HSV)' },
+                ];
+        const chosen: ResolvedInterpret =
+          row.interpret && row.interpret !== 'auto' && opts3.some((o) => o.id === row.interpret)
+            ? row.interpret
+            : opts3[0].id;
+        try {
+          const volSpace = chosen === 'volume-alpha' ? 'alpha' : chosen === 'volume-hsv' ? 'hsv' : 'rgb';
+          const shader = generateVolume3dShader(c, e, volSpace);
+          push({ ...base(16), kind: 'volume3d', shader }, depsAll);
+          return {
+            kind: 'plot',
+            message: opts3.find((o) => o.id === chosen)?.label ?? '3D ボリューム',
+            visual: volSpace === 'alpha' ? 'color-alpha' : 'color-multi',
+            interpret: chosen,
+            options: opts3,
+          };
+        } catch (err) {
+          if (err instanceof GlslUnsupported) throw new Unsupported(`3D 色表現に未対応: ${err.message}`);
+          throw err;
+        }
+      }
+    }
     const params: Param[] = range ? [{ name: range.name, offset: 0, dim: 1 }] : [];
     const compiled = c.compile(e, params);
     const fastFns = !row.hidden && !compiled.pair ? compileFast(c, e, params) : null;
@@ -2663,7 +2936,15 @@ function compileRow3d(
         for (const d of c.dependencies(cd.node, ['z'])) deps.add(d);
       }
       try {
-        const shader = generateImplicit3dShader(c, conds);
+        const styleExpr =
+          styleFns && (styleFns.colorNode || styleFns.opacityNode)
+            ? {
+                colorNode: styleFns.colorNode,
+                colorSpace: styleFns.colorSpace,
+                opacityNode: styleFns.opacityNode,
+              }
+            : undefined;
+        const shader = generateImplicit3dShader(c, conds, styleExpr);
         const hasEq = conds.some((cd) => cd.rel === '=');
         push({ ...base(12), kind: 'implicit3d', shader, hasEq }, deps);
         return {
@@ -2711,4 +2992,77 @@ export function hexToRgb(hex: string): [number, number, number] {
   const m = /^#?([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(hex);
   if (!m) return [0.5, 0.5, 0.5];
   return [parseInt(m[1], 16) / 255, parseInt(m[2], 16) / 255, parseInt(m[3], 16) / 255];
+}
+
+export function hsvToRgbTuple(h: number, s: number, v: number): [number, number, number] {
+  const hh = ((h % 1) + 1) % 1;
+  const ss = Math.min(1, Math.max(0, s));
+  const vv = Math.min(1, Math.max(0, v));
+  const k = (n: number) => (n + hh * 6) % 6;
+  const f = (n: number) => vv - vv * ss * Math.max(0, Math.min(k(n), 4 - k(n), 1));
+  return [f(5), f(3), f(1)];
+}
+
+export function rgbTupleToCss(rgb: [number, number, number]): string {
+  const c = (u: number) => Math.round(Math.min(1, Math.max(0, u)) * 255);
+  return `rgb(${c(rgb[0])}, ${c(rgb[1])}, ${c(rgb[2])})`;
+}
+
+// 行の styleFns を指定の座標・for引数・時刻 (clock.t) で評価する
+export function evalPlotStyle(
+  plot: { color: string; style: Style; styleFns?: StyleFns },
+  x: number,
+  y: number,
+  args: number[],
+): {
+  rgb: [number, number, number];
+  width: number;
+  pointSize: number;
+  opacity: number;
+  fillOpacity: number;
+} {
+  let rgb = hexToRgb(plot.color);
+  let width = plot.style.width;
+  let pointSize = plot.style.pointSize;
+  let opacity = plot.style.opacity;
+  let fillOpacity = plot.style.fillOpacity;
+  const sf = plot.styleFns;
+  if (!sf) return { rgb, width, pointSize, opacity, fillOpacity };
+
+  if (sf.color) {
+    if (sf.color.length === 1) {
+      const v = sf.color[0](x, y, args);
+      if (Number.isFinite(v)) {
+        const g = Math.min(1, Math.max(0, v));
+        rgb = [g, g, g];
+      }
+    } else if (sf.color.length >= 3) {
+      const c0 = sf.color[0](x, y, args);
+      const c1 = sf.color[1](x, y, args);
+      const c2 = sf.color[2](x, y, args);
+      if (Number.isFinite(c0) && Number.isFinite(c1) && Number.isFinite(c2)) {
+        rgb =
+          sf.colorSpace === 'hsv'
+            ? hsvToRgbTuple(c0, c1, c2)
+            : [Math.min(1, Math.max(0, c0)), Math.min(1, Math.max(0, c1)), Math.min(1, Math.max(0, c2))];
+      }
+    }
+  }
+  if (sf.width) {
+    const v = sf.width(x, y, args);
+    if (Number.isFinite(v)) width = Math.min(200, Math.max(0, v));
+  }
+  if (sf.pointSize) {
+    const v = sf.pointSize(x, y, args);
+    if (Number.isFinite(v)) pointSize = Math.min(200, Math.max(0, v));
+  }
+  if (sf.opacity) {
+    const v = sf.opacity(x, y, args);
+    if (Number.isFinite(v)) opacity = Math.min(1, Math.max(0, v));
+  }
+  if (sf.fillOpacity) {
+    const v = sf.fillOpacity(x, y, args);
+    if (Number.isFinite(v)) fillOpacity = Math.min(1, Math.max(0, v));
+  }
+  return { rgb, width, pointSize, opacity, fillOpacity };
 }

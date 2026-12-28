@@ -2,13 +2,17 @@
 
 import { useEffect, useRef, useState } from 'react';
 import type { RowVisual } from '../engine/program';
-import { DEFAULT_STYLE, resolveStyle, type BlendMode, type LineDash, type PointShape, type RowStyle } from '../engine/style';
+import { DEFAULT_STYLE, resolveStyle, type BlendMode, type LineDash, type Material3D, type PointShape, type RowStyle } from '../engine/style';
 import { PALETTE } from '../project';
+import { CompactMathField } from './MathInput';
 
 interface Props {
   color: string;
   style: RowStyle | undefined;
   visual?: RowVisual;
+  words?: string[];
+  colorDim?: number;
+  styleError?: string;
   onChange: (color: string, style: RowStyle | undefined) => void;
   onClose: () => void;
 }
@@ -34,6 +38,13 @@ const BLENDS: { value: BlendMode; label: string }[] = [
   { value: 'multiply', label: '乗算' },
   { value: 'screen', label: 'スクリーン' },
   { value: 'difference', label: '差の絶対値' },
+];
+
+const MATERIALS: { value: Material3D; label: string }[] = [
+  { value: 'standard', label: '標準' },
+  { value: 'matte', label: 'マット' },
+  { value: 'metallic', label: '金属' },
+  { value: 'emissive', label: '発光' },
 ];
 
 function hexToHsv(hex: string): [number, number, number] {
@@ -78,10 +89,38 @@ function hsvToHex(h: number, s: number, v: number): string {
   return `#${toHex(r)}${toHex(g)}${toHex(b)}`;
 }
 
+function round2(v: number): string {
+  return String(Math.round(Math.min(1, Math.max(0, v)) * 100) / 100);
+}
+
+function hexToRgbExpr(hex: string): string {
+  const m = /^#?([0-9a-f]{6})$/i.exec(hex.trim());
+  if (!m) return '\\left(0.5,0.5,0.5\\right)';
+  const n = parseInt(m[1], 16);
+  const r = ((n >> 16) & 255) / 255;
+  const g = ((n >> 8) & 255) / 255;
+  const b = (n & 255) / 255;
+  return `\\left(${round2(r)},${round2(g)},${round2(b)}\\right)`;
+}
+
+function hsvToNormalizedExpr(h: number, s: number, v: number): string {
+  const hh = ((h % 360) + 360) % 360;
+  return `\\left(${round2(hh / 360)},${round2(s)},${round2(v)}\\right)`;
+}
+
 export function StylePopover(props: Props) {
-  const { color, style, visual, onClose } = props;
+  const { color, style, visual, words = [], colorDim, styleError, onClose } = props;
   const ref = useRef<HTMLDivElement>(null);
   const s = resolveStyle(style);
+  const [open, setOpen] = useState<Set<string>>(() => new Set());
+  const toggleSection = (key: string) =>
+    setOpen((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  const isOpen = (key: string) => open.has(key);
   const [hex, setHex] = useState(color);
   const [pickerOpen, setPickerOpen] = useState(false);
   // 白・黒の操作中も色相が飛ばないように HSV をローカル保持する
@@ -129,11 +168,24 @@ export function StylePopover(props: Props) {
     onChange(latest.current.color, Object.keys(next).length ? next : undefined);
   };
 
+  const applyPresetColor = (nextHex: string, nextHsv?: [number, number, number]) => {
+    const curSt = latest.current.style;
+    const space = colorDim === 1 ? 'rgb' : (curSt?.colorSpace ?? 'rgb');
+    const expr =
+      space === 'hsv'
+        ? (() => {
+            const [hh, ss, vv] = nextHsv ?? hexToHsv(nextHex);
+            return hsvToNormalizedExpr(hh, ss, vv);
+          })()
+        : hexToRgbExpr(nextHex);
+    onChange(nextHex, { ...curSt, colorExpr: expr, colorSpace: space });
+  };
+
   const updateHsv = (next: [number, number, number]) => {
     setHsv(next);
     const nextHex = hsvToHex(next[0], next[1], next[2]);
     setHex(nextHex);
-    onChange(nextHex, latest.current.style);
+    applyPresetColor(nextHex, next);
   };
 
   // 行の描画種別に応じて、実際に効くセクションだけを表示する
@@ -143,8 +195,6 @@ export function StylePopover(props: Props) {
   const showFill = !visual || visual === 'ineq';
   const showPoint = !visual || visual === 'point' || visual === 'point3d';
   const showStandaloneOpacity =
-    visual === 'point' ||
-    visual === 'point3d' ||
     visual === 'surface' ||
     visual === 'solid' ||
     visual === 'color-alpha' ||
@@ -155,7 +205,7 @@ export function StylePopover(props: Props) {
   const commitHex = (raw: string) => {
     const t = raw.trim();
     const m = /^#?([0-9a-f]{6})$/i.exec(t);
-    if (m) onChange(`#${m[1].toLowerCase()}`, latest.current.style);
+    if (m) applyPresetColor(`#${m[1].toLowerCase()}`);
     else setHex(latest.current.color);
   };
 
@@ -172,82 +222,129 @@ export function StylePopover(props: Props) {
     >
       {showColor && (
         <div className="sp-section">
-          <div className="sp-head">
+          <div className="sp-head sp-head-toggle" onClick={() => toggleSection('color')} role="button" tabIndex={0} aria-expanded={isOpen('color')} onKeyDown={(e) => (e.key === 'Enter' || e.key === ' ') && (e.preventDefault(), toggleSection('color'))}>
+            <span className="sp-sec-icon" style={{ '--c': color } as React.CSSProperties} aria-hidden="true">
+              <span className="sp-color-dot" />
+            </span>
             <span className="sp-label">色</span>
+            <SectionChevron open={isOpen('color')} />
           </div>
-          <div className="sp-swatches">
-            {SWATCHES.map((c) => (
+          {isOpen('color') && (
+          <div className="sp-section-body">
+          <div className="sp-expr-row">
+            <CompactMathField
+              value={s.colorExpr}
+              placeholder={hexToRgbExpr(color).replace(/\\left|\\right/g, '')}
+              ariaLabel="色の数式"
+              words={words}
+              onChange={(v) => set({ colorExpr: v || undefined })}
+            />
+            {s.colorExpr && (
               <button
-                key={c}
-                className={'sp-swatch' + (c.toLowerCase() === color.toLowerCase() ? ' active' : '')}
-                style={{ background: c }}
-                title={c}
-                onClick={() => onChange(c, latest.current.style)}
-              />
-            ))}
-            <button
-              className={'sp-picker-btn' + (pickerOpen ? ' active' : '')}
-              title="カラーピッカーを開く"
-              aria-label="カラーピッカーを開く"
-              aria-expanded={pickerOpen}
-              onClick={() => setPickerOpen((o) => !o)}
-            >
-              <span className="sp-picker-wheel" />
-            </button>
+                type="button"
+                className="sp-expr-clear"
+                title="数式を消して固定色に戻す"
+                onClick={() => set({ colorExpr: undefined })}
+              >
+                ×
+              </button>
+            )}
           </div>
-          {pickerOpen && (
-            <div className="sp-picker-box">
-              <ColorPicker2D hsv={hsv} onChange={updateHsv} />
-              <div className="sp-hex-row">
-                <span className="sp-preview" style={{ background: color }} aria-hidden="true" />
-                <span>HEX</span>
-                <input
-                  type="text"
-                  className="sp-hex"
-                  value={hex}
-                  spellCheck={false}
-                  aria-label="色のHEXコード"
-                  onChange={(e) => {
-                    setHex(e.target.value);
-                    const m = /^#?([0-9a-f]{6})$/i.exec(e.target.value.trim());
-                    if (m) onChange(`#${m[1].toLowerCase()}`, latest.current.style);
-                  }}
-                  onBlur={() => commitHex(hex)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') commitHex(hex);
-                  }}
+          <div className="sp-interpret-row">
+            {colorDim === 1 ? (
+              <span className="expr-note">色: グレースケール</span>
+            ) : (
+              <select
+                className="expr-interpret"
+                aria-label="色の解釈"
+                value={s.colorSpace}
+                onChange={(e) => set({ colorSpace: e.target.value as 'rgb' | 'hsv' })}
+              >
+                <option value="rgb">色: RGB</option>
+                <option value="hsv">色: HSV</option>
+              </select>
+            )}
+          </div>
+          <div className="sp-sub-box">
+            <div className="sp-swatches">
+              {SWATCHES.map((c) => (
+                <button
+                  key={c}
+                  className={'sp-swatch' + (c.toLowerCase() === color.toLowerCase() ? ' active' : '')}
+                  style={{ background: c }}
+                  title={c}
+                  onClick={() => applyPresetColor(c)}
                 />
-              </div>
+              ))}
+              <button
+                className={'sp-picker-btn' + (pickerOpen ? ' active' : '')}
+                title="カラーピッカーを開く"
+                aria-label="カラーピッカーを開く"
+                aria-expanded={pickerOpen}
+                onClick={() => setPickerOpen((o) => !o)}
+              >
+                <span className="sp-picker-wheel" />
+              </button>
             </div>
+            {pickerOpen && (
+              <div className="sp-picker-box">
+                <ColorPicker2D hsv={hsv} onChange={updateHsv} />
+                <div className="sp-hex-row">
+                  <span className="sp-preview" style={{ background: color }} aria-hidden="true" />
+                  <span>HEX</span>
+                  <input
+                    type="text"
+                    className="sp-hex"
+                    value={hex}
+                    spellCheck={false}
+                    aria-label="色のHEXコード"
+                    onChange={(e) => {
+                      setHex(e.target.value);
+                      const m = /^#?([0-9a-f]{6})$/i.exec(e.target.value.trim());
+                      if (m) applyPresetColor(`#${m[1].toLowerCase()}`);
+                    }}
+                    onBlur={() => commitHex(hex)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') commitHex(hex);
+                    }}
+                  />
+                </div>
+              </div>
+            )}
+          </div>
+          </div>
           )}
         </div>
       )}
 
       {showLine && (
         <div className="sp-section">
-          <div className="sp-head">
-            {!is3d && (
-              <button
-                className={'sp-vis-btn' + (s.lineHidden ? ' hidden' : '')}
-                style={{ '--c': color } as React.CSSProperties}
-                title={s.lineHidden ? '線を表示する' : '線を非表示にする'}
-                aria-label={s.lineHidden ? '線を表示する' : '線を非表示にする'}
-                onClick={() => set({ lineHidden: !s.lineHidden })}
-              >
-                <svg width="16" height="16" viewBox="0 0 20 20" aria-hidden="true">
-                  <path
-                    d="M 2.5 13.5 C 5.5 4.5, 8 4.5, 10 10 S 14.5 15.5, 17.5 6.5"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="2.2"
-                    strokeLinecap="round"
-                  />
-                </svg>
-              </button>
-            )}
+          <div className="sp-head sp-head-toggle" onClick={() => toggleSection('line')} role="button" tabIndex={0} aria-expanded={isOpen('line')} onKeyDown={(e) => (e.key === 'Enter' || e.key === ' ') && (e.preventDefault(), toggleSection('line'))}>
+            <button
+              className={'sp-vis-btn' + (s.lineHidden ? ' hidden' : '')}
+              style={{ '--c': color } as React.CSSProperties}
+              title={s.lineHidden ? '線を表示する' : '線を非表示にする'}
+              aria-label={s.lineHidden ? '線を表示する' : '線を非表示にする'}
+              onClick={(e) => {
+                e.stopPropagation();
+                set({ lineHidden: !s.lineHidden });
+              }}
+            >
+              <svg width="16" height="16" viewBox="0 0 20 20" aria-hidden="true">
+                <path
+                  d="M 2.5 13.5 C 5.5 4.5, 8 4.5, 10 10 S 14.5 15.5, 17.5 6.5"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2.2"
+                  strokeLinecap="round"
+                />
+              </svg>
+            </button>
             <span className="sp-label">{is3d ? '空間曲線' : '線'}</span>
+            <SectionChevron open={isOpen('line')} />
           </div>
-          <div className={'sp-controls' + (s.lineHidden && !is3d ? ' is-off' : '')}>
+          {isOpen('line') && (
+          <div className={'sp-controls' + (s.lineHidden ? ' is-off' : '')}>
             {!is3d && (
               <div className="sp-row">
                 {DASHES.map((d) => (
@@ -266,7 +363,11 @@ export function StylePopover(props: Props) {
               step={0.5}
               value={s.width}
               unit="px"
-              onChange={(v) => set({ width: v })}
+              expr={s.widthExpr}
+              exprPlaceholder={String(s.width)}
+              words={words}
+              onExprChange={(v) => set({ widthExpr: v || undefined })}
+              onChange={(v) => set({ width: v, widthExpr: String(v) })}
             />
             <Slider
               label="不透明度"
@@ -277,26 +378,36 @@ export function StylePopover(props: Props) {
               step={5}
               value={Math.round(s.opacity * 100)}
               unit="%"
-              onChange={(v) => set({ opacity: v / 100 })}
+              expr={s.opacityExpr}
+              exprPlaceholder={String(Math.round(s.opacity * 100) / 100)}
+              words={words}
+              onExprChange={(v) => set({ opacityExpr: v || undefined })}
+              onChange={(v) => set({ opacity: v / 100, opacityExpr: String(Math.round(v) / 100) })}
             />
           </div>
+          )}
         </div>
       )}
 
       {showFill && (
         <div className="sp-section">
-          <div className="sp-head">
+          <div className="sp-head sp-head-toggle" onClick={() => toggleSection('fill')} role="button" tabIndex={0} aria-expanded={isOpen('fill')} onKeyDown={(e) => (e.key === 'Enter' || e.key === ' ') && (e.preventDefault(), toggleSection('fill'))}>
             <button
               className={'sp-vis-btn' + (s.fillHidden ? ' hidden' : '')}
               style={{ '--c': color } as React.CSSProperties}
               title={s.fillHidden ? '塗りを表示する' : '塗りを非表示にする'}
               aria-label={s.fillHidden ? '塗りを表示する' : '塗りを非表示にする'}
-              onClick={() => set({ fillHidden: !s.fillHidden })}
+              onClick={(e) => {
+                e.stopPropagation();
+                set({ fillHidden: !s.fillHidden });
+              }}
             >
               <span className="sp-fill-disc" />
             </button>
             <span className="sp-label">塗り（不等式の領域）</span>
+            <SectionChevron open={isOpen('fill')} />
           </div>
+          {isOpen('fill') && (
           <div className={'sp-controls' + (s.fillHidden ? ' is-off' : '')}>
             <Slider
               label="濃さ"
@@ -307,17 +418,30 @@ export function StylePopover(props: Props) {
               step={5}
               value={Math.round(s.fillOpacity * 100)}
               unit="%"
-              onChange={(v) => set({ fillOpacity: v / 100 })}
+              expr={s.fillOpacityExpr}
+              exprPlaceholder={String(Math.round(s.fillOpacity * 100) / 100)}
+              words={words}
+              onExprChange={(v) => set({ fillOpacityExpr: v || undefined })}
+              onChange={(v) => set({ fillOpacity: v / 100, fillOpacityExpr: String(Math.round(v) / 100) })}
             />
           </div>
+          )}
         </div>
       )}
 
       {showPoint && (
         <div className="sp-section">
-          <div className="sp-head">
+          <div className="sp-head sp-head-toggle" onClick={() => toggleSection('point')} role="button" tabIndex={0} aria-expanded={isOpen('point')} onKeyDown={(e) => (e.key === 'Enter' || e.key === ' ') && (e.preventDefault(), toggleSection('point'))}>
+            <span className="sp-sec-icon" style={{ '--c': color } as React.CSSProperties} aria-hidden="true">
+              <svg width="16" height="16" viewBox="0 0 20 20">
+                <circle cx="10" cy="10" r="4.5" fill="currentColor" />
+              </svg>
+            </span>
             <span className="sp-label">点</span>
+            <SectionChevron open={isOpen('point')} />
           </div>
+          {isOpen('point') && (
+          <div className="sp-section-body">
           {visual !== 'point3d' && (
             <div className="sp-row">
               {SHAPES.map((p) => (
@@ -341,16 +465,93 @@ export function StylePopover(props: Props) {
             step={0.5}
             value={s.pointSize}
             unit="px"
-            onChange={(v) => set({ pointSize: v })}
+            expr={s.pointSizeExpr}
+            exprPlaceholder={String(s.pointSize)}
+            words={words}
+            onExprChange={(v) => set({ pointSizeExpr: v || undefined })}
+            onChange={(v) => set({ pointSize: v, pointSizeExpr: String(v) })}
           />
+          {!showLine && (
+            <Slider
+              label="不透明度"
+              min={0}
+              max={100}
+              inputMin={0}
+              inputMax={100}
+              step={5}
+              value={Math.round(s.opacity * 100)}
+              unit="%"
+              expr={s.opacityExpr}
+              exprPlaceholder={String(Math.round(s.opacity * 100) / 100)}
+              words={words}
+              onExprChange={(v) => set({ opacityExpr: v || undefined })}
+              onChange={(v) => set({ opacity: v / 100, opacityExpr: String(Math.round(v) / 100) })}
+            />
+          )}
+          </div>
+          )}
         </div>
       )}
 
       {showStandaloneOpacity && (
         <div className="sp-section">
-          <div className="sp-head">
+          <div className="sp-head sp-head-toggle" onClick={() => toggleSection('opacity')} role="button" tabIndex={0} aria-expanded={isOpen('opacity')} onKeyDown={(e) => (e.key === 'Enter' || e.key === ' ') && (e.preventDefault(), toggleSection('opacity'))}>
+            <span className="sp-sec-icon" style={{ '--c': color } as React.CSSProperties} aria-hidden="true">
+              {visual === 'surface' ? (
+                <svg width="16" height="16" viewBox="0 0 20 20">
+                  <path
+                    d="M 6.8 5.2 C 10.5 7.2, 13.5 3.6, 17.2 6.4 C 15.6 9.4, 14.4 13.2, 12.8 16.0 C 9.0 13.6, 5.8 16.4, 2.4 13.8 C 4.4 11.4, 5.2 8.0, 6.8 5.2 Z"
+                    fill="currentColor"
+                    opacity="0.34"
+                  />
+                  <path
+                    d="M 6.8 5.2 C 10.5 7.2, 13.5 3.6, 17.2 6.4 C 15.6 9.4, 14.4 13.2, 12.8 16.0 C 9.0 13.6, 5.8 16.4, 2.4 13.8 C 4.4 11.4, 5.2 8.0, 6.8 5.2 Z"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="1.5"
+                    strokeLinejoin="round"
+                  />
+                  <path
+                    d="M 4.6 9.5 C 8.2 11.8, 11.5 8.4, 15.0 11.2 M 11.8 5.6 C 10.2 8.8, 9.2 12.0, 7.5 14.8"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="1.05"
+                    opacity="0.85"
+                  />
+                </svg>
+              ) : visual === 'solid' ? (
+                <svg width="16" height="16" viewBox="0 0 20 20">
+                  <path d="M 10 2.8 L 16.5 6.4 L 10 10 L 3.5 6.4 Z" fill="currentColor" opacity="0.55" />
+                  <path d="M 3.5 6.4 L 10 10 L 10 17.2 L 3.5 13.6 Z" fill="currentColor" opacity="0.85" />
+                  <path d="M 16.5 6.4 L 10 10 L 10 17.2 L 16.5 13.6 Z" fill="currentColor" />
+                </svg>
+              ) : (
+                <svg width="16" height="16" viewBox="0 0 20 20">
+                  <circle cx="10" cy="10" r="5" fill="currentColor" opacity="0.45" />
+                  <circle cx="10" cy="10" r="5" fill="none" stroke="currentColor" strokeWidth="1.6" />
+                </svg>
+              )}
+            </span>
             <span className="sp-label">{opacityLabel}</span>
+            <SectionChevron open={isOpen('opacity')} />
           </div>
+          {isOpen('opacity') && (
+          <div className="sp-section-body">
+          {(visual === 'surface' || visual === 'solid') && (
+            <div className="sp-row">
+              {MATERIALS.map((m) => (
+                <button
+                  key={m.value}
+                  type="button"
+                  className={'sp-toggle' + (s.material === m.value ? ' active' : '')}
+                  aria-pressed={s.material === m.value}
+                  onClick={() => set({ material: m.value })}
+                >
+                  {m.label}
+                </button>
+              ))}
+            </div>
+          )}
           <Slider
             label="不透明度"
             min={0}
@@ -360,16 +561,24 @@ export function StylePopover(props: Props) {
             step={5}
             value={Math.round(s.opacity * 100)}
             unit="%"
-            onChange={(v) => set({ opacity: v / 100 })}
+            expr={s.opacityExpr}
+            exprPlaceholder={String(Math.round(s.opacity * 100) / 100)}
+            words={words}
+            onExprChange={(v) => set({ opacityExpr: v || undefined })}
+            onChange={(v) => set({ opacity: v / 100, opacityExpr: String(Math.round(v) / 100) })}
           />
+          </div>
+          )}
         </div>
       )}
 
       {!is3d && (
         <div className="sp-section">
-          <div className="sp-head">
+          <div className="sp-head sp-head-toggle" onClick={() => toggleSection('blend')} role="button" tabIndex={0} aria-expanded={isOpen('blend')} onKeyDown={(e) => (e.key === 'Enter' || e.key === ' ') && (e.preventDefault(), toggleSection('blend'))}>
             <span className="sp-label">合成モード</span>
+            <SectionChevron open={isOpen('blend')} />
           </div>
+          {isOpen('blend') && (
           <div className="sp-blend-grid">
             {BLENDS.map((b) => (
               <button
@@ -383,14 +592,32 @@ export function StylePopover(props: Props) {
               </button>
             ))}
           </div>
+          )}
         </div>
       )}
+
+      {styleError && <div className="sp-expr-err">{styleError}</div>}
 
       <div className="sp-footer">
         <button onClick={() => onChange(latest.current.color, undefined)}>デフォルトに戻す</button>
         <button onClick={onClose}>閉じる</button>
       </div>
     </div>
+  );
+}
+
+function SectionChevron({ open }: { open: boolean }) {
+  return (
+    <svg
+      className="sp-chevron"
+      width="12"
+      height="12"
+      viewBox="0 0 12 12"
+      aria-hidden="true"
+      style={{ transform: open ? undefined : 'rotate(-90deg)' }}
+    >
+      <path d="M2.5 4.2 L6 7.7 L9.5 4.2" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
   );
 }
 
@@ -459,6 +686,10 @@ function Slider(p: {
   step: number;
   value: number;
   unit: string;
+  expr?: string;
+  exprPlaceholder?: string;
+  words?: string[];
+  onExprChange?: (v: string) => void;
   onChange: (v: number) => void;
 }) {
   const inMin = p.inputMin ?? 0;
@@ -480,43 +711,72 @@ function Slider(p: {
 
   const sliderVal = Math.min(p.max, Math.max(p.min, p.value));
   const pct = p.max > p.min ? ((sliderVal - p.min) / (p.max - p.min)) * 100 : 0;
+  const hasExpr = !!(p.expr && p.expr.trim());
 
   return (
-    <div className="sp-slider">
-      <span className="sp-slider-label">{p.label}</span>
-      <input
-        type="range"
-        className="sp-range"
-        min={p.min}
-        max={p.max}
-        step={p.step}
-        value={sliderVal}
-        style={{ '--pct': `${pct}%` } as React.CSSProperties}
-        onChange={(e) => p.onChange(Number(e.target.value))}
-      />
-      <span className="sp-num-wrap">
-        <input
-          type="number"
-          className="sp-num"
-          min={inMin}
-          max={Number.isFinite(inMax) ? inMax : undefined}
-          step={p.step}
-          value={text}
-          aria-label={p.label}
-          onChange={(e) => {
-            setText(e.target.value);
-            const n = Number(e.target.value);
-            if (e.target.value.trim() !== '' && Number.isFinite(n) && n >= inMin && n <= inMax) {
-              p.onChange(n);
-            }
-          }}
-          onBlur={() => commit(text)}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter') commit(text);
-          }}
-        />
-        <span className="sp-unit">{p.unit}</span>
-      </span>
+    <div className="sp-slider-wrap">
+      {p.onExprChange && (
+        <>
+          <span className="sp-expr-sublabel">{p.label}</span>
+          <div className="sp-expr-row">
+            <CompactMathField
+              value={p.expr ?? ''}
+              placeholder={p.exprPlaceholder ?? '数式'}
+              ariaLabel={`${p.label}の数式`}
+              words={p.words ?? []}
+              onChange={p.onExprChange}
+            />
+            {hasExpr && (
+              <button
+                type="button"
+                className="sp-expr-clear"
+                title="数式を消してスライダー値に戻す"
+                onClick={() => p.onExprChange!('')}
+              >
+                ×
+              </button>
+            )}
+          </div>
+        </>
+      )}
+      <div className={p.onExprChange ? 'sp-sub-box' : ''}>
+        <div className="sp-slider">
+          <span className="sp-slider-label">{p.onExprChange ? '' : p.label}</span>
+          <input
+            type="range"
+            className="sp-range"
+            min={p.min}
+            max={p.max}
+            step={p.step}
+            value={sliderVal}
+            style={{ '--pct': `${pct}%` } as React.CSSProperties}
+            onChange={(e) => p.onChange(Number(e.target.value))}
+          />
+          <span className="sp-num-wrap">
+            <input
+              type="number"
+              className="sp-num"
+              min={inMin}
+              max={Number.isFinite(inMax) ? inMax : undefined}
+              step={p.step}
+              value={text}
+              aria-label={p.label}
+              onChange={(e) => {
+                setText(e.target.value);
+                const n = Number(e.target.value);
+                if (e.target.value.trim() !== '' && Number.isFinite(n) && n >= inMin && n <= inMax) {
+                  p.onChange(n);
+                }
+              }}
+              onBlur={() => commit(text)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') commit(text);
+              }}
+            />
+            <span className="sp-unit">{p.unit}</span>
+          </span>
+        </div>
+      </div>
     </div>
   );
 }

@@ -274,7 +274,7 @@ export class Compiler {
           return;
         case 'var':
           if (params.includes(n.name)) return;
-          if (n.name === 'x' || n.name === 'y' || n.name === 't') out.add(n.name);
+          if (n.name === 'x' || n.name === 'y' || n.name === 't' || (n.name === 'z' && !this.vars.has('z'))) out.add(n.name);
           else if (this.vars.has(n.name) && !seen.has(n.name)) {
             seen.add(n.name);
             this.dependencies(this.vars.get(n.name)!.body, [], seen).forEach((d) => out.add(d));

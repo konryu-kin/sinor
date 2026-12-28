@@ -343,7 +343,16 @@ export function parseProject(text: string, fileName?: string): Project {
     };
   }
 
-  const VALID_EXPORT_TARGETS = new Set<ExportTarget>(['camPos', 'camTarget', 'camFov', 'viewRange', 'viewCenter', 'viewScale']);
+  const VALID_EXPORT_TARGETS = new Set<ExportTarget>([
+    'camPos',
+    'camTarget',
+    'camFov',
+    'viewRange',
+    'lightDir',
+    'bgColor',
+    'viewCenter',
+    'viewScale',
+  ]);
   const sanitizeExports = (raw: unknown): ExportBinding[] => {
     if (!Array.isArray(raw)) return [];
     const seen = new Set<ExportTarget>();

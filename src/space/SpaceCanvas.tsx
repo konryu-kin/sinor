@@ -30,18 +30,22 @@ interface Props {
   snapshotRef?: RefObject<SnapshotFn | null>;
   // キャンバスサイズ変化を親へ通知する（書き出しダイアログの既定解像度に使う）
   onSize?: (size: { w: number; h: number }) => void;
+  // 3D の描画時間（ms）をステータスバー・メタ情報へ通知する
+  onDrawMs?: (ms: number) => void;
 }
 
 const LIGHT: Theme & { text: string } = { background: rgb('#fcfcfc'), frame: rgb('#6b6e73'), text: '#5c6166' };
 const DARK: Theme & { text: string } = { background: rgb('#242936'), frame: rgb('#8a9199'), text: '#cccac2' };
 
-export function SpaceCanvas({ program, t, view, dark, onViewChange, onErrors, snapshotRef, onSize }: Props) {
+export function SpaceCanvas({ program, t, view, dark, onViewChange, onErrors, snapshotRef, onSize, onDrawMs }: Props) {
   const glRef = useRef<HTMLCanvasElement>(null);
   const labelRef = useRef<HTMLCanvasElement>(null);
   const renderer = useRef<SpaceRenderer | null>(null);
   const [size, setSize] = useState({ w: 0, h: 0 });
   const onSizeRef = useRef(onSize);
   onSizeRef.current = onSize;
+  const onDrawMsRef = useRef(onDrawMs);
+  onDrawMsRef.current = onDrawMs;
   const [failure, setFailure] = useState<string | null>(null);
   const theme = dark ? DARK : LIGHT;
   const override = evalCameraOverride(program, t);
@@ -109,21 +113,38 @@ export function SpaceCanvas({ program, t, view, dark, onViewChange, onErrors, sn
     };
   }, [snapshotRef, program, view]);
 
+  const prevErrorsEmpty = useRef(true);
   // 式・t・表示範囲・クリップ設定が変わったら図形を作り直す
   useEffect(() => {
     const r = renderer.current;
     if (!r) return;
     const { scene, errors } = buildScene(program, { range: effRange, t, clip: view.clip });
     r.setScene(scene);
-    onErrors(errors);
+    if (errors.size > 0 || !prevErrorsEmpty.current) {
+      prevErrorsEmpty.current = errors.size === 0;
+      onErrors(errors);
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [program, t, effRange, view.clip]);
 
-  // 毎回描き直す（回すときは行列が変わるだけなので軽い）
+  // override は毎レンダー新しいオブジェクトになり得るので、中身が変わったときだけ再描画する
+  const ovKey = override
+    ? `${override.eye?.join(',') ?? ''}|${override.target?.join(',') ?? ''}|${override.fov ?? ''}|${override.range ?? ''}|${override.lightDir?.join(',') ?? ''}|${override.bgColor?.join(',') ?? ''}`
+    : '';
+  const lastDrawMsAt = useRef(0);
   useEffect(() => {
-    renderer.current?.draw(view, theme, false, override, t);
+    const r = renderer.current;
+    if (!r) return;
+    const t0 = performance.now();
+    r.draw(view, theme, false, override, t);
     drawLabels(labelRef.current!, view, theme.text, override);
-  });
+    const now = performance.now();
+    if (now - lastDrawMsAt.current >= 500) {
+      lastDrawMsAt.current = now;
+      onDrawMsRef.current?.(now - t0);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [program, view, theme, ovKey, t, size]);
 
   // ドラッグで回転、Shift+ドラッグ または 右ドラッグでパン
   const drag = useRef<{ x: number; y: number; pan: boolean } | null>(null);

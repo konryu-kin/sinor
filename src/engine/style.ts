@@ -4,6 +4,8 @@ export type LineDash = 'solid' | 'dashed' | 'dotted';
 export type PointShape = 'circle' | 'ring' | 'square' | 'cross';
 export type BlendMode = 'normal' | 'add' | 'multiply' | 'screen' | 'difference';
 export const BLEND_MODES: readonly BlendMode[] = ['normal', 'add', 'multiply', 'screen', 'difference'];
+export type Material3D = 'standard' | 'emissive' | 'matte' | 'metallic';
+export const MATERIALS_3D: readonly Material3D[] = ['standard', 'emissive', 'matte', 'metallic'];
 
 // 行ごとのスタイル。保存するのは標準から変えた項目だけ
 export interface RowStyle {
@@ -20,6 +22,15 @@ export interface RowStyle {
   fillHidden?: boolean;
   // レイヤー合成モード（線・点・不等式・色マッピング共通）
   blend?: BlendMode;
+  // 3D の質感（曲面・立体）
+  material?: Material3D;
+  // 数式によるスタイル上書き（空文字・未指定なら上の静的値を使用）
+  colorExpr?: string;
+  colorSpace?: 'rgb' | 'hsv';
+  widthExpr?: string;
+  pointSizeExpr?: string;
+  opacityExpr?: string;
+  fillOpacityExpr?: string;
 }
 
 export type Style = Required<RowStyle>;
@@ -34,6 +45,13 @@ export const DEFAULT_STYLE: Style = {
   lineHidden: false,
   fillHidden: false,
   blend: 'normal',
+  material: 'standard',
+  colorExpr: '',
+  colorSpace: 'rgb',
+  widthExpr: '',
+  pointSizeExpr: '',
+  opacityExpr: '',
+  fillOpacityExpr: '',
 };
 
 export const resolveStyle = (s?: RowStyle): Style => ({ ...DEFAULT_STYLE, ...s });
@@ -45,6 +63,7 @@ export function sanitizeStyle(raw: unknown): RowStyle | undefined {
   const num = (v: unknown, lo: number, hi: number) =>
     typeof v === 'number' && Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : undefined;
   const pick = <T extends string>(v: unknown, opts: readonly T[]) => (opts.includes(v as T) ? (v as T) : undefined);
+  const exprStr = (v: unknown) => (typeof v === 'string' && v.trim() !== '' ? v.slice(0, 1000) : undefined);
   const s: RowStyle = {
     width: num(r.width, 0, 200),
     dash: pick(r.dash, ['solid', 'dashed', 'dotted'] as const),
@@ -55,6 +74,13 @@ export function sanitizeStyle(raw: unknown): RowStyle | undefined {
     lineHidden: typeof r.lineHidden === 'boolean' ? r.lineHidden : undefined,
     fillHidden: typeof r.fillHidden === 'boolean' ? r.fillHidden : undefined,
     blend: pick(r.blend, BLEND_MODES),
+    material: pick(r.material, MATERIALS_3D),
+    colorExpr: exprStr(r.colorExpr),
+    colorSpace: pick(r.colorSpace, ['rgb', 'hsv'] as const),
+    widthExpr: exprStr(r.widthExpr),
+    pointSizeExpr: exprStr(r.pointSizeExpr),
+    opacityExpr: exprStr(r.opacityExpr),
+    fillOpacityExpr: exprStr(r.fillOpacityExpr),
   };
   const entries = Object.entries(s).filter(([, v]) => v !== undefined);
   return entries.length ? (Object.fromEntries(entries) as RowStyle) : undefined;

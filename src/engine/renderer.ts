@@ -5,7 +5,7 @@ import { domainColor } from './complex';
 import { clock, counters, RecursionError } from './compiler';
 import { ShaderRenderer, VectorGpuRenderer } from './gpu';
 import { range, type Iv } from './interval';
-import { hexToRgb, type ColorField, type ColorSpace, type ImplicitRel, type Plot, type Program, type TabDep } from './program';
+import { evalPlotStyle, hexToRgb, rgbTupleToCss, type ColorField, type ColorSpace, type ImplicitRel, type Plot, type Program, type TabDep } from './program';
 import type { SamplerBuffer } from './samplers';
 import { dashPattern, DEFAULT_GRAPH_STYLE, type BlendMode, type GraphStyle, type Style } from './style';
 
@@ -263,6 +263,22 @@ function drawParametricRegion(
   return evals;
 }
 
+function resolvePlotStyle<T extends Plot>(plot: T, x: number, y: number, args: number[]): T {
+  if (!plot.styleFns) return plot;
+  const st = evalPlotStyle(plot, x, y, args);
+  return {
+    ...plot,
+    color: rgbTupleToCss(st.rgb),
+    style: {
+      ...plot.style,
+      width: st.width,
+      pointSize: st.pointSize,
+      opacity: st.opacity,
+      fillOpacity: st.fillOpacity,
+    },
+  };
+}
+
 // for で生成した大量の陽関数曲線（最大 10 万本）を 1 パス（実線 GPU 時は 1 インスタンス描画）で描く
 function drawExplicitBatch(
   ctx: Ctx2D,
@@ -272,8 +288,9 @@ function drawExplicitBatch(
   plot: ExplicitBatchPlot,
   opts: RenderOptions,
 ): number {
-  if (plot.style.lineHidden || plot.style.width <= 0 || plot.style.opacity <= 0 || plot.count === 0) return 0;
-  const useGpu = opts.mode === 'gpu' && plot.style.dash === 'solid' && typeof ctx.drawImage === 'function';
+  const dynStyle = !!plot.styleFns;
+  if (plot.style.lineHidden || (!dynStyle && (plot.style.width <= 0 || plot.style.opacity <= 0)) || plot.count === 0) return 0;
+  const useGpu = !dynStyle && opts.mode === 'gpu' && plot.style.dash === 'solid' && typeof ctx.drawImage === 'function';
   if (useGpu) vecGpu ??= new VectorGpuRenderer();
   const gpuReady = useGpu && !!vecGpu?.available;
 
@@ -289,7 +306,7 @@ function drawExplicitBatch(
 
   let segCount = 0;
   let evals = 0;
-  if (!gpuReady) {
+  if (!gpuReady && !dynStyle) {
     beginLine(ctx, plot.color, plot.style);
     ctx.beginPath();
   }
@@ -297,6 +314,16 @@ function drawExplicitBatch(
   for (let i = 0; i < plot.count; i++) {
     const o = i * stride;
     for (let k = 0; k < stride; k++) args[k] = src[o + k];
+    let skipCurve = false;
+    if (dynStyle) {
+      const st = evalPlotStyle(plot, NaN, NaN, args);
+      if (st.width <= 0 || st.opacity <= 0) skipCurve = true;
+      else {
+        beginLine(ctx, rgbTupleToCss(st.rgb), { ...plot.style, width: st.width, opacity: st.opacity });
+        ctx.beginPath();
+      }
+    }
+    if (skipCurve) continue;
     let hasPrev = false;
     let prevX = 0;
     let prevY = 0;
@@ -335,6 +362,10 @@ function drawExplicitBatch(
       prevY = cy;
       hasPrev = true;
     }
+    if (dynStyle) {
+      ctx.stroke();
+      endLine(ctx);
+    }
   }
 
   if (gpuReady) {
@@ -354,7 +385,7 @@ function drawExplicitBatch(
       );
       ctx.drawImage(canvas, 0, 0, w, h);
     }
-  } else {
+  } else if (!dynStyle) {
     ctx.stroke();
     endLine(ctx);
   }
@@ -370,11 +401,12 @@ function drawParametricBatch(
   plot: ParametricBatchPlot,
   opts: RenderOptions,
 ): number {
-  if (plot.style.lineHidden || plot.style.width <= 0 || plot.style.opacity <= 0 || plot.count === 0) return 0;
+  const dynStyle = !!plot.styleFns;
+  if (plot.style.lineHidden || (!dynStyle && (plot.style.width <= 0 || plot.style.opacity <= 0)) || plot.count === 0) return 0;
   const fx = plot.fns[0];
   const fy = plot.fns[1];
   if (!fx || !fy) return 0;
-  const useGpu = opts.mode === 'gpu' && plot.style.dash === 'solid' && typeof ctx.drawImage === 'function';
+  const useGpu = !dynStyle && opts.mode === 'gpu' && plot.style.dash === 'solid' && typeof ctx.drawImage === 'function';
   if (useGpu) vecGpu ??= new VectorGpuRenderer();
   const gpuReady = useGpu && !!vecGpu?.available;
 
@@ -387,7 +419,7 @@ function drawParametricBatch(
 
   let segCount = 0;
   let evals = 0;
-  if (!gpuReady) {
+  if (!gpuReady && !dynStyle) {
     beginLine(ctx, plot.color, plot.style);
     ctx.beginPath();
   }
@@ -402,6 +434,14 @@ function drawParametricBatch(
     const lo = plot.loFn(NaN, NaN, rangeArgs);
     const hi = plot.hiFn(NaN, NaN, rangeArgs);
     if (!Number.isFinite(lo) || !Number.isFinite(hi) || lo >= hi) continue;
+
+    if (dynStyle) {
+      fnArgs[0] = lo;
+      const st = evalPlotStyle(plot, NaN, NaN, fnArgs);
+      if (st.width <= 0 || st.opacity <= 0) continue;
+      beginLine(ctx, rgbTupleToCss(st.rgb), { ...plot.style, width: st.width, opacity: st.opacity });
+      ctx.beginPath();
+    }
 
     let hasPrev = false;
     let prevX = 0;
@@ -436,6 +476,10 @@ function drawParametricBatch(
       prevY = cy;
       hasPrev = true;
     }
+    if (dynStyle) {
+      ctx.stroke();
+      endLine(ctx);
+    }
   }
 
   if (gpuReady) {
@@ -455,7 +499,7 @@ function drawParametricBatch(
       );
       ctx.drawImage(canvas, 0, 0, w, h);
     }
-  } else {
+  } else if (!dynStyle) {
     ctx.stroke();
     endLine(ctx);
   }
@@ -472,7 +516,54 @@ function drawPointCloud(
   opts: RenderOptions,
 ): { evals: number; gpu: boolean } {
   const { pointSize: r, pointShape, opacity, blend } = plot.style;
-  if (r <= 0 || opacity <= 0 || plot.count === 0) return { evals: 0, gpu: false };
+  const dynStyle = !!plot.styleFns;
+  if ((!dynStyle && (r <= 0 || opacity <= 0)) || plot.count === 0) return { evals: 0, gpu: false };
+
+  if (dynStyle) {
+    const fx = plot.fns[0];
+    const fy = plot.fns[1];
+    if (!fx || !fy) return { evals: 0, gpu: false };
+    const stride = plot.forStride;
+    const src = plot.forValues;
+    const args = new Array<number>(stride);
+    for (let i = 0; i < plot.count; i++) {
+      const o = i * stride;
+      for (let k = 0; k < stride; k++) args[k] = src[o + k];
+      const x = fx(NaN, NaN, args);
+      const y = fy(NaN, NaN, args);
+      if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
+      const st = evalPlotStyle(plot, x, y, args);
+      if (st.pointSize <= 0 || st.opacity <= 0) continue;
+      const px = w / 2 + (x - view.cx) * view.scale;
+      const py = h / 2 - (y - view.cy) * view.scale;
+      const css = rgbTupleToCss(st.rgb);
+      const sr = st.pointSize;
+      ctx.globalAlpha = st.opacity;
+      ctx.fillStyle = css;
+      ctx.strokeStyle = css;
+      ctx.lineWidth = Math.max(1.5, sr / 2.5);
+      ctx.beginPath();
+      switch (pointShape) {
+        case 'circle':
+        case 'ring':
+          ctx.arc(px, py, sr, 0, Math.PI * 2);
+          break;
+        case 'square':
+          ctx.rect(px - sr, py - sr, sr * 2, sr * 2);
+          break;
+        case 'cross':
+          ctx.moveTo(px - sr, py - sr);
+          ctx.lineTo(px + sr, py + sr);
+          ctx.moveTo(px + sr, py - sr);
+          ctx.lineTo(px - sr, py + sr);
+          break;
+      }
+      if (pointShape === 'ring' || pointShape === 'cross') ctx.stroke();
+      else ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+    return { evals: plot.count * 2, gpu: false };
+  }
 
   if (opts.mode === 'gpu' && plot.gpuPointShader && typeof ctx.drawImage === 'function') {
     try {
@@ -769,11 +860,12 @@ function drawPlots(
     const plot = plots[i];
 
     // 同じ見た目の点が連続するとき（for で生成した大量の点など）は 1 バッチで GPU / Canvas 2D 描画する
-    if (plot.kind === 'point') {
+    if (plot.kind === 'point' && !plot.styleFns) {
       let j = i + 1;
       while (
         j < end &&
         plots[j].kind === 'point' &&
+        !plots[j].styleFns &&
         plots[j].color === plot.color &&
         plots[j].style.blend === plot.style.blend &&
         plots[j].style.opacity === plot.style.opacity &&
@@ -792,6 +884,7 @@ function drawPlots(
     // 同じ見た目の実線媒介変数曲線が連続するとき（for で生成した大量の曲線など）は GPU インスタンス描画で 1 パスにまとめる
     if (
       plot.kind === 'parametric' &&
+      !plot.styleFns &&
       opts.mode === 'gpu' &&
       plot.style.dash === 'solid' &&
       !plot.style.lineHidden &&
@@ -803,6 +896,7 @@ function drawPlots(
       while (
         j < end &&
         plots[j].kind === 'parametric' &&
+        !plots[j].styleFns &&
         plots[j].color === plot.color &&
         plots[j].style.blend === plot.style.blend &&
         plots[j].style.opacity === plot.style.opacity &&
@@ -857,7 +951,7 @@ function drawPlots(
                 // WebGL2 が失敗した式だけ CPU 区間演算へフォールバックする
               }
             }
-            const r = drawImplicit(ctx, width, height, view, plot, step, tolerance);
+            const r = drawImplicit(ctx, width, height, view, resolvePlotStyle(plot, NaN, NaN, []), step, tolerance);
             n = r.evals;
             // 区間演算は1演算あたり通常の数倍重いので、目安として4倍で数える
             factor = 4;
@@ -865,16 +959,16 @@ function drawPlots(
             break;
           }
           case 'explicit-y':
-            n = drawExplicitY(ctx, width, height, view, plot, step);
+            n = drawExplicitY(ctx, width, height, view, resolvePlotStyle(plot, NaN, NaN, []), step);
             break;
           case 'explicit-x':
-            n = drawExplicitX(ctx, width, height, view, plot, step);
+            n = drawExplicitX(ctx, width, height, view, resolvePlotStyle(plot, NaN, NaN, []), step);
             break;
           case 'parametric':
-            n = drawParametric(ctx, width, height, view, plot, step);
+            n = drawParametric(ctx, width, height, view, resolvePlotStyle(plot, NaN, NaN, []), step);
             break;
           case 'parametric-region':
-            n = drawParametricRegion(ctx, width, height, view, plot, opts);
+            n = drawParametricRegion(ctx, width, height, view, resolvePlotStyle(plot, NaN, NaN, []), opts);
             break;
           case 'point':
             n = drawPoint(ctx, width, height, view, plot);
@@ -2038,19 +2132,20 @@ function drawParametric(
 }
 
 function drawPoint(ctx: Ctx2D, w: number, h: number, view: View, plot: PointPlot): number {
-  const { pointSize: r, pointShape, opacity } = plot.style;
-  if (r <= 0 || opacity <= 0) return 0;
   const fx = plot.fns[0];
   const fy = plot.fns[1];
   if (!fx || !fy) return 0;
   const x = fx(NaN, NaN, []);
   const y = fy(NaN, NaN, []);
   if (!Number.isFinite(x) || !Number.isFinite(y)) return 1;
+  const resolved = plot.styleFns ? resolvePlotStyle(plot, x, y, []) : plot;
+  const { pointSize: r, pointShape, opacity } = resolved.style;
+  if (r <= 0 || opacity <= 0) return 1;
   const px = w / 2 + (x - view.cx) * view.scale;
   const py = h / 2 - (y - view.cy) * view.scale;
   ctx.globalAlpha = opacity;
-  ctx.fillStyle = plot.color;
-  ctx.strokeStyle = plot.color;
+  ctx.fillStyle = resolved.color;
+  ctx.strokeStyle = resolved.color;
   ctx.lineWidth = Math.max(1.5, r / 2.5);
   ctx.beginPath();
   switch (pointShape) {

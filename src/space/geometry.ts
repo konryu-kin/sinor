@@ -21,14 +21,19 @@ export interface View3D {
   showBox?: boolean;
   showAxes?: boolean;
   showGrid?: boolean;
+  // 陰関数・立体の環境遮蔽 (AO) とソフトシャドウ
+  ao?: boolean;
+  shadows?: boolean;
 }
 
-// export 欄で数式から上書きされるカメラパラメータ（数学座標・ラジアン）
+// export 欄で数式から上書きされるカメラ・環境パラメータ（数学座標・ラジアン・RGB 0..1）
 export interface CameraOverride {
   eye?: Vec3;
   target?: Vec3;
   fov?: number;
   range?: number;
+  lightDir?: Vec3;
+  bgColor?: [number, number, number];
 }
 
 export const DEFAULT_VIEW_3D: View3D = {
@@ -41,6 +46,8 @@ export const DEFAULT_VIEW_3D: View3D = {
   showBox: true,
   showAxes: true,
   showGrid: true,
+  ao: true,
+  shadows: false,
 };
 
 // カメラの距離（シーンの座標）と、短い方の辺の視野角。箱（対角の半分 √3）がどの向きでも収まる大きさ
@@ -69,6 +76,8 @@ export function sanitizeView3D(raw: unknown): View3D {
     showBox: v.showBox !== false,
     showAxes: v.showAxes !== false,
     showGrid: v.showGrid !== false,
+    ao: v.ao !== false,
+    shadows: Boolean(v.shadows),
   };
 }
 

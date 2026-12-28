@@ -10,6 +10,8 @@ interface Props {
   program: Program;
   view: View;
   onViewChange: (v: View) => void;
+  view3d?: View3D;
+  onView3dChange?: (v: View3D) => void;
   canvasSize: { w: number; h: number };
   step: number;
   onStepChange: (step: number) => void;
@@ -81,10 +83,21 @@ export function MetaPanel(p: Props) {
       {/* 1. 表示範囲 */}
       <section className="meta-section">
         <div className="meta-heading">表示範囲</div>
-        <div className="meta-range-text">
-          x ∈ {range(p.view.cx, halfW)}　y ∈ {range(p.view.cy, halfH)}
-        </div>
-        <ViewInputs view={p.view} onChange={p.onViewChange} />
+        {p.program.space && p.view3d ? (
+          <>
+            <div className="meta-range-text">
+              x, y, z ∈ [-{fmt(p.view3d.range, 4)}, {fmt(p.view3d.range, 4)}]
+            </div>
+            {p.onView3dChange && <View3dInputs view={p.view3d} onChange={p.onView3dChange} />}
+          </>
+        ) : (
+          <>
+            <div className="meta-range-text">
+              x ∈ {range(p.view.cx, halfW)}　y ∈ {range(p.view.cy, halfH)}
+            </div>
+            <ViewInputs view={p.view} onChange={p.onViewChange} />
+          </>
+        )}
       </section>
 
       {/* 2. 描画設定 */}
@@ -213,6 +226,36 @@ export function MetaPanel(p: Props) {
           <button onClick={p.onTimelapse}>タイムラプス</button>
         </div>
       </section>
+    </div>
+  );
+}
+
+// 3D の表示範囲 r を直接数値入力する
+function View3dInputs({ view, onChange }: { view: View3D; onChange: (v: View3D) => void }) {
+  const [rangeStr, setRangeStr] = useState(fmt(view.range, 6));
+  useEffect(() => {
+    setRangeStr(fmt(view.range, 6));
+  }, [view.range]);
+  const apply = (raw: string) => {
+    const n = Number(raw);
+    if (Number.isFinite(n) && n > 1e-4 && n < 1e6) onChange({ ...view, range: n });
+    else setRangeStr(fmt(view.range, 6));
+  };
+  return (
+    <div className="view-inputs">
+      <label className="view-num-field">
+        <span>範囲 r</span>
+        <input
+          type="number"
+          step="any"
+          value={rangeStr}
+          onChange={(e) => setRangeStr(e.target.value)}
+          onBlur={(e) => apply(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') apply(e.currentTarget.value);
+          }}
+        />
+      </label>
     </div>
   );
 }
@@ -421,6 +464,8 @@ export function SpaceSettings({ view, onChange }: { view: View3D; onChange: (v: 
   const showGrid = view.showGrid !== false;
   const clip = view.clip !== false;
   const ortho = view.ortho === true;
+  const ao = view.ao !== false;
+  const shadows = view.shadows === true;
 
   const setPreset = (yaw: number, pitch: number) =>
     onChange({ ...view, yaw, pitch, target: [0, 0, 0] });
@@ -499,6 +544,32 @@ export function SpaceSettings({ view, onChange }: { view: View3D; onChange: (v: 
                 onClick={() => onChange({ ...view, showGrid: !showGrid })}
               >
                 <span>曲面格子</span>
+              </button>
+            </div>
+          </div>
+
+          <div className="sp-section">
+            <div className="sp-head">
+              <span className="sp-label">陰影（陰関数・立体）</span>
+            </div>
+            <div className="sp-row">
+              <button
+                type="button"
+                className={'sp-toggle' + (ao ? ' active' : '')}
+                aria-pressed={ao}
+                title="くぼみに自然な影を落とす（環境遮蔽）"
+                onClick={() => onChange({ ...view, ao: !ao })}
+              >
+                AO
+              </button>
+              <button
+                type="button"
+                className={'sp-toggle' + (shadows ? ' active' : '')}
+                aria-pressed={shadows}
+                title="光源方向のソフトシャドウ（やや重くなります）"
+                onClick={() => onChange({ ...view, shadows: !shadows })}
+              >
+                シャドウ
               </button>
             </div>
           </div>

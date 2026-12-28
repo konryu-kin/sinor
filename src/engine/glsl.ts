@@ -189,6 +189,14 @@ export function generateShader(compiler: Compiler, fields: GlslField[]): string 
   return new Generator(compiler).shader(fields);
 }
 
+export interface GlslStyleExpr {
+  colorNode?: Node;
+  colorSpace?: 'rgb' | 'hsv';
+  widthNode?: Node;
+  opacityNode?: Node;
+  fillOpacityNode?: Node;
+}
+
 // 陰関数・不等式を 1 枚のフラグメントシェーダーにする（dFdx/dFdy の勾配でアンチエイリアス付きの線と塗りを描く）
 export function generateImplicitShader(
   compiler: Compiler,
@@ -196,13 +204,35 @@ export function generateImplicitShader(
   style: Style,
   rgb: [number, number, number],
   eps: number,
+  styleExpr?: GlslStyleExpr,
 ): string {
-  return new Generator(compiler).implicitShader(conds, style, rgb, eps);
+  return new Generator(compiler).implicitShader(conds, style, rgb, eps, styleExpr);
 }
 
 // 3D の陰関数曲面（F(x, y, z) = 0）・不等式立体（F(x, y, z) <= 0 等）の GPU レイマーチング用フラグメントシェーダーを生成する
-export function generateImplicit3dShader(compiler: Compiler, conds: GlslImplicitCond[]): string {
-  return new Generator(compiler, true).implicit3dShader(conds);
+export function generateImplicit3dShader(
+  compiler: Compiler,
+  conds: GlslImplicitCond[],
+  styleExpr?: { colorNode?: Node; colorSpace?: 'rgb' | 'hsv'; opacityNode?: Node },
+): string {
+  return new Generator(compiler, true).implicit3dShader(conds, styleExpr);
+}
+
+// 3D 空間ボリューム（霧・発光・密度場）の GPU レイマーチング用フラグメントシェーダーを生成する
+export function generateVolume3dShader(
+  compiler: Compiler,
+  node: Node,
+  space: 'rgb' | 'hsv' | 'alpha',
+): string {
+  return new Generator(compiler, true).volume3dShader(node, space);
+}
+
+// 3D 陽関数・媒介変数メッシュ用のスタイル数式（色・不透明度）付きフラグメントシェーダーを生成する
+export function generateMesh3dShader(
+  compiler: Compiler,
+  styleExpr: { colorNode?: Node; colorSpace?: 'rgb' | 'hsv'; opacityNode?: Node },
+): string {
+  return new Generator(compiler, true).mesh3dShader(styleExpr);
 }
 
 // for で生成した大量の点群 (fx, fy) の座標計算ごと GPU 頂点シェーダーで行うためのコードを生成する
@@ -755,7 +785,13 @@ ${body}
     return name;
   }
 
-  implicitShader(conds: GlslImplicitCond[], style: Style, rgb: [number, number, number], eps: number): string {
+  implicitShader(
+    conds: GlslImplicitCond[],
+    style: Style,
+    rgb: [number, number, number],
+    eps: number,
+    styleExpr?: GlslStyleExpr,
+  ): string {
     const isCurve = (c: GlslImplicitCond) => c.rel === '=' && eps === 0;
     const allRegion = !conds.some(isCurve);
     const onlyEquations = conds.every((c) => c.rel === '=');
@@ -769,7 +805,11 @@ ${body}
     }
     const exprs = roots.map((n) => this.scalar(n, []));
     this.cseVars.clear();
-    const halfW = `max(0.5, ${lit(style.width)} * u_dpr * 0.5)`;
+    let widthExpr = lit(style.width);
+    if (!style.lineHidden && styleExpr?.widthNode) {
+      widthExpr = `clamp(${this.scalar(optimizeAst(styleExpr.widthNode, this.c.fns, this.c.vars), [])}, 0.0, 200.0)`;
+    }
+    const halfW = `max(0.5, ${widthExpr} * u_dpr * 0.5)`;
     const lines: string[] = [
       'void main() {',
       '  float x = u_center.x + (gl_FragCoord.x - u_size.x * 0.5) / u_scale;',
@@ -838,13 +878,42 @@ ${body}
       }
     }
 
-    const fillAlpha = allRegion && !style.fillHidden ? (onlyEquations ? style.opacity : style.fillOpacity) : 0;
-    const lineAlpha = !style.lineHidden && style.width > 0 ? style.opacity : 0;
-    lines.push(`  float aFill = fillCov * ${lit(fillAlpha)};`);
-    lines.push(`  float aLine = lineCov * ${lit(lineAlpha)};`);
+    const baseRgb = `vec3(${lit(rgb[0])}, ${lit(rgb[1])}, ${lit(rgb[2])})`;
+    let opExpr = lit(style.opacity);
+    if (styleExpr?.opacityNode) {
+      const s = this.scalar(optimizeAst(styleExpr.opacityNode, this.c.fns, this.c.vars), []);
+      opExpr = `clamp(isnan(${s}) ? ${lit(style.opacity)} : ${s}, 0.0, 1.0)`;
+    }
+    let fillOpExpr = lit(style.fillOpacity);
+    if (styleExpr?.fillOpacityNode) {
+      const s = this.scalar(optimizeAst(styleExpr.fillOpacityNode, this.c.fns, this.c.vars), []);
+      fillOpExpr = `clamp(isnan(${s}) ? ${lit(style.fillOpacity)} : ${s}, 0.0, 1.0)`;
+    }
+    let colExpr = baseRgb;
+    if (styleExpr?.colorNode) {
+      const vs = this.expr(optimizeAst(styleExpr.colorNode, this.c.fns, this.c.vars), []);
+      if (vs.complex) throw new GlslUnsupported('色の式では実数のみ使えます');
+      if (vs.length === 1) {
+        colExpr = `vec3(clamp(${vs[0]}, 0.0, 1.0))`;
+      } else if (vs.length >= 3) {
+        colExpr =
+          styleExpr.colorSpace === 'hsv'
+            ? `p_hsv(fract(${vs[0]}), clamp(${vs[1]}, 0.0, 1.0), clamp(${vs[2]}, 0.0, 1.0))`
+            : `clamp(vec3(${vs[0]}, ${vs[1]}, ${vs[2]}), 0.0, 1.0)`;
+      } else {
+        throw new GlslUnsupported('色の式には 1 成分または 3 成分が必要です');
+      }
+      colExpr = `(any(isnan(${colExpr})) ? ${baseRgb} : ${colExpr})`;
+    }
+    const fillAlphaExpr =
+      allRegion && !style.fillHidden ? (onlyEquations ? opExpr : fillOpExpr) : '0.0';
+    const lineAlphaExpr =
+      !style.lineHidden && (style.width > 0 || !!styleExpr?.widthNode) ? opExpr : '0.0';
+    lines.push(`  float aFill = fillCov * (${fillAlphaExpr});`);
+    lines.push(`  float aLine = lineCov * (${lineAlphaExpr});`);
     lines.push('  float a = aLine + aFill * (1.0 - aLine);');
     lines.push('  if (a <= 0.001) discard;');
-    lines.push(`  vec3 col = vec3(${lit(rgb[0])}, ${lit(rgb[1])}, ${lit(rgb[2])});`);
+    lines.push(`  vec3 col = ${colExpr};`);
     lines.push('  outColor = vec4(col * a, a);');
     lines.push('}');
 
@@ -894,7 +963,53 @@ ${body}
     return [vsHeader, ...this.protos, ...this.defs, ...main].join('\n');
   }
 
-  implicit3dShader(conds: GlslImplicitCond[]): string {
+  private compile3dStyleFns(styleExpr?: { colorNode?: Node; colorSpace?: 'rgb' | 'hsv'; opacityNode?: Node }): {
+    surfColorFn: string[];
+    surfOpacityFn: string[];
+  } {
+    let surfColorFn = ['vec3 p_surfColor(vec3 mp) { return uColor; }'];
+    if (styleExpr?.colorNode) {
+      const optC = optimizeAst(styleExpr.colorNode, this.c.fns, this.c.vars);
+      const vs = this.expr(optC, []);
+      if (vs.complex) throw new GlslUnsupported('色の式では実数のみ使えます');
+      let rgbExpr: string;
+      if (vs.length === 1) {
+        rgbExpr = `vec3(clamp(${vs[0]}, 0.0, 1.0))`;
+      } else if (vs.length >= 3) {
+        rgbExpr =
+          styleExpr.colorSpace === 'hsv'
+            ? `p_hsv(fract(${vs[0]}), clamp(${vs[1]}, 0.0, 1.0), clamp(${vs[2]}, 0.0, 1.0))`
+            : `clamp(vec3(${vs[0]}, ${vs[1]}, ${vs[2]}), 0.0, 1.0)`;
+      } else {
+        throw new GlslUnsupported('色の式には 1 成分または 3 成分が必要です');
+      }
+      surfColorFn = [
+        'vec3 p_surfColor(vec3 mp) {',
+        '  float x = mp.x; float y = mp.y; float z = mp.z;',
+        `  vec3 sc = ${rgbExpr};`,
+        '  return any(isnan(sc)) ? uColor : sc;',
+        '}',
+      ];
+    }
+    let surfOpacityFn = ['float p_surfOpacity(vec3 mp) { return uOpacity; }'];
+    if (styleExpr?.opacityNode) {
+      const optO = optimizeAst(styleExpr.opacityNode, this.c.fns, this.c.vars);
+      const opExpr = this.scalar(optO, []);
+      surfOpacityFn = [
+        'float p_surfOpacity(vec3 mp) {',
+        '  float x = mp.x; float y = mp.y; float z = mp.z;',
+        `  float a = clamp(${opExpr}, 0.0, 1.0);`,
+        '  return isnan(a) ? uOpacity : a;',
+        '}',
+      ];
+    }
+    return { surfColorFn, surfOpacityFn };
+  }
+
+  implicit3dShader(
+    conds: GlslImplicitCond[],
+    styleExpr?: { colorNode?: Node; colorSpace?: 'rgb' | 'hsv'; opacityNode?: Node },
+  ): string {
     const eqConds = conds.filter((c) => c.rel === '=');
     const ineqConds = conds.filter((c) => c.rel !== '=');
     const zParam: Param[] = [{ name: 'z', offset: 0, dim: 1 }];
@@ -915,6 +1030,7 @@ ${body}
       else ineqExprs.push(s);
     });
     this.cseVars.clear();
+    const { surfColorFn, surfOpacityFn } = this.compile3dStyleFns(styleExpr);
     if (this.samplers.length > 0) {
       throw new GlslUnsupported('3D 陰関数の GPU 描画では外部メディア関数はまだ参照できません');
     }
@@ -1077,7 +1193,90 @@ ${body}
       'uniform float uOpacity;',
       'uniform float uGrid;',
       'uniform float uClip;',
+      'uniform vec3 uLightDir;',
+      'uniform int uMaterial;',
+      'uniform float uAO;',
+      'uniform float uShadows;',
     ].join('\n');
+
+    const aoFn = isSolid
+      ? [
+          'float p_ao(vec3 p, vec3 n) {',
+          '  if (uAO < 0.5) return 1.0;',
+          '  float occ = 0.0; float sca = 1.0;',
+          '  for (int i = 1; i <= 4; i++) {',
+          '    float h = 0.04 * float(i);',
+          '    float v = p_in(p + n * h);',
+          '    if (v >= 0.0) occ += 0.35 * sca;',
+          '    sca *= 0.7;',
+          '  }',
+          '  return clamp(1.0 - occ, 0.35, 1.0);',
+          '}',
+          'float p_shadow(vec3 p, vec3 l) {',
+          '  if (uShadows < 0.5) return 1.0;',
+          '  float sh = 1.0;',
+          '  for (int i = 1; i <= 24; i++) {',
+          '    float d = 0.03 + 0.055 * float(i);',
+          '    vec3 q = p + l * d;',
+          '    if (uClip > 0.5 && any(greaterThan(abs(q), vec3(1.001)))) break;',
+          '    if (p_in(q) >= 0.0) { sh = 0.32; break; }',
+          '  }',
+          '  return sh;',
+          '}',
+        ]
+      : [
+          'float p_ao(vec3 p, vec3 n) {',
+          '  if (uAO < 0.5) return 1.0;',
+          '  float f0 = p_eq(p + n * 0.02);',
+          '  float occ = 0.0; float sca = 1.0;',
+          '  for (int i = 1; i <= 4; i++) {',
+          '    float h = 0.045 * float(i);',
+          '    float f1 = p_eq(p + n * h);',
+          '    if (!isnan(f0) && !isnan(f1) && f0 * f1 < 0.0) occ += 0.32 * sca;',
+          '    sca *= 0.7;',
+          '  }',
+          '  return clamp(1.0 - occ, 0.4, 1.0);',
+          '}',
+          'float p_shadow(vec3 p, vec3 l) {',
+          '  if (uShadows < 0.5) return 1.0;',
+          '  float fPrev = p_eq(p + l * 0.04);',
+          '  bool okPrev = !isnan(fPrev) && !isinf(fPrev);',
+          '  for (int i = 2; i <= 24; i++) {',
+          '    float d = 0.04 + 0.06 * float(i);',
+          '    vec3 q = p + l * d;',
+          '    if (uClip > 0.5 && any(greaterThan(abs(q), vec3(1.001)))) break;',
+          '    float fCur = p_eq(q);',
+          '    bool okCur = !isnan(fCur) && !isinf(fCur);',
+          '    if (okPrev && okCur && fPrev * fCur <= 0.0 && p_in(q) >= 0.0) return 0.35;',
+          '    fPrev = fCur; okPrev = okCur;',
+          '  }',
+          '  return 1.0;',
+          '}',
+        ];
+
+    const shadeBody = [
+      '  vec3 baseCol = p_surfColor(pHit * uRange);',
+      '  vec3 c = baseCol;',
+      '  if (uMaterial != 1) {',
+      '    vec3 n = normalize(nHit);',
+      '    vec3 v = normalize(uEye - pHit);',
+      '    if (dot(n, v) < 0.0) n = -n;',
+      '    vec3 l = length(uLightDir) > 0.5 ? normalize(uLightDir) : normalize(v + vec3(0.25, 0.15, 0.5));',
+      '    float ao = p_ao(pHit, n);',
+      '    float sh = p_shadow(pHit + n * 0.008, l);',
+      '    float diff = max(dot(n, l), 0.0) * sh;',
+      '    if (uMaterial == 2) {',
+      '      c = baseCol * (0.30 * ao + 0.70 * diff);',
+      '    } else if (uMaterial == 3) {',
+      '      float spec = pow(max(dot(n, normalize(l + v)), 0.0), 64.0) * 0.65 * sh;',
+      '      float fres = pow(1.0 - max(dot(n, v), 0.0), 3.0) * 0.25;',
+      '      c = baseCol * (0.22 * ao + 0.58 * diff + fres) + mix(vec3(1.0), baseCol, 0.65) * spec;',
+      '    } else {',
+      '      float spec = pow(max(dot(n, normalize(l + v)), 0.0), 48.0) * 0.18 * sh;',
+      '      c = baseCol * (0.38 * ao + 0.62 * diff) + spec;',
+      '    }',
+      '  }',
+    ];
 
     const main = [
       'vec2 p_box(vec3 ro, vec3 rd, vec3 b) {',
@@ -1101,13 +1300,7 @@ ${body}
       '  if (t1 <= t0) discard;',
       ...marchBody,
       '  if (!hit) discard;',
-      '  vec3 n = normalize(nHit);',
-      '  vec3 v = normalize(uEye - pHit);',
-      '  if (dot(n, v) < 0.0) n = -n;',
-      '  vec3 l = normalize(v + vec3(0.25, 0.15, 0.5));',
-      '  float diff = max(dot(n, l), 0.0);',
-      '  float spec = pow(max(dot(n, normalize(l + v)), 0.0), 48.0) * 0.18;',
-      '  vec3 c = uColor * (0.38 + 0.62 * diff) + spec;',
+      ...shadeBody,
       '  if (uGrid > 0.0) {',
       '    vec3 g = pHit / uGrid;',
       '    vec3 d = abs(fract(g - 0.5) - 0.5) / max(fwidth(g), vec3(1e-6));',
@@ -1116,11 +1309,159 @@ ${body}
       '  }',
       '  vec4 cp = uMVP * vec4(pHit, 1.0);',
       '  gl_FragDepth = (cp.z / cp.w) * 0.5 + 0.5;',
-      '  outColor = vec4(c, uOpacity);',
+      '  outColor = vec4(c, p_surfOpacity(pHit * uRange));',
       '}',
     ];
 
-    return [this.glslHeader(), uniforms3d, ...this.protos, ...this.defs, ...evalEqFn, ...evalInFn, ...gradFn, ...main].join('\n');
+    return [this.glslHeader(), uniforms3d, ...this.protos, ...this.defs, ...surfColorFn, ...surfOpacityFn, ...evalEqFn, ...evalInFn, ...gradFn, ...aoFn, ...main].join('\n');
+  }
+
+  volume3dShader(node: Node, space: 'rgb' | 'hsv' | 'alpha'): string {
+    const zParam: Param[] = [{ name: 'z', offset: 0, dim: 1 }];
+    const opt = optimizeAst(node, this.c.fns, this.c.vars);
+    const { lets, roots } = extractCse([opt], (n) => this.c.shape(n, zParam) === 1);
+    const cseLines: string[] = [];
+    for (const b of lets) {
+      const val = this.expr(b.node, []);
+      if (val.complex || val.length !== 1) throw new GlslUnsupported('3D ボリュームでは実数の式のみ対応しています');
+      cseLines.push(`  float ${b.name} = ${val[0]};`);
+      this.cseVars.add(b.name);
+    }
+    const vs = this.expr(roots[0], []);
+    this.cseVars.clear();
+    if (vs.complex) throw new GlslUnsupported('3D ボリュームでは実数の式のみ対応しています');
+    if (this.samplers.length > 0) throw new GlslUnsupported('3D ボリュームの GPU 描画では外部メディア関数はまだ参照できません');
+
+    let sampleBody: string[];
+    if (space === 'alpha') {
+      sampleBody = [
+        `  float a = clamp(${vs[0]}, 0.0, 1.0);`,
+        '  if (isnan(a)) return vec4(0.0);',
+        '  return vec4(uColor, a);',
+      ];
+    } else if (vs.length >= 3) {
+      const rgbExpr =
+        space === 'hsv'
+          ? `p_hsv(fract(${vs[0]}), clamp(${vs[1]}, 0.0, 1.0), clamp(${vs[2]}, 0.0, 1.0))`
+          : `clamp(vec3(${vs[0]}, ${vs[1]}, ${vs[2]}), 0.0, 1.0)`;
+      const aExpr = vs.length >= 4 ? `clamp(${vs[3]}, 0.0, 1.0)` : `clamp(max(max(col.r, col.g), col.b), 0.0, 1.0)`;
+      sampleBody = [
+        `  vec3 col = ${rgbExpr};`,
+        `  float a = ${aExpr};`,
+        '  if (any(isnan(col)) || isnan(a)) return vec4(0.0);',
+        '  return vec4(col, a);',
+      ];
+    } else {
+      throw new GlslUnsupported('3D ボリューム (RGB/HSV) には 3 成分または 4 成分の式が必要です');
+    }
+
+    const uniforms3d = [
+      'uniform mat4 uInvMVP;',
+      'uniform vec2 uViewport;',
+      'uniform float uRange;',
+      'uniform vec3 uColor;',
+      'uniform float uOpacity;',
+      'uniform float uClip;',
+    ].join('\n');
+
+    const main = [
+      'vec4 p_vol(vec3 sp) {',
+      '  vec3 mp = sp * uRange;',
+      '  float x = mp.x; float y = mp.y; float z = mp.z;',
+      ...cseLines,
+      ...sampleBody,
+      '}',
+      'vec2 p_box(vec3 ro, vec3 rd, vec3 b) {',
+      '  vec3 inv = 1.0 / (rd + vec3(equal(rd, vec3(0.0))) * 1e-12);',
+      '  vec3 t0 = (-b - ro) * inv;',
+      '  vec3 t1 = (b - ro) * inv;',
+      '  vec3 tmin = min(t0, t1);',
+      '  vec3 tmax = max(t0, t1);',
+      '  return vec2(max(max(tmin.x, tmin.y), tmin.z), min(min(tmax.x, tmax.y), tmax.z));',
+      '}',
+      'void main() {',
+      '  vec2 ndc = (gl_FragCoord.xy / uViewport) * 2.0 - 1.0;',
+      '  vec4 pNear = uInvMVP * vec4(ndc, -1.0, 1.0); pNear /= pNear.w;',
+      '  vec4 pFar  = uInvMVP * vec4(ndc,  1.0, 1.0); pFar  /= pFar.w;',
+      '  vec3 ro = pNear.xyz;',
+      '  vec3 rd = normalize(pFar.xyz - pNear.xyz);',
+      '  float halfB = uClip > 0.5 ? 1.0001 : 2.5;',
+      '  vec2 tb = p_box(ro, rd, vec3(halfB));',
+      '  float t0 = max(tb.x, 0.0);',
+      '  float t1 = tb.y;',
+      '  if (t1 <= t0) discard;',
+      '  const int STEPS = 64;',
+      '  float dt = (t1 - t0) / float(STEPS);',
+      '  vec3 accCol = vec3(0.0);',
+      '  float accA = 0.0;',
+      '  for (int i = 0; i < STEPS; i++) {',
+      '    vec3 p = ro + rd * (t0 + (float(i) + 0.5) * dt);',
+      '    vec4 s = p_vol(p);',
+      '    float a = clamp(s.a * dt * 1.4 * uOpacity, 0.0, 1.0);',
+      '    accCol += (1.0 - accA) * s.rgb * a;',
+      '    accA += (1.0 - accA) * a;',
+      '    if (accA > 0.98) break;',
+      '  }',
+      '  if (accA < 0.004) discard;',
+      '  outColor = vec4(accCol / max(accA, 1e-4), accA);',
+      '}',
+    ];
+
+    return [this.glslHeader(), uniforms3d, ...this.protos, ...this.defs, ...main].join('\n');
+  }
+
+  mesh3dShader(styleExpr: { colorNode?: Node; colorSpace?: 'rgb' | 'hsv'; opacityNode?: Node }): string {
+    const { surfColorFn, surfOpacityFn } = this.compile3dStyleFns(styleExpr);
+    if (this.samplers.length > 0) throw new GlslUnsupported('3D 曲面スタイルでは外部メディア関数はまだ参照できません');
+
+    const uniforms3d = [
+      'in vec3 vPos;',
+      'in vec3 vNormal;',
+      'uniform vec3 uColor;',
+      'uniform float uOpacity;',
+      'uniform vec3 uEye;',
+      'uniform float uGrid;',
+      'uniform float uClip;',
+      'uniform float uRange;',
+      'uniform vec3 uLightDir;',
+      'uniform int uMaterial;',
+    ].join('\n');
+
+    const main = [
+      ...surfColorFn,
+      ...surfOpacityFn,
+      'void main() {',
+      '  if (uClip > 0.5 && any(greaterThan(abs(vPos), vec3(1.0001)))) discard;',
+      '  vec3 baseCol = p_surfColor(vPos * uRange);',
+      '  vec3 c = baseCol;',
+      '  if (uMaterial != 1) {',
+      '    vec3 n = normalize(vNormal);',
+      '    vec3 v = normalize(uEye - vPos);',
+      '    if (dot(n, v) < 0.0) n = -n;',
+      '    vec3 l = length(uLightDir) > 0.5 ? normalize(uLightDir) : normalize(v + vec3(0.25, 0.15, 0.5));',
+      '    float diff = max(dot(n, l), 0.0);',
+      '    if (uMaterial == 2) {',
+      '      c = baseCol * (0.30 + 0.70 * diff);',
+      '    } else if (uMaterial == 3) {',
+      '      float spec = pow(max(dot(n, normalize(l + v)), 0.0), 64.0) * 0.65;',
+      '      float fres = pow(1.0 - max(dot(n, v), 0.0), 3.0) * 0.25;',
+      '      c = baseCol * (0.22 + 0.58 * diff + fres) + mix(vec3(1.0), baseCol, 0.65) * spec;',
+      '    } else {',
+      '      float spec = pow(max(dot(n, normalize(l + v)), 0.0), 48.0) * 0.18;',
+      '      c = baseCol * (0.38 + 0.62 * diff) + spec;',
+      '    }',
+      '  }',
+      '  if (uGrid > 0.0) {',
+      '    vec2 g = vPos.xy / uGrid;',
+      '    vec2 d = abs(fract(g - 0.5) - 0.5) / max(fwidth(g), vec2(1e-6));',
+      '    float line = 1.0 - min(min(d.x, d.y), 1.0);',
+      '    c = mix(c, c * 0.55, line * 0.55);',
+      '  }',
+      '  outColor = vec4(c, p_surfOpacity(vPos * uRange));',
+      '}',
+    ];
+
+    return [this.glslHeader(), uniforms3d, ...this.protos, ...this.defs, ...main].join('\n');
   }
 
   private cond(c: Cond, params: Param[]): string {
