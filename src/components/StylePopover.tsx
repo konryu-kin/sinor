@@ -3,7 +3,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { RowVisual } from '../engine/program';
 import { DEFAULT_STYLE, resolveStyle, type BlendMode, type LineDash, type Material3D, type PointShape, type RowStyle } from '../engine/style';
-import { PALETTE } from '../project';
 import { CompactMathField } from './MathInput';
 
 interface Props {
@@ -17,7 +16,17 @@ interface Props {
   onClose: () => void;
 }
 
-const SWATCHES = [...PALETTE, '#000000', '#6b717c', '#e93d82', '#ffb224', '#12a594', '#ffffff'];
+const SWATCHES = [
+  '#e65050', // 赤
+  '#e8833a', // 橙
+  '#ffb224', // 黄
+  '#2e9e7c', // 緑
+  '#399ee6', // 青
+  '#a37acc', // 紫
+  '#e93d82', // マゼンタ
+  '#000000', // 黒
+  '#ffffff', // 白
+];
 
 const DASHES: { value: LineDash; label: string }[] = [
   { value: 'solid', label: '実線' },
@@ -112,15 +121,15 @@ export function StylePopover(props: Props) {
   const { color, style, visual, words = [], colorDim, styleError, onClose } = props;
   const ref = useRef<HTMLDivElement>(null);
   const s = resolveStyle(style);
-  const [open, setOpen] = useState<Set<string>>(() => new Set());
+  const [closed, setClosed] = useState<Set<string>>(() => new Set());
   const toggleSection = (key: string) =>
-    setOpen((prev) => {
+    setClosed((prev) => {
       const next = new Set(prev);
       if (next.has(key)) next.delete(key);
       else next.add(key);
       return next;
     });
-  const isOpen = (key: string) => open.has(key);
+  const isOpen = (key: string) => !closed.has(key);
   const [hex, setHex] = useState(color);
   const [pickerOpen, setPickerOpen] = useState(false);
   // 白・黒の操作中も色相が飛ばないように HSV をローカル保持する
@@ -201,6 +210,16 @@ export function StylePopover(props: Props) {
     visual === 'color-gray' ||
     visual === 'color-multi';
   const opacityLabel = visual === 'surface' ? '面' : visual === 'solid' ? '立体' : '不透明度';
+  const sectionKeys = [
+    ...(showColor ? ['color'] : []),
+    ...(showLine ? ['line'] : []),
+    ...(showFill ? ['fill'] : []),
+    ...(showPoint ? ['point'] : []),
+    ...(showStandaloneOpacity ? ['opacity'] : []),
+    ...(!is3d ? ['blend'] : []),
+  ];
+  const allClosed = sectionKeys.length > 0 && sectionKeys.every((k) => closed.has(k));
+  const toggleAll = () => setClosed(allClosed ? new Set() : new Set(sectionKeys));
 
   const commitHex = (raw: string) => {
     const t = raw.trim();
@@ -220,6 +239,17 @@ export function StylePopover(props: Props) {
         e.stopPropagation();
       }}
     >
+      {sectionKeys.length > 1 && (
+        <div className="sp-top-bar">
+          <button
+            type="button"
+            className="sp-toggle-all"
+            onClick={toggleAll}
+          >
+            {allClosed ? 'すべて開く' : 'すべて閉じる'}
+          </button>
+        </div>
+      )}
       {showColor && (
         <div className="sp-section">
           <div className="sp-head sp-head-toggle" onClick={() => toggleSection('color')} role="button" tabIndex={0} aria-expanded={isOpen('color')} onKeyDown={(e) => (e.key === 'Enter' || e.key === ' ') && (e.preventDefault(), toggleSection('color'))}>
@@ -714,11 +744,11 @@ function Slider(p: {
   const hasExpr = !!(p.expr && p.expr.trim());
 
   return (
-    <div className="sp-slider-wrap">
-      {p.onExprChange && (
-        <>
-          <span className="sp-expr-sublabel">{p.label}</span>
-          <div className="sp-expr-row">
+    <div className={p.onExprChange ? 'sp-slider-wrap has-expr' : 'sp-slider-wrap'}>
+      {p.onExprChange && <span className="sp-expr-sublabel">{p.label}</span>}
+      <div className={p.onExprChange ? 'sp-expr-col' : ''}>
+        {p.onExprChange && (
+          <div className={hasExpr ? 'sp-expr-field has-clear' : 'sp-expr-field'}>
             <CompactMathField
               value={p.expr ?? ''}
               placeholder={p.exprPlaceholder ?? '数式'}
@@ -737,44 +767,44 @@ function Slider(p: {
               </button>
             )}
           </div>
-        </>
-      )}
-      <div className={p.onExprChange ? 'sp-sub-box' : ''}>
-        <div className="sp-slider">
-          <span className="sp-slider-label">{p.onExprChange ? '' : p.label}</span>
-          <input
-            type="range"
-            className="sp-range"
-            min={p.min}
-            max={p.max}
-            step={p.step}
-            value={sliderVal}
-            style={{ '--pct': `${pct}%` } as React.CSSProperties}
-            onChange={(e) => p.onChange(Number(e.target.value))}
-          />
-          <span className="sp-num-wrap">
+        )}
+        <div className={p.onExprChange ? 'sp-sub-box sp-sub-box-tight' : ''}>
+          <div className="sp-slider">
+            <span className="sp-slider-label">{p.onExprChange ? '' : p.label}</span>
             <input
-              type="number"
-              className="sp-num"
-              min={inMin}
-              max={Number.isFinite(inMax) ? inMax : undefined}
+              type="range"
+              className="sp-range"
+              min={p.min}
+              max={p.max}
               step={p.step}
-              value={text}
-              aria-label={p.label}
-              onChange={(e) => {
-                setText(e.target.value);
-                const n = Number(e.target.value);
-                if (e.target.value.trim() !== '' && Number.isFinite(n) && n >= inMin && n <= inMax) {
-                  p.onChange(n);
-                }
-              }}
-              onBlur={() => commit(text)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') commit(text);
-              }}
+              value={sliderVal}
+              style={{ '--pct': `${pct}%` } as React.CSSProperties}
+              onChange={(e) => p.onChange(Number(e.target.value))}
             />
-            <span className="sp-unit">{p.unit}</span>
-          </span>
+            <span className="sp-num-wrap">
+              <input
+                type="number"
+                className="sp-num"
+                min={inMin}
+                max={Number.isFinite(inMax) ? inMax : undefined}
+                step={p.step}
+                value={text}
+                aria-label={p.label}
+                onChange={(e) => {
+                  setText(e.target.value);
+                  const n = Number(e.target.value);
+                  if (e.target.value.trim() !== '' && Number.isFinite(n) && n >= inMin && n <= inMax) {
+                    p.onChange(n);
+                  }
+                }}
+                onBlur={() => commit(text)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') commit(text);
+                }}
+              />
+              <span className="sp-unit">{p.unit}</span>
+            </span>
+          </div>
         </div>
       </div>
     </div>

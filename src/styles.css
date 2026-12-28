@@ -1450,7 +1450,34 @@ math-field:focus-within::part(virtual-keyboard-toggle) {
   border: 1px solid var(--border);
   border-radius: 10px;
   box-shadow: 0 8px 28px rgba(0, 0, 0, 0.18);
+  font-size: 13px;
+}
+
+.style-popover .expr-interpret,
+.style-popover .compact-math-ph {
   font-size: 12px;
+}
+
+.sp-top-bar {
+  display: flex;
+  justify-content: flex-end;
+  margin: -4px 0 -6px;
+}
+
+.sp-toggle-all {
+  padding: 2px 6px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 11.5px;
+  cursor: pointer;
+  transition: color 0.12s, background 0.12s;
+}
+
+.sp-toggle-all:hover {
+  color: var(--strong);
+  background: color-mix(in srgb, var(--border) 42%, transparent);
 }
 
 .sp-section {
@@ -1491,22 +1518,19 @@ math-field:focus-within::part(virtual-keyboard-toggle) {
 .sp-sec-icon {
   width: 22px;
   height: 22px;
-  border-radius: 6px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
-  color: var(--c, var(--text));
-  background: color-mix(in srgb, var(--c, var(--border)) 15%, transparent);
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--c, var(--border)) 38%, rgba(0, 0, 0, 0.14));
+  color: color-mix(in srgb, var(--strong) 68%, var(--muted));
 }
 
 .sp-color-dot {
-  width: 11px;
-  height: 11px;
+  width: 12px;
+  height: 12px;
   border-radius: 50%;
   background: var(--c, var(--text));
-  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.12);
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.14);
 }
 
 .sp-chevron {
@@ -1519,12 +1543,15 @@ math-field:focus-within::part(virtual-keyboard-toggle) {
 .sp-section-body {
   display: flex;
   flex-direction: column;
-  gap: 7px;
+  gap: 11px;
+  padding: 8px;
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--strong) 4%, var(--bg));
 }
 
 .sp-label {
   color: var(--muted);
-  font-size: 11px;
+  font-size: 12.5px;
   font-weight: 500;
 }
 
@@ -1565,7 +1592,10 @@ math-field:focus-within::part(virtual-keyboard-toggle) {
 .sp-controls {
   display: flex;
   flex-direction: column;
-  gap: 7px;
+  gap: 11px;
+  padding: 8px;
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--strong) 4%, var(--bg));
   transition: opacity 0.14s;
 }
 
@@ -1575,14 +1605,16 @@ math-field:focus-within::part(virtual-keyboard-toggle) {
 
 .sp-swatches {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: center;
-  gap: 6px;
+  justify-content: space-between;
+  gap: 4px;
 }
 
 .sp-swatch {
   width: 20px;
   height: 20px;
+  flex-shrink: 0;
   border-radius: 50%;
   border: 1px solid rgba(128, 128, 128, 0.32);
   padding: 0;
@@ -1597,6 +1629,7 @@ math-field:focus-within::part(virtual-keyboard-toggle) {
 .sp-picker-btn {
   width: 22px;
   height: 22px;
+  flex-shrink: 0;
   border-radius: 50%;
   border: 1px solid var(--border);
   padding: 2px;
@@ -1624,7 +1657,7 @@ math-field:focus-within::part(virtual-keyboard-toggle) {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  margin-top: 2px;
+  margin-top: 8px;
   padding: 8px;
   border-radius: 8px;
   background: var(--bar);
@@ -1703,6 +1736,9 @@ math-field:focus-within::part(virtual-keyboard-toggle) {
   display: flex;
   flex-wrap: wrap;
   gap: 4px;
+  padding: 8px;
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--strong) 4%, var(--bg));
 }
 
 .sp-blend-btn {
@@ -1717,7 +1753,7 @@ math-field:focus-within::part(virtual-keyboard-toggle) {
   border: 1px solid var(--border);
   border-radius: 6px;
   padding: 4px 6px;
-  font-size: 12px;
+  font-size: 12.5px;
   color: var(--strong);
   cursor: pointer;
 }
@@ -1744,6 +1780,53 @@ math-field:focus-within::part(virtual-keyboard-toggle) {
   display: flex;
   flex-direction: column;
   gap: 5px;
+}
+
+.sp-slider-wrap.has-expr {
+  display: grid;
+  grid-template-columns: 52px minmax(0, 1fr);
+  column-gap: 6px;
+  align-items: start;
+}
+
+.sp-slider-wrap.has-expr .sp-expr-sublabel {
+  line-height: 28px;
+  min-width: 0;
+}
+
+.sp-expr-col {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.sp-expr-field {
+  position: relative;
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+
+.sp-expr-field.has-clear .compact-math-wrap {
+  padding-right: 24px;
+}
+
+.sp-expr-field .sp-expr-clear {
+  position: absolute;
+  right: 4px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 18px;
+  height: 18px;
+  border: none;
+  background: transparent;
+  border-radius: 4px;
+}
+
+.sp-expr-field .sp-expr-clear:hover {
+  background: color-mix(in srgb, var(--error) 12%, transparent);
+  color: var(--error);
 }
 
 .sp-fx-btn {
@@ -1820,7 +1903,7 @@ math-field:focus-within::part(virtual-keyboard-toggle) {
 .sp-expr-row {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 6px;
 }
 
 .sp-expr-clear {
@@ -1847,15 +1930,33 @@ math-field:focus-within::part(virtual-keyboard-toggle) {
 .sp-interpret-row {
   display: flex;
   align-items: center;
-  margin-top: 2px;
+  margin-top: 0;
 }
 
 .sp-sub-box {
-  margin-left: 10px;
-  padding: 7px 9px;
-  border-radius: 6px;
-  background: color-mix(in srgb, var(--strong) 4.5%, var(--bg));
-  border: 1px solid color-mix(in srgb, var(--border) 65%, transparent);
+  margin-left: 0;
+  padding: 0;
+  background: none;
+  border: none;
+  border-radius: 0;
+}
+
+.sp-sub-box.sp-sub-box-tight {
+  margin-left: 0;
+  padding: 0;
+  background: none;
+  border: none;
+  border-radius: 0;
+}
+
+.sp-sub-box.sp-sub-box-tight .sp-slider {
+  grid-template-columns: minmax(0, 1fr) 64px;
+  gap: 6px;
+}
+
+.sp-sub-box.sp-sub-box-tight .sp-num {
+  width: 44px;
+  padding: 0 3px;
 }
 
 .sp-sub-box .sp-slider {
@@ -1867,12 +1968,15 @@ math-field:focus-within::part(virtual-keyboard-toggle) {
 }
 
 .sp-expr-sublabel {
-  font-size: 11px;
+  font-size: 12px;
   color: var(--muted);
+  white-space: nowrap;
+  flex-shrink: 0;
+  min-width: 52px;
 }
 
 .sp-expr-err {
-  font-size: 11px;
+  font-size: 12px;
   color: var(--error);
   line-height: 1.35;
 }
@@ -2414,14 +2518,14 @@ body.resizing-y * {
   align-items: center;
   gap: 8px;
   margin-top: 6px;
-  font-size: 11.5px;
+  font-size: 12px;
   color: var(--muted);
 }
 
 .sp-hex {
   width: 86px;
   font-family: var(--mono);
-  font-size: 12px;
+  font-size: 12.5px;
   color: var(--strong);
   background: var(--panel);
   border: 1px solid var(--border);
@@ -2444,7 +2548,7 @@ body.resizing-y * {
 .sp-num {
   width: 48px;
   font-family: var(--mono);
-  font-size: 11.5px;
+  font-size: 12px;
   text-align: right;
   color: var(--strong);
   background: var(--panel);
@@ -2460,7 +2564,7 @@ body.resizing-y * {
 
 .sp-unit {
   font-family: var(--mono);
-  font-size: 11px;
+  font-size: 11.5px;
   color: var(--muted);
   min-width: 14px;
 }
