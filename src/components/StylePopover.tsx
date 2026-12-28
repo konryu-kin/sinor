@@ -210,6 +210,32 @@ export function StylePopover(props: Props) {
     visual === 'color-gray' ||
     visual === 'color-multi';
   const opacityLabel = visual === 'surface' ? '面' : visual === 'solid' ? '立体' : '不透明度';
+  const colorHasAlpha = colorDim === 4;
+  const opacityDisabledNote = colorHasAlpha ? '色の項目で指定されています' : undefined;
+  const errorField: 'color' | 'width' | 'pointSize' | 'opacity' | 'fillOpacity' | null =
+    !styleError
+      ? null
+      : styleError.startsWith('色')
+        ? 'color'
+        : styleError.startsWith('太さ')
+          ? 'width'
+          : styleError.startsWith('点の大きさ')
+            ? 'pointSize'
+            : styleError.startsWith('不透明度')
+              ? 'opacity'
+              : styleError.startsWith('塗りの濃さ')
+                ? 'fillOpacity'
+                : null;
+  const errClass = styleError?.includes('を読み込み中…') ? 'sp-expr-err sp-expr-loading' : 'sp-expr-err';
+  const errorShownInline =
+    (errorField === 'color' && showColor && isOpen('color')) ||
+    (errorField === 'width' && showLine && isOpen('line')) ||
+    (errorField === 'fillOpacity' && showFill && isOpen('fill')) ||
+    (errorField === 'pointSize' && showPoint && isOpen('point')) ||
+    (errorField === 'opacity' &&
+      ((showLine && isOpen('line')) ||
+        (showPoint && !showLine && isOpen('point')) ||
+        (showStandaloneOpacity && isOpen('opacity'))));
   const sectionKeys = [
     ...(showColor ? ['color'] : []),
     ...(showLine ? ['line'] : []),
@@ -261,24 +287,27 @@ export function StylePopover(props: Props) {
           </div>
           {isOpen('color') && (
           <div className="sp-section-body">
-          <div className="sp-expr-row">
-            <CompactMathField
-              value={s.colorExpr}
-              placeholder={hexToRgbExpr(color).replace(/\\left|\\right/g, '')}
-              ariaLabel="色の数式"
-              words={words}
-              onChange={(v) => set({ colorExpr: v || undefined })}
-            />
-            {s.colorExpr && (
-              <button
-                type="button"
-                className="sp-expr-clear"
-                title="数式を消して固定色に戻す"
-                onClick={() => set({ colorExpr: undefined })}
-              >
-                ×
-              </button>
-            )}
+          <div className="sp-expr-group">
+            <div className="sp-expr-row">
+              <CompactMathField
+                value={s.colorExpr}
+                placeholder={hexToRgbExpr(color).replace(/\\left|\\right/g, '')}
+                ariaLabel="色の数式"
+                words={words}
+                onChange={(v) => set({ colorExpr: v || undefined })}
+              />
+              {s.colorExpr && (
+                <button
+                  type="button"
+                  className="sp-expr-clear"
+                  title="数式を消して固定色に戻す"
+                  onClick={() => set({ colorExpr: undefined })}
+                >
+                  ×
+                </button>
+              )}
+            </div>
+            {errorField === 'color' && styleError && <div className={errClass}>{styleError}</div>}
           </div>
           <div className="sp-interpret-row">
             {colorDim === 1 ? (
@@ -290,8 +319,8 @@ export function StylePopover(props: Props) {
                 value={s.colorSpace}
                 onChange={(e) => set({ colorSpace: e.target.value as 'rgb' | 'hsv' })}
               >
-                <option value="rgb">色: RGB</option>
-                <option value="hsv">色: HSV</option>
+                <option value="rgb">{colorDim === 4 ? '色: (R, G, B, A)' : '色: (R, G, B)'}</option>
+                <option value="hsv">{colorDim === 4 ? '色: (H, S, V, A)' : '色: (H, S, V)'}</option>
               </select>
             )}
           </div>
@@ -396,6 +425,7 @@ export function StylePopover(props: Props) {
               expr={s.widthExpr}
               exprPlaceholder={String(s.width)}
               words={words}
+              error={errorField === 'width' ? styleError : undefined}
               onExprChange={(v) => set({ widthExpr: v || undefined })}
               onChange={(v) => set({ width: v, widthExpr: String(v) })}
             />
@@ -411,6 +441,8 @@ export function StylePopover(props: Props) {
               expr={s.opacityExpr}
               exprPlaceholder={String(Math.round(s.opacity * 100) / 100)}
               words={words}
+              disabledNote={opacityDisabledNote}
+              error={errorField === 'opacity' ? styleError : undefined}
               onExprChange={(v) => set({ opacityExpr: v || undefined })}
               onChange={(v) => set({ opacity: v / 100, opacityExpr: String(Math.round(v) / 100) })}
             />
@@ -451,6 +483,7 @@ export function StylePopover(props: Props) {
               expr={s.fillOpacityExpr}
               exprPlaceholder={String(Math.round(s.fillOpacity * 100) / 100)}
               words={words}
+              error={errorField === 'fillOpacity' ? styleError : undefined}
               onExprChange={(v) => set({ fillOpacityExpr: v || undefined })}
               onChange={(v) => set({ fillOpacity: v / 100, fillOpacityExpr: String(Math.round(v) / 100) })}
             />
@@ -498,6 +531,7 @@ export function StylePopover(props: Props) {
             expr={s.pointSizeExpr}
             exprPlaceholder={String(s.pointSize)}
             words={words}
+            error={errorField === 'pointSize' ? styleError : undefined}
             onExprChange={(v) => set({ pointSizeExpr: v || undefined })}
             onChange={(v) => set({ pointSize: v, pointSizeExpr: String(v) })}
           />
@@ -514,6 +548,8 @@ export function StylePopover(props: Props) {
               expr={s.opacityExpr}
               exprPlaceholder={String(Math.round(s.opacity * 100) / 100)}
               words={words}
+              disabledNote={opacityDisabledNote}
+              error={errorField === 'opacity' ? styleError : undefined}
               onExprChange={(v) => set({ opacityExpr: v || undefined })}
               onChange={(v) => set({ opacity: v / 100, opacityExpr: String(Math.round(v) / 100) })}
             />
@@ -594,6 +630,8 @@ export function StylePopover(props: Props) {
             expr={s.opacityExpr}
             exprPlaceholder={String(Math.round(s.opacity * 100) / 100)}
             words={words}
+            disabledNote={opacityDisabledNote}
+            error={errorField === 'opacity' ? styleError : undefined}
             onExprChange={(v) => set({ opacityExpr: v || undefined })}
             onChange={(v) => set({ opacity: v / 100, opacityExpr: String(Math.round(v) / 100) })}
           />
@@ -626,7 +664,7 @@ export function StylePopover(props: Props) {
         </div>
       )}
 
-      {styleError && <div className="sp-expr-err">{styleError}</div>}
+      {styleError && !errorShownInline && <div className={errClass}>{styleError}</div>}
 
       <div className="sp-footer">
         <button onClick={() => onChange(latest.current.color, undefined)}>デフォルトに戻す</button>
@@ -719,6 +757,8 @@ function Slider(p: {
   expr?: string;
   exprPlaceholder?: string;
   words?: string[];
+  disabledNote?: string;
+  error?: string;
   onExprChange?: (v: string) => void;
   onChange: (v: number) => void;
 }) {
@@ -743,20 +783,28 @@ function Slider(p: {
   const pct = p.max > p.min ? ((sliderVal - p.min) / (p.max - p.min)) * 100 : 0;
   const hasExpr = !!(p.expr && p.expr.trim());
 
+  const isDisabled = !!p.disabledNote;
+
   return (
-    <div className={p.onExprChange ? 'sp-slider-wrap has-expr' : 'sp-slider-wrap'}>
+    <div className={(p.onExprChange ? 'sp-slider-wrap has-expr' : 'sp-slider-wrap') + (isDisabled ? ' is-disabled' : '')}>
       {p.onExprChange && <span className="sp-expr-sublabel">{p.label}</span>}
       <div className={p.onExprChange ? 'sp-expr-col' : ''}>
         {p.onExprChange && (
-          <div className={hasExpr ? 'sp-expr-field has-clear' : 'sp-expr-field'}>
-            <CompactMathField
-              value={p.expr ?? ''}
-              placeholder={p.exprPlaceholder ?? '数式'}
-              ariaLabel={`${p.label}の数式`}
-              words={p.words ?? []}
-              onChange={p.onExprChange}
-            />
-            {hasExpr && (
+          <div className={hasExpr && !isDisabled ? 'sp-expr-field has-clear' : 'sp-expr-field'}>
+            {isDisabled ? (
+              <div className="compact-math-wrap sp-disabled-input" aria-disabled="true">
+                <span className="compact-math-ph">{p.disabledNote}</span>
+              </div>
+            ) : (
+              <CompactMathField
+                value={p.expr ?? ''}
+                placeholder={p.exprPlaceholder ?? '数式'}
+                ariaLabel={`${p.label}の数式`}
+                words={p.words ?? []}
+                onChange={p.onExprChange}
+              />
+            )}
+            {hasExpr && !isDisabled && (
               <button
                 type="button"
                 className="sp-expr-clear"
@@ -768,6 +816,9 @@ function Slider(p: {
             )}
           </div>
         )}
+        {!isDisabled && p.error && (
+          <div className={p.error.includes('を読み込み中…') ? 'sp-expr-err sp-expr-loading' : 'sp-expr-err'}>{p.error}</div>
+        )}
         <div className={p.onExprChange ? 'sp-sub-box sp-sub-box-tight' : ''}>
           <div className="sp-slider">
             <span className="sp-slider-label">{p.onExprChange ? '' : p.label}</span>
@@ -777,6 +828,7 @@ function Slider(p: {
               min={p.min}
               max={p.max}
               step={p.step}
+              disabled={isDisabled}
               value={sliderVal}
               style={{ '--pct': `${pct}%` } as React.CSSProperties}
               onChange={(e) => p.onChange(Number(e.target.value))}
@@ -788,6 +840,7 @@ function Slider(p: {
                 min={inMin}
                 max={Number.isFinite(inMax) ? inMax : undefined}
                 step={p.step}
+                disabled={isDisabled}
                 value={text}
                 aria-label={p.label}
                 onChange={(e) => {

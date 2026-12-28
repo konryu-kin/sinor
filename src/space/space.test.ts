@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buildProgram, parseExportVarName, type ExportBinding, type Program, type Row } from '../engine/program';
+import { buildProgram, evalPlotStyle, parseExportVarName, type ExportBinding, type Program, type Row } from '../engine/program';
 import { parseProject } from '../project';
 import {
   curvePolylines,
@@ -370,6 +370,69 @@ describe('export 欄（カメラ・表示範囲の変数バインディング）
       ortho: true,
       clip: false,
       showBox: false,
+    });
+  });
+
+  it('4 成分 (r, g, b, a) のスタイル色数式は第 4 成分を不透明度として使う', () => {
+    const p = buildProgram(
+      [
+        {
+          name: 'main',
+          rows: [
+            {
+              id: '0',
+              latex: 'z=x+y',
+              color: '#399ee6',
+              style: { colorExpr: '\\left(0.2,0.5,0.8,0.25\\right)', opacityExpr: '0.9' },
+            },
+            {
+              id: '1',
+              latex: 'x^{2}+y^{2}+z^{2}=4',
+              color: '#e8833a',
+              style: { colorExpr: '\\left(0.5+0.5\\sin x,0.3,0.7,0.5+0.5\\cos y\\right)' },
+            },
+          ],
+        },
+      ],
+      'main',
+      { space: true },
+    );
+    expect(p.styleErrors.size).toBe(0);
+    const surf = p.plots[0];
+    expect(surf.styleFns?.color?.length).toBe(4);
+    const st = evalPlotStyle(surf, 0, 0, []);
+    expect(st.rgb[0]).toBeCloseTo(0.2);
+    expect(st.rgb[1]).toBeCloseTo(0.5);
+    expect(st.rgb[2]).toBeCloseTo(0.8);
+    expect(st.opacity).toBeCloseTo(0.25);
+
+    const imp = p.plots[1];
+    expect(imp.kind).toBe('implicit3d');
+    if (imp.kind === 'implicit3d') {
+      expect(imp.shader).toContain('p_surfOpacity');
+      expect(imp.shader).toContain('cos');
+    }
+  });
+
+  it('未ロードのメディア参照は TypeError にならず読み込み中メッセージになる', () => {
+    const rows: Row[] = [
+      { id: '2', latex: '\\mathrm{bubble}\\left(x,y,t\\right)', color: '#399ee6' },
+      { id: '3', latex: 'z=\\sin x+\\sin y', color: '#e8833a', style: { colorExpr: '\\mathrm{bubble}\\left(x,y,t\\right)' } },
+    ];
+    const pLoading = buildProgram([{ name: 'main', rows }], 'main', {
+      space: true,
+      pendingMedia: new Set(['bubble']),
+    });
+    expect(pLoading.results.get('2')).toMatchObject({
+      status: 'unsupported',
+      message: 'メディア "bubble" を読み込み中…',
+    });
+    expect(pLoading.styleErrors.get('3')).toBe('色の数式: メディア "bubble" を読み込み中…');
+
+    const pMissing = buildProgram([{ name: 'main', rows }], 'main', { space: true });
+    expect(pMissing.results.get('2')).toMatchObject({
+      status: 'error',
+      message: '"bubble" が定義されていません',
     });
   });
 });

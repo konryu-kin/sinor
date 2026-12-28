@@ -3,6 +3,7 @@
 
 import { useEffect, useRef, useState, type RefObject } from 'react';
 import type { Program } from '../engine/program';
+import type { SamplerBuffer } from '../engine/samplers';
 import type { SnapshotFn } from '../renderProtocol';
 import {
   cameraBasis,
@@ -99,7 +100,7 @@ export function SpaceCanvas({ program, t, view, dark, onViewChange, onErrors, sn
         const { scene } = buildScene(program, { range: snapRange, t: snapT, clip: view.clip });
         snapRenderer.setScene(scene);
         const snapTheme = opts.dark ? DARK : LIGHT;
-        snapRenderer.draw(view, snapTheme, !!opts.transparent, snapOv, snapT);
+        snapRenderer.draw(view, snapTheme, !!opts.transparent, snapOv, snapT, collectTextures(program));
         const out = document.createElement('canvas');
         out.width = off.width;
         out.height = off.height;
@@ -138,7 +139,7 @@ export function SpaceCanvas({ program, t, view, dark, onViewChange, onErrors, sn
     const r = renderer.current;
     if (!r) return;
     const t0 = performance.now();
-    r.draw(view, theme, false, override, t);
+    r.draw(view, theme, false, override, t, collectTextures(program));
     drawLabels(labelRef.current!, view, theme.text, override);
     const now = performance.now();
     if (now - lastDrawMsAt.current >= 500) {
@@ -459,6 +460,16 @@ function ViewGizmo({
       </svg>
     </div>
   );
+}
+
+function collectTextures(program: Program): Map<string, SamplerBuffer> | undefined {
+  if (program.externalSamplers.size === 0) return undefined;
+  const map = new Map<string, SamplerBuffer>();
+  for (const [id, s] of program.externalSamplers) {
+    const buf = s.getBuffer();
+    if (buf) map.set(id, buf);
+  }
+  return map.size > 0 ? map : undefined;
 }
 
 function rgb(hex: string): RGB {

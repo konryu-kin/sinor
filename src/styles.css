@@ -1856,6 +1856,29 @@ math-field:focus-within::part(virtual-keyboard-toggle) {
   min-width: 0;
 }
 
+.sp-slider-wrap.is-disabled {
+  opacity: 0.55;
+}
+
+.sp-slider-wrap.is-disabled .sp-range,
+.sp-slider-wrap.is-disabled .sp-num {
+  cursor: not-allowed;
+}
+
+.sp-disabled-input {
+  background: color-mix(in srgb, var(--strong) 4%, var(--panel));
+  cursor: not-allowed;
+}
+
+.sp-disabled-input .compact-math-ph {
+  position: static;
+  transform: none;
+  font-size: 11px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .sp-expr-col {
   display: flex;
   flex-direction: column;
@@ -1962,6 +1985,12 @@ math-field:focus-within::part(virtual-keyboard-toggle) {
   color: #fff;
 }
 
+.sp-expr-group {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
 .sp-expr-row {
   display: flex;
   align-items: center;
@@ -2041,6 +2070,10 @@ math-field:focus-within::part(virtual-keyboard-toggle) {
   font-size: 12px;
   color: var(--error);
   line-height: 1.35;
+}
+
+.sp-expr-err.sp-expr-loading {
+  color: var(--warn);
 }
 
 .sp-slider-label {
@@ -2545,6 +2578,14 @@ body.resizing-y * {
   background: color-mix(in srgb, var(--error) 16%, transparent);
   color: var(--error);
   font-size: 14px;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.expr-badge.warn {
+  background: color-mix(in srgb, var(--warn) 16%, transparent);
+  color: var(--warn);
+  font-size: 13px;
   font-weight: 700;
   line-height: 1;
 }

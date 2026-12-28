@@ -7,7 +7,7 @@
 
 import { fnKey, type Cond, type Node } from './ast';
 import { CONSTANTS } from './builtins';
-import { COMPLEX, findParam, findRecurrence, layout, paramsSize, PREV, slots, type Compiler, type Param, type Recurrence } from './compiler';
+import { COMPLEX, CompileError, findParam, findRecurrence, layout, paramsSize, PREV, slots, type Compiler, type Param, type Recurrence } from './compiler';
 import { extractCse, optimizeAst } from './optimize';
 import type { ColorSpace, ImplicitRel } from './program';
 import type { BlendMode, Style } from './style';
@@ -393,7 +393,9 @@ ${body}
   // 変数の定義を成分ごとの関数（複素数なら vec2 を返す関数1つ）にして、その呼び出しを返す
   private emitVar(name: string): GExpr {
     const id = 'v:' + name;
-    const body = this.c.vars.get(name)!.body;
+    const def = this.c.vars.get(name);
+    if (!def) throw new CompileError(`"${name}" が定義されていません`);
+    const body = def.body;
     const shape = this.c.shape(body) ?? 1;
     const complex = shape === COMPLEX;
     const fnames = Array.from({ length: complex ? 1 : shape }, (_, i) => this.name('v', `${name}#${i}`));
@@ -900,8 +902,11 @@ ${body}
           styleExpr.colorSpace === 'hsv'
             ? `p_hsv(fract(${vs[0]}), clamp(${vs[1]}, 0.0, 1.0), clamp(${vs[2]}, 0.0, 1.0))`
             : `clamp(vec3(${vs[0]}, ${vs[1]}, ${vs[2]}), 0.0, 1.0)`;
+        if (vs.length >= 4) {
+          opExpr = `clamp(isnan(${vs[3]}) ? ${opExpr} : ${vs[3]}, 0.0, 1.0)`;
+        }
       } else {
-        throw new GlslUnsupported('色の式には 1 成分または 3 成分が必要です');
+        throw new GlslUnsupported('色の式には 1 成分、3 成分、または 4 成分が必要です');
       }
       colExpr = `(any(isnan(${colExpr})) ? ${baseRgb} : ${colExpr})`;
     }
@@ -968,6 +973,8 @@ ${body}
     surfOpacityFn: string[];
   } {
     let surfColorFn = ['vec3 p_surfColor(vec3 mp) { return uColor; }'];
+    let surfOpacityFn = ['float p_surfOpacity(vec3 mp) { return uOpacity; }'];
+    let hasColorAlpha = false;
     if (styleExpr?.colorNode) {
       const optC = optimizeAst(styleExpr.colorNode, this.c.fns, this.c.vars);
       const vs = this.expr(optC, []);
@@ -980,8 +987,18 @@ ${body}
           styleExpr.colorSpace === 'hsv'
             ? `p_hsv(fract(${vs[0]}), clamp(${vs[1]}, 0.0, 1.0), clamp(${vs[2]}, 0.0, 1.0))`
             : `clamp(vec3(${vs[0]}, ${vs[1]}, ${vs[2]}), 0.0, 1.0)`;
+        if (vs.length >= 4) {
+          hasColorAlpha = true;
+          surfOpacityFn = [
+            'float p_surfOpacity(vec3 mp) {',
+            '  float x = mp.x; float y = mp.y; float z = mp.z;',
+            `  float a = clamp(${vs[3]}, 0.0, 1.0);`,
+            '  return isnan(a) ? uOpacity : a;',
+            '}',
+          ];
+        }
       } else {
-        throw new GlslUnsupported('色の式には 1 成分または 3 成分が必要です');
+        throw new GlslUnsupported('色の式には 1 成分、3 成分、または 4 成分が必要です');
       }
       surfColorFn = [
         'vec3 p_surfColor(vec3 mp) {',
@@ -991,8 +1008,7 @@ ${body}
         '}',
       ];
     }
-    let surfOpacityFn = ['float p_surfOpacity(vec3 mp) { return uOpacity; }'];
-    if (styleExpr?.opacityNode) {
+    if (!hasColorAlpha && styleExpr?.opacityNode) {
       const optO = optimizeAst(styleExpr.opacityNode, this.c.fns, this.c.vars);
       const opExpr = this.scalar(optO, []);
       surfOpacityFn = [
@@ -1031,9 +1047,6 @@ ${body}
     });
     this.cseVars.clear();
     const { surfColorFn, surfOpacityFn } = this.compile3dStyleFns(styleExpr);
-    if (this.samplers.length > 0) {
-      throw new GlslUnsupported('3D 陰関数の GPU 描画では外部メディア関数はまだ参照できません');
-    }
 
     const evalEqFn =
       eqExprs.length === 1
@@ -1309,11 +1322,13 @@ ${body}
       '  }',
       '  vec4 cp = uMVP * vec4(pHit, 1.0);',
       '  gl_FragDepth = (cp.z / cp.w) * 0.5 + 0.5;',
-      '  outColor = vec4(c, p_surfOpacity(pHit * uRange));',
+      '  float outA = p_surfOpacity(pHit * uRange);',
+      '  if (outA <= 0.004) discard;',
+      '  outColor = vec4(c, outA);',
       '}',
     ];
 
-    return [this.glslHeader(), uniforms3d, ...this.protos, ...this.defs, ...surfColorFn, ...surfOpacityFn, ...evalEqFn, ...evalInFn, ...gradFn, ...aoFn, ...main].join('\n');
+    return [this.glslHeader(), this.samplerHeader(), uniforms3d, ...this.protos, ...this.defs, ...surfColorFn, ...surfOpacityFn, ...evalEqFn, ...evalInFn, ...gradFn, ...aoFn, ...main].join('\n');
   }
 
   volume3dShader(node: Node, space: 'rgb' | 'hsv' | 'alpha'): string {
@@ -1330,7 +1345,6 @@ ${body}
     const vs = this.expr(roots[0], []);
     this.cseVars.clear();
     if (vs.complex) throw new GlslUnsupported('3D ボリュームでは実数の式のみ対応しています');
-    if (this.samplers.length > 0) throw new GlslUnsupported('3D ボリュームの GPU 描画では外部メディア関数はまだ参照できません');
 
     let sampleBody: string[];
     if (space === 'alpha') {
@@ -1414,12 +1428,11 @@ ${body}
       '}',
     ];
 
-    return [this.glslHeader(), uniforms3d, ...this.protos, ...this.defs, ...main].join('\n');
+    return [this.glslHeader(), this.samplerHeader(), uniforms3d, ...this.protos, ...this.defs, ...main].join('\n');
   }
 
   mesh3dShader(styleExpr: { colorNode?: Node; colorSpace?: 'rgb' | 'hsv'; opacityNode?: Node }): string {
     const { surfColorFn, surfOpacityFn } = this.compile3dStyleFns(styleExpr);
-    if (this.samplers.length > 0) throw new GlslUnsupported('3D 曲面スタイルでは外部メディア関数はまだ参照できません');
 
     const uniforms3d = [
       'in vec3 vPos;',
@@ -1464,11 +1477,13 @@ ${body}
       '    float line = 1.0 - min(min(d.x, d.y), 1.0);',
       '    c = mix(c, c * 0.55, line * 0.55);',
       '  }',
-      '  outColor = vec4(c, p_surfOpacity(vPos * uRange));',
+      '  float outA = p_surfOpacity(vPos * uRange);',
+      '  if (outA <= 0.004) discard;',
+      '  outColor = vec4(c, outA);',
       '}',
     ];
 
-    return [this.glslHeader(), uniforms3d, ...this.protos, ...this.defs, ...main].join('\n');
+    return [this.glslHeader(), this.samplerHeader(), uniforms3d, ...this.protos, ...this.defs, ...main].join('\n');
   }
 
   private cond(c: Cond, params: Param[]): string {

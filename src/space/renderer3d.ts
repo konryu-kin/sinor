@@ -1,6 +1,8 @@
 // photon3D の WebGL2 での描画。曲面（陰影と格子つき）、太さのある線、丸い点、箱と軸。
 // 図形（Scene）は変わったときだけ GPU に送り、カメラを回すときは行列だけ変えて描き直す。
 
+import { bindExternalSamplers, extractSamplerUniforms, type CachedTexture, type CompiledSamplers } from '../engine/gpu';
+import type { SamplerBuffer } from '../engine/samplers';
 import type { Material3D } from '../engine/style';
 import { eyeOf, invert4, type CameraOverride, type Mesh, tickStep, type Vec3, viewProjection, type View3D } from './geometry';
 
@@ -176,6 +178,11 @@ void main() {
   gl_FragDepth = texelFetch(uDepthTex, px, 0).r;
 }`;
 
+interface CachedProg3D {
+  prog: WebGLProgram;
+  samplers: CompiledSamplers;
+}
+
 interface GpuMesh {
   vao: WebGLVertexArrayObject;
   buffers: WebGLBuffer[];
@@ -184,6 +191,7 @@ interface GpuMesh {
   opacity: number;
   material: number;
   prog?: WebGLProgram;
+  samplers?: CompiledSamplers;
 }
 
 interface GpuLine extends GpuMesh {
@@ -201,10 +209,11 @@ export class SpaceRenderer {
   private sceneDepthTex: WebGLTexture | null = null;
   private sceneFboSize = { w: 0, h: 0 };
   private meshes: GpuMesh[] = [];
-  private implicits: { prog: WebGLProgram; color: RGB; opacity: number; material: number }[] = [];
-  private volumes: { prog: WebGLProgram; color: RGB; opacity: number }[] = [];
-  private implicitCache = new Map<string, WebGLProgram>();
-  private meshColorCache = new Map<string, WebGLProgram>();
+  private implicits: { prog: WebGLProgram; samplers: CompiledSamplers; color: RGB; opacity: number; material: number }[] = [];
+  private volumes: { prog: WebGLProgram; samplers: CompiledSamplers; color: RGB; opacity: number }[] = [];
+  private implicitCache = new Map<string, CachedProg3D>();
+  private meshColorCache = new Map<string, CachedProg3D>();
+  private texCache = new Map<string, CachedTexture>();
   private emptyVao: WebGLVertexArrayObject;
   private lines: GpuLine[] = [];
   private boxFrame: GpuLine[] = [];
@@ -241,17 +250,22 @@ export class SpaceRenderer {
       .filter((s) => s.mesh.indices.length > 0)
       .map((s) => {
         let prog = this.meshProg;
+        let samplers: CompiledSamplers | undefined;
         if (s.shader) {
           let mp = this.meshColorCache.get(s.shader);
           if (!mp) {
             try {
-              mp = program(gl, MESH_VS, s.shader);
+              const p = program(gl, MESH_VS, s.shader);
+              mp = { prog: p, samplers: extractSamplerUniforms(gl, p, s.shader) };
               this.meshColorCache.set(s.shader, mp);
             } catch (e) {
               console.warn('3D mesh shader compile failed:', e);
             }
           }
-          if (mp) prog = mp;
+          if (mp) {
+            prog = mp.prog;
+            samplers = mp.samplers;
+          }
         }
         const vao = gl.createVertexArray()!;
         gl.bindVertexArray(vao);
@@ -272,35 +286,44 @@ export class SpaceRenderer {
           opacity: s.opacity,
           material: MAT_ID[s.material ?? 'standard'],
           prog,
+          samplers,
         };
       });
     this.implicits = [];
     for (const imp of scene.implicits ?? []) {
-      let prog = this.implicitCache.get(imp.shader);
-      if (!prog) {
+      let entry = this.implicitCache.get(imp.shader);
+      if (!entry) {
         try {
-          prog = program(gl, FULLSCREEN_VS, imp.shader);
-          this.implicitCache.set(imp.shader, prog);
+          const p = program(gl, FULLSCREEN_VS, imp.shader);
+          entry = { prog: p, samplers: extractSamplerUniforms(gl, p, imp.shader) };
+          this.implicitCache.set(imp.shader, entry);
         } catch (e) {
           console.warn('3D implicit shader compile failed:', e);
           continue;
         }
       }
-      this.implicits.push({ prog, color: imp.color, opacity: imp.opacity, material: MAT_ID[imp.material ?? 'standard'] });
+      this.implicits.push({
+        prog: entry.prog,
+        samplers: entry.samplers,
+        color: imp.color,
+        opacity: imp.opacity,
+        material: MAT_ID[imp.material ?? 'standard'],
+      });
     }
     this.volumes = [];
     for (const vol of scene.volumes ?? []) {
-      let prog = this.implicitCache.get(vol.shader);
-      if (!prog) {
+      let entry = this.implicitCache.get(vol.shader);
+      if (!entry) {
         try {
-          prog = program(gl, FULLSCREEN_VS, vol.shader);
-          this.implicitCache.set(vol.shader, prog);
+          const p = program(gl, FULLSCREEN_VS, vol.shader);
+          entry = { prog: p, samplers: extractSamplerUniforms(gl, p, vol.shader) };
+          this.implicitCache.set(vol.shader, entry);
         } catch (e) {
           console.warn('3D volume shader compile failed:', e);
           continue;
         }
       }
-      this.volumes.push({ prog, color: vol.color, opacity: vol.opacity });
+      this.volumes.push({ prog: entry.prog, samplers: entry.samplers, color: vol.color, opacity: vol.opacity });
     }
     this.lines = scene.lines.map((l) => this.uploadLine(l.points, l.color, l.width, l.opacity)).filter((l) => l.count > 0);
     this.points = [
@@ -382,7 +405,7 @@ export class SpaceRenderer {
     this.sceneFboSize = { w: 0, h: 0 };
   }
 
-  draw(view: View3D, theme: Theme, transparent = false, override?: CameraOverride, t = 0) {
+  draw(view: View3D, theme: Theme, transparent = false, override?: CameraOverride, t = 0, textures?: Map<string, SamplerBuffer>) {
     const gl = this.gl;
     const { width: w, height: h } = this.canvas;
     const useDepthFbo = this.volumes.length > 0 && this.ensureSceneFbo(w, h);
@@ -428,6 +451,7 @@ export class SpaceRenderer {
         gl.uniform1i(loc(gl, imp.prog, 'uMaterial'), imp.material);
         gl.uniform1f(loc(gl, imp.prog, 'uAO'), aoFlag);
         gl.uniform1f(loc(gl, imp.prog, 'uShadows'), shadowFlag);
+        if (imp.samplers.ids.length > 0) bindExternalSamplers(gl, this.texCache, imp.samplers, textures);
         gl.drawArrays(gl.TRIANGLES, 0, 3);
       }
     };
@@ -448,6 +472,7 @@ export class SpaceRenderer {
         gl.uniform3fv(loc(gl, mp, 'uColor'), m.color);
         gl.uniform1f(loc(gl, mp, 'uOpacity'), m.opacity);
         gl.uniform1i(loc(gl, mp, 'uMaterial'), m.material);
+        if (m.samplers && m.samplers.ids.length > 0) bindExternalSamplers(gl, this.texCache, m.samplers, textures);
         gl.bindVertexArray(m.vao);
         gl.drawElements(gl.TRIANGLES, m.count, gl.UNSIGNED_INT, 0);
       }
@@ -518,7 +543,7 @@ export class SpaceRenderer {
 
       gl.depthMask(false);
       gl.disable(gl.DEPTH_TEST);
-      gl.activeTexture(gl.TEXTURE0);
+      gl.activeTexture(gl.TEXTURE8);
       gl.bindTexture(gl.TEXTURE_2D, this.sceneDepthTex);
       gl.bindVertexArray(this.emptyVao);
       for (const vol of this.volumes) {
@@ -530,10 +555,13 @@ export class SpaceRenderer {
         gl.uniform3fv(loc(gl, vol.prog, 'uColor'), vol.color);
         gl.uniform1f(loc(gl, vol.prog, 'uOpacity'), vol.opacity);
         gl.uniform1f(loc(gl, vol.prog, 'uClip'), clipFlag);
-        gl.uniform1i(loc(gl, vol.prog, 'uDepthTex'), 0);
+        gl.uniform1i(loc(gl, vol.prog, 'uDepthTex'), 8);
+        if (vol.samplers.ids.length > 0) bindExternalSamplers(gl, this.texCache, vol.samplers, textures);
         gl.drawArrays(gl.TRIANGLES, 0, 3);
       }
+      gl.activeTexture(gl.TEXTURE8);
       gl.bindTexture(gl.TEXTURE_2D, null);
+      gl.activeTexture(gl.TEXTURE0);
       gl.enable(gl.DEPTH_TEST);
       drawMeshes(true);
       drawImplicits(true);
@@ -550,10 +578,12 @@ export class SpaceRenderer {
     this.releaseSceneFbo();
     this.gl.deleteProgram(this.blitProg);
     this.release([...this.meshes, ...this.lines, ...this.points, ...this.boxFrame, ...this.axesFrame]);
-    for (const p of this.implicitCache.values()) this.gl.deleteProgram(p);
+    for (const p of this.implicitCache.values()) this.gl.deleteProgram(p.prog);
     this.implicitCache.clear();
-    for (const p of this.meshColorCache.values()) this.gl.deleteProgram(p);
+    for (const p of this.meshColorCache.values()) this.gl.deleteProgram(p.prog);
     this.meshColorCache.clear();
+    for (const c of this.texCache.values()) this.gl.deleteTexture(c.tex);
+    this.texCache.clear();
     this.gl.deleteVertexArray(this.emptyVao);
     this.meshes = [];
     this.implicits = [];

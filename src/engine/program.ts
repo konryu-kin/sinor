@@ -389,6 +389,8 @@ export interface BuildOptions {
   space?: boolean;
   // メディア等の外部サンプラー（name -> ExternalSampler）
   samplers?: Map<string, ExternalSampler>;
+  // まだ読み込み・デコード中のメディア関数名（未定義エラーの代わりに読み込み中と表示する）
+  pendingMedia?: ReadonlySet<string>;
   // 出力インポートの循環検出用（内部利用）
   _renderStack?: Set<string>;
 }
@@ -446,6 +448,8 @@ export interface Program {
   externalSamplers: Map<string, ExternalSampler>;
   // スタイルパネルの数式で起きたコンパイルエラー（行 ID -> メッセージ）
   styleErrors: Map<string, string>;
+  // 読み込み・デコード中のメディア関数名
+  pendingMedia?: ReadonlySet<string>;
   // export 欄で紐付けた外部パラメータ評価関数（カメラ位置・注視点・表示範囲など）
   exportFns: Map<ExportTarget, Evaluator[]>;
   exportErrors: Map<ExportTarget, string>;
@@ -500,6 +504,7 @@ export function buildProgram(sourceFiles: SourceFile[], activeName: string, opti
     tabDeps: [],
     externalSamplers: new Map(),
     styleErrors: new Map(),
+    pendingMedia: options.pendingMedia,
     exportFns: new Map(),
     exportErrors: new Map(),
     exportCandidates: [],
@@ -671,6 +676,11 @@ export function buildProgram(sourceFiles: SourceFile[], activeName: string, opti
         });
       }
       if (sampler.name.length >= 2) words.add(sampler.name);
+    }
+  }
+  if (options.pendingMedia) {
+    for (const name of options.pendingMedia) {
+      if (name.length >= 2) words.add(name);
     }
   }
   for (const v of vars.keys()) {
@@ -920,9 +930,11 @@ export function buildProgram(sourceFiles: SourceFile[], activeName: string, opti
           options,
         });
     } catch (e) {
+      const msg = errorMessage(e);
+      const loadingMsg = pendingMediaMessage(msg, options.pendingMedia);
       results.set(p.row.id, {
-        status: e instanceof Unsupported ? 'unsupported' : 'error',
-        message: errorMessage(e),
+        status: loadingMsg || e instanceof Unsupported ? 'unsupported' : 'error',
+        message: loadingMsg ?? msg,
       });
     }
   }
@@ -967,6 +979,15 @@ function evaluate(c: Compiled): Value {
   }
   const vs = c.fns.map((f) => f(NaN, NaN, []));
   return vs.length === 1 ? vs[0] : vs;
+}
+
+function pendingMediaMessage(msg: string, pendingMedia?: ReadonlySet<string>, label?: string): string | null {
+  if (!pendingMedia || pendingMedia.size === 0) return null;
+  const m = /^"([^"]+)" が定義されていません$/.exec(msg);
+  if (m && pendingMedia.has(m[1])) {
+    return `${label ? `${label}の数式: ` : ''}メディア "${m[1]}" を読み込み中…`;
+  }
+  return null;
 }
 
 function errorMessage(e: unknown): string {
@@ -2428,14 +2449,16 @@ function compileStyleExprs(
     return { fn: fast?.[0] ?? compiled.fns[0], node, needsGlsl: needsGlsl(deps) };
   };
 
+  let currentLabel = '';
   try {
     if (colorRaw) {
+      currentLabel = '色';
       const { node, deps } = parseExpr(colorRaw, '色');
       const ng = needsGlsl(deps);
       markCoords(deps);
       const compiled = c.compile(node, styleParams);
-      if (compiled.pair || (compiled.fns.length !== 1 && compiled.fns.length !== 3)) {
-        throw new CompileError('色の数式は (r, g, b) の 3 成分または 1 成分にしてください');
+      if (compiled.pair || (compiled.fns.length !== 1 && compiled.fns.length !== 3 && compiled.fns.length !== 4)) {
+        throw new CompileError('色の数式は 1 成分、3 成分 (r, g, b)、または 4 成分 (r, g, b, a) にしてください');
       }
       const fast = !row.hidden ? compileFast(c, node, styleParams) : null;
       out.color = fast ?? compiled.fns;
@@ -2443,22 +2466,26 @@ function compileStyleExprs(
       if (ng) out.colorNode = node;
       hasAny = true;
     }
+    currentLabel = '太さ';
     const w = compileScalarStyle(widthRaw, '太さ');
     if (w) {
       out.width = w.fn;
       hasAny = true;
     }
+    currentLabel = '点の大きさ';
     const ps = compileScalarStyle(pointSizeRaw, '点の大きさ');
     if (ps) {
       out.pointSize = ps.fn;
       hasAny = true;
     }
+    currentLabel = '不透明度';
     const op = compileScalarStyle(opacityRaw, '不透明度');
     if (op) {
       out.opacity = op.fn;
       if (op.needsGlsl) out.opacityNode = op.node;
       hasAny = true;
     }
+    currentLabel = '塗りの濃さ';
     const fo = compileScalarStyle(fillOpacityRaw, '塗りの濃さ');
     if (fo) {
       out.fillOpacity = fo.fn;
@@ -2467,7 +2494,8 @@ function compileStyleExprs(
     }
   } catch (e) {
     if (!program.styleErrors.has(row.id)) {
-      program.styleErrors.set(row.id, errorMessage(e));
+      const msg = errorMessage(e);
+      program.styleErrors.set(row.id, pendingMediaMessage(msg, program.pendingMedia, currentLabel) ?? msg);
     }
     return undefined;
   }
@@ -2827,12 +2855,12 @@ function compileRow3d(
             ? [{ id: 'volume-alpha', label: '色+密度' }]
             : shape3 === 4
               ? [
-                  { id: 'volume-rgb', label: '色+密度 (RGBA)' },
-                  { id: 'volume-hsv', label: '色+密度 (HSVA)' },
+                  { id: 'volume-rgb', label: '色+密度: (R, G, B, A)' },
+                  { id: 'volume-hsv', label: '色+密度: (H, S, V, A)' },
                 ]
               : [
-                  { id: 'volume-rgb', label: '色+密度 (RGB)' },
-                  { id: 'volume-hsv', label: '色+密度 (HSV)' },
+                  { id: 'volume-rgb', label: '色+密度: (R, G, B)' },
+                  { id: 'volume-hsv', label: '色+密度: (H, S, V)' },
                 ];
         const chosen: ResolvedInterpret =
           row.interpret && row.interpret !== 'auto' && opts3.some((o) => o.id === row.interpret)
@@ -3029,6 +3057,7 @@ export function evalPlotStyle(
   const sf = plot.styleFns;
   if (!sf) return { rgb, width, pointSize, opacity, fillOpacity };
 
+  const hasColorAlpha = !!sf.color && sf.color.length >= 4;
   if (sf.color) {
     if (sf.color.length === 1) {
       const v = sf.color[0](x, y, args);
@@ -3046,6 +3075,10 @@ export function evalPlotStyle(
             ? hsvToRgbTuple(c0, c1, c2)
             : [Math.min(1, Math.max(0, c0)), Math.min(1, Math.max(0, c1)), Math.min(1, Math.max(0, c2))];
       }
+      if (hasColorAlpha) {
+        const a = sf.color[3](x, y, args);
+        if (Number.isFinite(a)) opacity = Math.min(1, Math.max(0, a));
+      }
     }
   }
   if (sf.width) {
@@ -3056,7 +3089,7 @@ export function evalPlotStyle(
     const v = sf.pointSize(x, y, args);
     if (Number.isFinite(v)) pointSize = Math.min(200, Math.max(0, v));
   }
-  if (sf.opacity) {
+  if (!hasColorAlpha && sf.opacity) {
     const v = sf.opacity(x, y, args);
     if (Number.isFinite(v)) opacity = Math.min(1, Math.max(0, v));
   }

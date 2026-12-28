@@ -88,6 +88,9 @@ export function App() {
   const [tEnd, setTEnd] = useState<TimeEndMode>(initial.tEnd);
   const [media, setMedia] = useState<MediaAsset[]>(() => initial.media ?? []);
   const [mediaEntries, setMediaEntries] = useState<DecodedMediaEntry[]>([]);
+  const [loadingMediaIds, setLoadingMediaIds] = useState<Set<string>>(
+    () => new Set((initial.media ?? []).map((m) => m.id)),
+  );
   const mediaBlobsRef = useRef<Map<string, Uint8Array>>(new Map());
   // 起動時に IndexedDB から保存済みメディアのバイナリを読み出してデコードする
   useEffect(() => {
@@ -97,14 +100,23 @@ export function App() {
     (async () => {
       const decoded: DecodedMediaEntry[] = [];
       for (const a of assets) {
-        const bytes = await loadMediaBlob(a.id);
-        if (!bytes || cancelled) continue;
-        mediaBlobsRef.current.set(a.id, bytes);
         try {
+          const bytes = await loadMediaBlob(a.id);
+          if (!bytes || cancelled) continue;
+          mediaBlobsRef.current.set(a.id, bytes);
           const { entries } = await decodeMediaAsset(a, bytes);
           decoded.push(...entries);
         } catch {
           // 壊れたメディアは無視
+        } finally {
+          if (!cancelled) {
+            setLoadingMediaIds((prev) => {
+              if (!prev.has(a.id)) return prev;
+              const next = new Set(prev);
+              next.delete(a.id);
+              return next;
+            });
+          }
         }
       }
       if (!cancelled && decoded.length > 0) setMediaEntries(decoded);
@@ -217,9 +229,19 @@ export function App() {
     [shownFiles, shownActive, maxDepth, tolerance, activeFile.dim],
   );
   const mediaSamplers = useMemo(() => (mediaEntries.length > 0 ? entriesToSamplers(mediaEntries) : undefined), [mediaEntries]);
+  const pendingMedia = useMemo(() => {
+    if (loadingMediaIds.size === 0) return undefined;
+    const names = new Set<string>();
+    for (const m of media) {
+      if (!loadingMediaIds.has(m.id)) continue;
+      names.add(m.name);
+      if (m.kind === 'audio') names.add(`${m.name}Spec`);
+    }
+    return names.size > 0 ? names : undefined;
+  }, [media, loadingMediaIds]);
   const program = useMemo(
-    () => buildProgram(source.files, source.active, { ...source.options, samplers: mediaSamplers }),
-    [source, mediaSamplers],
+    () => buildProgram(source.files, source.active, { ...source.options, samplers: mediaSamplers, pendingMedia }),
+    [source, mediaSamplers, pendingMedia],
   );
   const programRef = useRef(program);
   programRef.current = program;
@@ -996,6 +1018,7 @@ export function App() {
       setTMax(p.tMax);
       setTEnd(p.tEnd);
       setMedia(p.media ?? []);
+      setLoadingMediaIds(new Set((p.media ?? []).map((m) => m.id)));
       setTime(0);
       setShowPrelude(p.active === PRELUDE);
       setTimelapse(null);
@@ -1017,6 +1040,7 @@ export function App() {
         }
       }
       setMediaEntries(decoded);
+      setLoadingMediaIds(new Set());
     } catch (e) {
       alert(`読み込めませんでした: ${e instanceof Error ? e.message : e}`);
     }

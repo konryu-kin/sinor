@@ -32,10 +32,141 @@ interface CompiledProgram {
   texLocs: { tex: WebGLUniformLocation | null; bounds: WebGLUniformLocation | null; time: WebGLUniformLocation | null }[];
 }
 
-interface CachedTexture {
+export interface SamplerTexLoc {
+  tex: WebGLUniformLocation | null;
+  bounds: WebGLUniformLocation | null;
+  time: WebGLUniformLocation | null;
+}
+
+export interface CompiledSamplers {
+  ids: string[];
+  locs: SamplerTexLoc[];
+}
+
+export function extractSamplerUniforms(gl: WebGL2RenderingContext, prog: WebGLProgram, source: string): CompiledSamplers {
+  const m = /^\/\/ @samplers (.+)$/m.exec(source);
+  const ids = m ? m[1].split(',').filter(Boolean) : [];
+  const locs = ids.map((_, i) => ({
+    tex: gl.getUniformLocation(prog, `u_tex_${i}`),
+    bounds: gl.getUniformLocation(prog, `u_tex_b_${i}`),
+    time: gl.getUniformLocation(prog, `u_tex_t_${i}`),
+  }));
+  return { ids, locs };
+}
+
+export function bindExternalSamplers(
+  gl: WebGL2RenderingContext,
+  cache: Map<string, CachedTexture>,
+  samplers: CompiledSamplers,
+  textures?: Map<string, SamplerBuffer>,
+): void {
+  for (let i = 0; i < samplers.ids.length; i++) {
+    const id = samplers.ids[i];
+    const loc = samplers.locs[i];
+    const buf = textures?.get(id);
+    const is3d = loc.time !== null || buf?.kind === 'video3d';
+    const { tex, target, bounds, timeInfo } = uploadSamplerTexture(gl, cache, id, buf, is3d);
+    gl.activeTexture(gl.TEXTURE0 + i);
+    gl.bindTexture(target, tex);
+    if (loc.tex) gl.uniform1i(loc.tex, i);
+    if (loc.bounds) gl.uniform4f(loc.bounds, bounds[0], bounds[1], bounds[2], bounds[3]);
+    if (loc.time) gl.uniform2f(loc.time, timeInfo[0], timeInfo[1]);
+  }
+}
+
+export interface CachedTexture {
   tex: WebGLTexture;
   target: number; // gl.TEXTURE_2D or gl.TEXTURE_2D_ARRAY
   version: number;
+}
+
+function uploadSamplerTexture(
+  gl: WebGL2RenderingContext,
+  texCache: Map<string, CachedTexture>,
+  id: string,
+  buf: SamplerBuffer | undefined,
+  is3d: boolean,
+): { tex: WebGLTexture; target: number; bounds: [number, number, number, number]; timeInfo: [number, number] } {
+  const target = is3d ? gl.TEXTURE_2D_ARRAY : gl.TEXTURE_2D;
+  let cached = texCache.get(id);
+  if (cached && cached.target !== target) {
+    gl.deleteTexture(cached.tex);
+    texCache.delete(id);
+    cached = undefined;
+  }
+  if (!cached) {
+    const tex = gl.createTexture()!;
+    gl.bindTexture(target, tex);
+    gl.texParameteri(target, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(target, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(target, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(target, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    if (is3d) {
+      gl.texImage3D(gl.TEXTURE_2D_ARRAY, 0, gl.RGBA, 1, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([0, 0, 0, 0]));
+    } else {
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([0, 0, 0, 0]));
+    }
+    cached = { tex, target, version: -1 };
+    texCache.set(id, cached);
+  }
+  if (!buf) return { tex: cached.tex, target, bounds: [0, 0, 0, 0], timeInfo: [0, 0] };
+
+  gl.bindTexture(target, cached.tex);
+  if (buf.kind === 'rgba2d') {
+    if (cached.version !== buf.version && buf.width > 0 && buf.height > 0) {
+      gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, buf.width, buf.height, 0, gl.RGBA, gl.UNSIGNED_BYTE, buf.data);
+      cached.version = buf.version;
+    }
+    const invW = buf.xMax !== buf.xMin ? 1 / (buf.xMax - buf.xMin) : 0;
+    const invH = buf.yMax !== buf.yMin ? 1 / (buf.yMax - buf.yMin) : 0;
+    return { tex: cached.tex, target, bounds: [buf.xMin, buf.yMin, invW, invH], timeInfo: [0, 0] };
+  }
+  if (buf.kind === 'video3d') {
+    const n = buf.frames.length;
+    if (cached.version !== buf.version && n > 0 && buf.width > 0 && buf.height > 0) {
+      const frameBytes = buf.width * buf.height * 4;
+      const packed = new Uint8Array(frameBytes * n);
+      for (let k = 0; k < n; k++) packed.set(buf.frames[k], k * frameBytes);
+      gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
+      gl.texImage3D(gl.TEXTURE_2D_ARRAY, 0, gl.RGBA, buf.width, buf.height, n, 0, gl.RGBA, gl.UNSIGNED_BYTE, packed);
+      cached.version = buf.version;
+    }
+    const invW = buf.xMax !== buf.xMin ? 1 / (buf.xMax - buf.xMin) : 0;
+    const invH = buf.yMax !== buf.yMin ? 1 / (buf.yMax - buf.yMin) : 0;
+    return { tex: cached.tex, target, bounds: [buf.xMin, buf.yMin, invW, invH], timeInfo: [buf.duration, n] };
+  }
+  if (buf.kind === 'wave1d') {
+    if (cached.version !== buf.version && buf.samples.length > 0) {
+      const w = Math.min(buf.samples.length, 4096);
+      const rgba = new Uint8Array(w * 4);
+      for (let i = 0; i < w; i++) {
+        const idx = Math.min(buf.samples.length - 1, Math.round((i / Math.max(1, w - 1)) * (buf.samples.length - 1)));
+        const v = Math.max(0, Math.min(255, Math.round((buf.samples[idx] * 0.5 + 0.5) * 255)));
+        rgba[i * 4] = v;
+        rgba[i * 4 + 3] = 255;
+      }
+      gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, w, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, rgba);
+      cached.version = buf.version;
+    }
+    return { tex: cached.tex, target, bounds: [buf.duration, 0, 0, 0], timeInfo: [0, 0] };
+  }
+  // spec2d: frames (u) x bins (v) -> width = frames, height = bins（R8 テクスチャで省メモリ化）
+  if (cached.version !== buf.version && buf.frames > 0 && buf.bins > 0) {
+    const r8 = new Uint8Array(buf.frames * buf.bins);
+    for (let fIdx = 0; fIdx < buf.frames; fIdx++) {
+      const srcRow = fIdx * buf.bins;
+      for (let b = 0; b < buf.bins; b++) {
+        r8[b * buf.frames + fIdx] = buf.data[srcRow + b];
+      }
+    }
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8, buf.frames, buf.bins, 0, gl.RED, gl.UNSIGNED_BYTE, r8);
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
+    cached.version = buf.version;
+  }
+  return { tex: cached.tex, target, bounds: [buf.duration, buf.nyquist, 0, 0], timeInfo: [0, 0] };
 }
 
 export class ShaderRenderer {
@@ -100,7 +231,7 @@ export class ShaderRenderer {
       const loc = entry.texLocs[i];
       const buf = f.textures?.get(id);
       const is3d = loc.time !== null || buf?.kind === 'video3d';
-      const { tex, target, bounds, timeInfo } = this.bindTexture(id, buf, is3d);
+      const { tex, target, bounds, timeInfo } = uploadSamplerTexture(gl, this.texCache, id, buf, is3d);
       gl.activeTexture(gl.TEXTURE0 + i);
       gl.bindTexture(target, tex);
       if (loc.tex) gl.uniform1i(loc.tex, i);
@@ -109,94 +240,6 @@ export class ShaderRenderer {
     }
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
     return this.canvas;
-  }
-
-  private bindTexture(
-    id: string,
-    buf: SamplerBuffer | undefined,
-    is3d: boolean,
-  ): { tex: WebGLTexture; target: number; bounds: [number, number, number, number]; timeInfo: [number, number] } {
-    const gl = this.gl!;
-    const target = is3d ? gl.TEXTURE_2D_ARRAY : gl.TEXTURE_2D;
-    let cached = this.texCache.get(id);
-    if (cached && cached.target !== target) {
-      gl.deleteTexture(cached.tex);
-      this.texCache.delete(id);
-      cached = undefined;
-    }
-    if (!cached) {
-      const tex = gl.createTexture()!;
-      gl.bindTexture(target, tex);
-      gl.texParameteri(target, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
-      gl.texParameteri(target, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-      gl.texParameteri(target, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-      gl.texParameteri(target, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-      if (is3d) {
-        gl.texImage3D(gl.TEXTURE_2D_ARRAY, 0, gl.RGBA, 1, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([0, 0, 0, 0]));
-      } else {
-        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([0, 0, 0, 0]));
-      }
-      cached = { tex, target, version: -1 };
-      this.texCache.set(id, cached);
-    }
-    if (!buf) return { tex: cached.tex, target, bounds: [0, 0, 0, 0], timeInfo: [0, 0] };
-
-    gl.bindTexture(target, cached.tex);
-    if (buf.kind === 'rgba2d') {
-      if (cached.version !== buf.version && buf.width > 0 && buf.height > 0) {
-        gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
-        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, buf.width, buf.height, 0, gl.RGBA, gl.UNSIGNED_BYTE, buf.data);
-        cached.version = buf.version;
-      }
-      const invW = buf.xMax !== buf.xMin ? 1 / (buf.xMax - buf.xMin) : 0;
-      const invH = buf.yMax !== buf.yMin ? 1 / (buf.yMax - buf.yMin) : 0;
-      return { tex: cached.tex, target, bounds: [buf.xMin, buf.yMin, invW, invH], timeInfo: [0, 0] };
-    }
-    if (buf.kind === 'video3d') {
-      const n = buf.frames.length;
-      if (cached.version !== buf.version && n > 0 && buf.width > 0 && buf.height > 0) {
-        const frameBytes = buf.width * buf.height * 4;
-        const packed = new Uint8Array(frameBytes * n);
-        for (let k = 0; k < n; k++) packed.set(buf.frames[k], k * frameBytes);
-        gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
-        gl.texImage3D(gl.TEXTURE_2D_ARRAY, 0, gl.RGBA, buf.width, buf.height, n, 0, gl.RGBA, gl.UNSIGNED_BYTE, packed);
-        cached.version = buf.version;
-      }
-      const invW = buf.xMax !== buf.xMin ? 1 / (buf.xMax - buf.xMin) : 0;
-      const invH = buf.yMax !== buf.yMin ? 1 / (buf.yMax - buf.yMin) : 0;
-      return { tex: cached.tex, target, bounds: [buf.xMin, buf.yMin, invW, invH], timeInfo: [buf.duration, n] };
-    }
-    if (buf.kind === 'wave1d') {
-      if (cached.version !== buf.version && buf.samples.length > 0) {
-        const w = Math.min(buf.samples.length, 4096);
-        const rgba = new Uint8Array(w * 4);
-        for (let i = 0; i < w; i++) {
-          const idx = Math.min(buf.samples.length - 1, Math.round((i / Math.max(1, w - 1)) * (buf.samples.length - 1)));
-          const v = Math.max(0, Math.min(255, Math.round((buf.samples[idx] * 0.5 + 0.5) * 255)));
-          rgba[i * 4] = v;
-          rgba[i * 4 + 3] = 255;
-        }
-        gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
-        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, w, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, rgba);
-        cached.version = buf.version;
-      }
-      return { tex: cached.tex, target, bounds: [buf.duration, 0, 0, 0], timeInfo: [0, 0] };
-    }
-    // spec2d: frames (u) x bins (v) -> width = frames, height = bins（R8 テクスチャで省メモリ化）
-    if (cached.version !== buf.version && buf.frames > 0 && buf.bins > 0) {
-      const r8 = new Uint8Array(buf.frames * buf.bins);
-      for (let fIdx = 0; fIdx < buf.frames; fIdx++) {
-        const srcRow = fIdx * buf.bins;
-        for (let b = 0; b < buf.bins; b++) {
-          r8[b * buf.frames + fIdx] = buf.data[srcRow + b];
-        }
-      }
-      gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
-      gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8, buf.frames, buf.bins, 0, gl.RED, gl.UNSIGNED_BYTE, r8);
-      gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
-      cached.version = buf.version;
-    }
-    return { tex: cached.tex, target, bounds: [buf.duration, buf.nyquist, 0, 0], timeInfo: [0, 0] };
   }
 
   private compile(source: string): CompiledProgram {

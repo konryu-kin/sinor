@@ -72,9 +72,13 @@ export function ExpressionList(props: Props) {
   for (const f of folders) if (f) counts.set(f.id, (counts.get(f.id) ?? 0) + 1);
   const hasFolders = props.rows.some((r) => r.kind === 'folder');
   const allCollapsed = hasFolders && props.rows.filter((r) => r.kind === 'folder').every((r) => r.collapsed);
-  // エラーまたは警告のある行
+  const isLoadingMsg = (msg?: string) => !!msg && msg.includes('を読み込み中…');
+  // エラーまたは警告のある行（メディア読み込み中は除く）
   const errorIds = props.rows
-    .filter((r) => props.results.get(r.id)?.status === 'error' || props.warnings.has(r.id))
+    .filter((r) => {
+      const w = props.warnings.get(r.id);
+      return props.results.get(r.id)?.status === 'error' || (!!w && !isLoadingMsg(w));
+    })
     .map((r) => r.id);
   // 検索一致行（定義行を優先）
   const trimmedQuery = query.trim();
@@ -370,7 +374,7 @@ export function ExpressionList(props: Props) {
         const warning = props.warnings.get(row.id);
         const visual: RowVisual | undefined =
           result && (result.status === 'plot' || result.status === 'definition') ? result.visual : undefined;
-        const canStyle = !props.readOnly && !row.kind && !!visual && visual !== 'tone';
+        const canStyle = !props.readOnly && !row.kind && ((!!visual && visual !== 'tone') || !!row.style || !!warning);
         const isDragging = dragId === row.id;
         const dropClass = dropAt?.id === row.id ? (dropAt.pos === 'before' ? 'drop-before' : 'drop-after') : '';
         const cls = [
@@ -731,7 +735,7 @@ function ResultLine({
   readOnly?: boolean;
   onInterpretChange?: (interpret: RowInterpret) => void;
 }) {
-  if (warning) return <div className="expr-note error">{warning}</div>;
+  if (warning) return <div className={'expr-note ' + (warning.includes('を読み込み中…') ? 'warn' : 'error')}>{warning}</div>;
   if (!result || result.status === 'empty') return null;
   switch (result.status) {
     case 'error':
@@ -854,14 +858,57 @@ function RowBadge(p: {
   };
   useEffect(() => clearPress, []);
 
-  const isError = !!warning || result?.status === 'error';
+  const isLoadingWarn = !!warning && warning.includes('を読み込み中…') && result?.status !== 'error';
+  const isError = (!!warning && !isLoadingWarn) || result?.status === 'error';
   const hidden = !!row.hidden || !!folderHidden;
   const style = resolveStyle(row.style);
 
-  if (isError) {
+  if (isError || isLoadingWarn) {
+    const errMsg = warning ?? (result?.status === 'error' ? result.message : '');
+    const cls = isLoadingWarn ? 'warn' : 'error';
+    const glyph = isLoadingWarn ? '…' : '!';
+    if (onOpenStyle) {
+      return (
+        <button
+          type="button"
+          className={`expr-badge ${cls} interactive`}
+          style={{ '--c': `var(--${cls})` } as React.CSSProperties}
+          title={errMsg ? `${errMsg}（クリック・右クリックでスタイル）` : 'スタイルを開く'}
+          aria-label={errMsg ? `${isLoadingWarn ? '読み込み中' : 'エラー'}: ${errMsg}（スタイルを開く）` : 'スタイルを開く'}
+          disabled={readOnly}
+          onClick={() => {
+            if (longPressed.current) {
+              longPressed.current = false;
+              return;
+            }
+            onOpenStyle();
+          }}
+          onContextMenu={(e) => {
+            e.preventDefault();
+            clearPress();
+            onOpenStyle();
+          }}
+          onPointerDown={(e) => {
+            if (e.button !== 0) return;
+            longPressed.current = false;
+            clearPress();
+            pressTimer.current = window.setTimeout(() => {
+              pressTimer.current = null;
+              longPressed.current = true;
+              onOpenStyle();
+            }, 400);
+          }}
+          onPointerUp={clearPress}
+          onPointerLeave={clearPress}
+          onPointerCancel={clearPress}
+        >
+          {glyph}
+        </button>
+      );
+    }
     return (
-      <span className="expr-badge error" title={warning ?? (result?.status === 'error' ? result.message : '')} aria-label="エラー">
-        !
+      <span className={`expr-badge ${cls}`} title={errMsg} aria-label={isLoadingWarn ? '読み込み中' : 'エラー'}>
+        {glyph}
       </span>
     );
   }
