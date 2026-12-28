@@ -2668,7 +2668,7 @@ function compileRow3d(
         push({ ...base(12), kind: 'implicit3d', shader, hasEq }, deps);
         return {
           kind: 'plot',
-          message: hasEq ? '陰関数曲面（GPU）' : '3次元不等式（GPU）',
+          message: hasEq ? '陰関数曲面' : '3次元不等式',
           visual: hasEq ? 'surface' : 'solid',
         };
       } catch (e) {

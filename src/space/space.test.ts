@@ -42,7 +42,7 @@ describe('3次元のプログラム', () => {
 
   it('z は予約されていて定義できない。陰関数・不等式は 3D GPU 描画になる', () => {
     expect(last(build3d('z=3'), 1).status).toBe('plot');
-    expect(last(build3d('x^{2}+y^{2}=1'), 1)).toMatchObject({ status: 'plot', message: '陰関数曲面（GPU）', visual: 'surface' });
+    expect(last(build3d('x^{2}+y^{2}=1'), 1)).toMatchObject({ status: 'plot', message: '陰関数曲面', visual: 'surface' });
     // 2次元では z は普通の名前
     const p2 = buildProgram([{ name: 'main', rows: rows('z=3', 'z+1') }], 'main');
     expect(p2.results.get('1')).toMatchObject({ status: 'value', values: [4] });

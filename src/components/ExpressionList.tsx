@@ -960,26 +960,26 @@ function RowBadge(p: {
       );
       break;
     case 'surface':
-      // 曲面（波打つ面を斜めから見たシルエット＋格子線）
+      // 曲面（斜め俯瞰の波打つ曲面シート＋格子線）
       inner = (
         <svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true">
           <path
-            d="M 5.5 6.2 Q 10.5 3.6, 16.5 6.8 L 14.2 13.8 Q 8.5 11.4, 3.2 13.8 Z"
+            d="M 6.8 5.2 C 10.5 7.2, 13.5 3.6, 17.2 6.4 C 15.6 9.4, 14.4 13.2, 12.8 16.0 C 9.0 13.6, 5.8 16.4, 2.4 13.8 C 4.4 11.4, 5.2 8.0, 6.8 5.2 Z"
             fill="currentColor"
-            opacity="0.32"
+            opacity="0.34"
           />
           <path
-            d="M 5.5 6.2 Q 10.5 3.6, 16.5 6.8 L 14.2 13.8 Q 8.5 11.4, 3.2 13.8 Z"
+            d="M 6.8 5.2 C 10.5 7.2, 13.5 3.6, 17.2 6.4 C 15.6 9.4, 14.4 13.2, 12.8 16.0 C 9.0 13.6, 5.8 16.4, 2.4 13.8 C 4.4 11.4, 5.2 8.0, 6.8 5.2 Z"
             fill="none"
             stroke="currentColor"
             strokeWidth="1.5"
             strokeLinejoin="round"
           />
           <path
-            d="M 4.4 10 Q 9.5 7.5, 15.3 10.3 M 10.4 5.2 L 8.7 12.6"
+            d="M 4.6 9.5 C 8.2 11.8, 11.5 8.4, 15.0 11.2 M 11.8 5.6 C 10.2 8.8, 9.2 12.0, 7.5 14.8"
             fill="none"
             stroke="currentColor"
-            strokeWidth="1.15"
+            strokeWidth="1.05"
             opacity="0.85"
           />
         </svg>
