@@ -3650,9 +3650,326 @@ body.resizing-y * {
   cursor: default;
 }
 
-/* MathLive 仮想キーボード（本体のスタイルは layer.style で注入） */
-math-virtual-keyboard::part(action) {
+/* MathLive 仮想キーボード（photon の Ayu Light / Ayu Mirage ベースで背景とのコントラストを確保） */
+body > .ML__keyboard {
+  --vk-bg: #dde1e6;
+  --vk-border: #c5cbd3;
+  --vk-divider: #c9cfd7;
+  --vk-key-bg: var(--bg);
+  --vk-key-border: #ced3da;
+  --vk-key-border-bottom: #b6bdc7;
+  --vk-action-bg: #eef0f3;
+  --vk-action-hover: #e4e7ec;
+  --vk-disabled-bg: #d1d6dc;
+  --vk-tab-hover: rgba(255, 255, 255, 0.52);
+
+  --keyboard-accent-color: var(--accent);
+  --keyboard-background: var(--vk-bg);
+  --keyboard-border: var(--vk-border);
+  --keyboard-padding-top: 6px;
+  --keyboard-padding-bottom: 10px;
+  --keyboard-padding-horizontal: 10px;
+  --keyboard-toolbar-text: var(--strong);
+  --keyboard-toolbar-text-active: var(--accent-text);
+  --keyboard-toolbar-background: transparent;
+  --keyboard-toolbar-background-hover: var(--vk-tab-hover);
+  --keyboard-toolbar-background-selected: transparent;
+  --keyboard-toolbar-font-size: 12.5px;
+  --keyboard-horizontal-rule: 1px solid var(--vk-divider);
+  --keycap-background: var(--vk-key-bg);
+  --keycap-background-hover: var(--focus-bg);
+  --keycap-background-active: color-mix(in srgb, var(--accent) 16%, var(--vk-key-bg));
+  --keycap-background-pressed: color-mix(in srgb, var(--accent) 18%, var(--vk-key-bg));
+  --keycap-border: var(--vk-key-border);
+  --keycap-border-bottom: var(--vk-key-border-bottom);
+  --keycap-text: var(--strong);
+  --keycap-text-hover: var(--strong);
+  --keycap-text-active: var(--accent-text);
+  --keycap-text-pressed: var(--accent-text);
+  --keycap-shift-text: var(--muted);
+  --keycap-shift-color: var(--muted);
+  --keycap-shift-font-size: 10px;
+  --keycap-primary-background: var(--accent);
+  --keycap-primary-background-hover: color-mix(in srgb, var(--accent) 88%, var(--strong));
+  --keycap-primary-text: var(--on-accent);
+  --keycap-secondary-background: var(--vk-action-bg);
+  --keycap-secondary-background-hover: var(--vk-action-hover);
+  --keycap-secondary-text: var(--text);
+  --keycap-secondary-border: var(--vk-key-border);
+  --keycap-secondary-border-bottom: var(--vk-key-border-bottom);
+  --keycap-height: 44px;
+  /* 幅 - 間隔(6px) = 高さ(44px) の正方形で伸長を止める */
+  --keycap-max-width: 50px;
+  --keycap-gap: 6px;
+  --keycap-font-size: clamp(14px, 2.2cqw, 17px);
+  --keycap-small-font-size: 12.5px;
+  --keycap-extra-small-font-size: 11px;
+  --variant-panel-background: var(--panel);
+  --variant-keycap-text: var(--strong);
+  --variant-keycap-text-active: var(--on-accent);
+  --box-placeholder-color: var(--accent);
+}
+
+body > .ML__keyboard.is-visible > .MLK__backdrop {
+  border-top: 1px solid var(--vk-border);
+  box-shadow: 0 -6px 20px rgba(0, 0, 0, 0.12);
+}
+
+@media (prefers-color-scheme: dark) {
+  body > .ML__keyboard {
+    --vk-bg: #141820;
+    --vk-border: #3d4559;
+    --vk-divider: #2d3445;
+    --vk-key-bg: #2c3343;
+    --vk-key-border: #3a4256;
+    --vk-key-border-bottom: #0f131a;
+    --vk-action-bg: #202633;
+    --vk-action-hover: #272e3e;
+    --vk-disabled-bg: #191e28;
+    --vk-tab-hover: rgba(255, 255, 255, 0.08);
+  }
+
+  body > .ML__keyboard.is-visible > .MLK__backdrop {
+    box-shadow: 0 -8px 24px rgba(0, 0, 0, 0.42);
+  }
+}
+
+body > .ML__keyboard .MLK__plate {
   font-family: var(--sans);
+}
+
+/* タブバー（file-tabs に近いフラットな下線スタイル） */
+body > .ML__keyboard .MLK__toolbar {
+  border-bottom: 1px solid var(--vk-divider);
+  margin-bottom: 8px;
+  padding: 0 4px;
+  min-height: 32px;
+  max-width: 700px;
+}
+
+body > .ML__keyboard .MLK__toolbar > .left,
+body > .ML__keyboard .MLK__toolbar > .right {
+  gap: 2px;
+}
+
+body > .ML__keyboard .MLK__toolbar > div > div {
+  font-family: var(--sans);
+  font-size: 12.5px;
+  font-weight: 500;
+  padding: 4px 12px 6px;
+  margin-bottom: -1px;
+  border-radius: 6px 6px 0 0;
+  border-bottom: 2px solid transparent;
+  transition: color 0.12s, background 0.12s;
+}
+
+body > .ML__keyboard .MLK__toolbar > div > div:not(.disabled):not(.selected):hover {
+  color: var(--strong);
+  background: var(--vk-tab-hover);
+}
+
+body > .ML__keyboard .MLK__toolbar > div > div.selected {
+  color: var(--accent-text);
+  font-weight: 600;
+  border-bottom-color: var(--accent);
+  background: transparent;
+  padding-bottom: 6px;
+  margin-bottom: -1px;
+}
+
+/* ツールバー右端の独立した閉じるボタン（親のグローバル .right の白背景・縦並びを打ち消す） */
+body > .ML__keyboard .MLK__toolbar > .right {
+  flex-direction: row;
+  align-items: center;
+  background: transparent;
+  overflow: visible;
+}
+
+body > .ML__keyboard .MLK__toolbar .photon-vk-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  margin-bottom: 2px;
+  padding: 0;
+  border: none;
+  border-radius: 5px;
+  appearance: none;
+  -webkit-appearance: none;
+  background: var(--vk-bg);
+  color: var(--strong);
+  opacity: 0.78;
+  cursor: pointer;
+  transition: color 0.12s, opacity 0.12s;
+}
+
+body > .ML__keyboard .MLK__toolbar .photon-vk-close:hover {
+  opacity: 1;
+  color: var(--strong);
+  background: var(--vk-bg);
+}
+
+body > .ML__keyboard .MLK__toolbar .photon-vk-close:active {
+  opacity: 1;
+  color: var(--accent-text);
+  background: var(--vk-bg);
+}
+
+body > .ML__keyboard .MLK__toolbar .photon-vk-close svg {
+  width: 14px;
+  height: 14px;
+  display: block;
+}
+
+/* キーキャップ本体 */
+body > .ML__keyboard .MLK__rows > .MLK__row > div {
+  border-radius: 6px;
+  box-shadow: 0 1px 0 rgba(0, 0, 0, 0.08);
+  transition: background 0.1s, border-color 0.1s, color 0.1s, transform 0.06s;
+}
+
+body > .ML__keyboard .MLK__rows > .MLK__row > div:not(.separator):not(.photon-vk-disabled):hover {
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--vk-key-border));
+}
+
+body > .ML__keyboard .MLK__rows > .MLK__row > div:not(.separator):not(.photon-vk-disabled):active,
+body > .ML__keyboard .MLK__rows > .MLK__row > div.is-pressed {
+  transform: translateY(1px);
+  box-shadow: none;
+}
+
+/* 補助・操作キー */
+body > .ML__keyboard .MLK__rows > .MLK__row > .action {
+  font-family: var(--sans);
+  font-weight: 500;
+  color: var(--text);
+  background: var(--vk-action-bg);
+  border-color: var(--vk-key-border);
+  border-bottom-color: var(--vk-key-border-bottom);
+}
+
+body > .ML__keyboard .MLK__rows > .MLK__row > .action:hover {
+  color: var(--strong);
+  background: var(--vk-action-hover);
+}
+
+/* Enter キー（メインのアクセント） */
+body > .ML__keyboard .MLK__rows > .MLK__row > .action.photon-vk-enter {
+  background: var(--accent);
+  color: var(--on-accent);
+  border-color: var(--accent);
+  border-bottom-color: color-mix(in srgb, var(--accent) 76%, #000);
+  font-weight: 600;
+}
+
+body > .ML__keyboard .MLK__rows > .MLK__row > .action.photon-vk-enter:hover {
+  background: color-mix(in srgb, var(--accent) 88%, var(--strong));
+  color: var(--on-accent);
+  border-color: color-mix(in srgb, var(--accent) 88%, var(--strong));
+}
+
+body > .ML__keyboard .MLK__rows > .MLK__row > .action.photon-vk-enter .MLK__shift {
+  color: var(--on-accent);
+  opacity: 0.55;
+}
+
+body > .ML__keyboard .MLK__rows > .MLK__row > .action.photon-vk-enter .photon-vk-enter-icon {
+  display: block;
+  width: 18px;
+  height: 18px;
+}
+
+body > .ML__keyboard .MLK__rows > .MLK__row > .action.photon-vk-enter .photon-vk-shift-icon {
+  display: block;
+  width: 11px;
+  height: 11px;
+}
+
+/* Shift 有効時・式内改行モード（photon の選択チップと同系色） */
+body > .ML__keyboard .MLK__rows > .MLK__row > .action.photon-vk-shift-on {
+  background: color-mix(in srgb, var(--accent) 18%, var(--vk-key-bg));
+  color: var(--accent-text);
+  border-color: color-mix(in srgb, var(--accent) 60%, var(--vk-key-border));
+  border-bottom-color: color-mix(in srgb, var(--accent) 60%, var(--vk-key-border));
+}
+
+body > .ML__keyboard .MLK__rows > .MLK__row > .action.photon-vk-shift-on:hover {
+  background: color-mix(in srgb, var(--accent) 26%, var(--vk-key-bg));
+  color: var(--accent-text);
+}
+
+/* 未使用キー（JIS 配列の位置保持のみ） */
+body > .ML__keyboard .MLK__rows > .MLK__row > .MLK__keycap.photon-vk-disabled {
+  color: color-mix(in srgb, var(--muted) 48%, transparent);
+  background: var(--vk-disabled-bg);
+  border-color: color-mix(in srgb, var(--vk-border) 75%, transparent);
+  border-bottom-color: color-mix(in srgb, var(--vk-border) 75%, transparent);
+  box-shadow: none;
+  pointer-events: none;
+  cursor: default;
+}
+
+body > .ML__keyboard .MLK__rows > .MLK__row > .MLK__keycap.photon-vk-disabled .MLK__shift {
+  color: var(--text);
+  opacity: 0.78;
+}
+
+/* 右上の Shift ヒント */
+body > .ML__keyboard .MLK__rows > .MLK__row > div .MLK__shift {
+  top: 3px;
+  right: 4px;
+  font-family: var(--sans);
+  font-size: 9.5px;
+  line-height: 1;
+  color: var(--muted);
+  opacity: 0.72;
+}
+
+/* 複数タグを含む数式ラベルを 1 行に保つ */
+body > .ML__keyboard .MLK__rows > .MLK__row > div.photon-vk-nowrap {
+  white-space: nowrap;
+}
+
+body > .ML__keyboard .MLK__rows > .MLK__row > div .photon-vk-inline {
+  display: inline-block;
+  white-space: nowrap;
+  line-height: 1.05;
+}
+
+body > .ML__keyboard .MLK__rows > .MLK__row > div .photon-vk-inline sup,
+body > .ML__keyboard .MLK__rows > .MLK__row > div .photon-vk-inline sub {
+  font-size: 0.68em;
+  line-height: 0;
+}
+
+/* キーワードキー（cases / where / for / otherwise / bmod） */
+body > .ML__keyboard .MLK__rows > .MLK__row > .MLK__keycap.photon-vk-kw {
+  font-family: var(--sans);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+/* 数学記号キー内のイタリック変数・演算子を KaTeX / serif 寄りで整える */
+body > .ML__keyboard .MLK__rows > .MLK__row > .MLK__keycap .photon-vk-inline i {
+  font-family: KaTeX_Math, KaTeX_Main, 'Cambria Math', STIX, Georgia, serif;
+}
+
+/* ツールチップ・バリアントパネル */
+body > .ML__keyboard [data-tooltip]::after {
+  background: var(--strong);
+  color: var(--bg);
+  font-family: var(--sans);
+  font-size: 11px;
+  border-radius: 4px;
+  padding: 3px 7px;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.16);
+}
+
+body > .ML__keyboard .MLK__variant-panel {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.16);
 }
 
 .graph-export-hint {

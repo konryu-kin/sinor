@@ -528,6 +528,48 @@ function findRangeStart(mf: MathfieldElement, end: number, rawMatch: string): nu
 }
 
 // \mathrm{…} / {\rm …} / " テキストモードの末尾で → キーを押したとき、\operatorname{…} に確定して外へ抜ける
+// \operatorname{…} の前後には視覚上動かない境界オフセット（入口の first と出口の Atom 自身）がある。
+// ← / → でそこを踏んだときだけ追加で 1 ステップ進めて、1 回の入力で必ず 1 文字分動くようにする
+interface MlAtomLike {
+  type?: string;
+  command?: string;
+  parent?: MlAtomLike;
+}
+
+const isOpNameAtom = (atom: MlAtomLike | null | undefined): boolean =>
+  atom?.command === '\\operatorname' || atom?.command === '\\operatorname*';
+
+function moveAcrossOperatorname(mf: MathfieldElement, dir: 'forward' | 'backward'): boolean {
+  if (!mf.selectionIsCollapsed || mf.mode === 'latex') return false;
+  const model = (mf as unknown as {
+    _mathfield?: { model?: { at: (i: number) => MlAtomLike | undefined } };
+  })._mathfield?.model;
+  if (!model) return false;
+
+  const cmd = dir === 'forward' ? 'moveToNextChar' : 'moveToPreviousChar';
+  const startPos = mf.position;
+  const prevAtom = model.at(startPos);
+  mf.executeCommand(cmd);
+  if (mf.position === startPos) return true;
+
+  for (let guard = 0; guard < 4; guard++) {
+    const curPos = mf.position;
+    const curAtom = model.at(curPos);
+    const prev = guard === 0 ? prevAtom : model.at(dir === 'forward' ? curPos - 1 : curPos + 1);
+    const atPhantom =
+      dir === 'forward'
+        ? (curAtom?.type === 'first' && isOpNameAtom(curAtom.parent)) ||
+          (isOpNameAtom(curAtom) && prev?.parent === curAtom)
+        : (isOpNameAtom(prev) && curAtom?.parent === prev) ||
+          (prev?.type === 'first' && isOpNameAtom(prev.parent));
+    if (!atPhantom) break;
+    if (dir === 'forward' ? curPos >= mf.lastOffset : curPos <= 0) break;
+    mf.executeCommand(cmd);
+    if (mf.position === curPos) break;
+  }
+  return true;
+}
+
 function exitRomanAtEnd(mf: MathfieldElement): boolean {
   if (!mf.selectionIsCollapsed || mf.mode === 'latex' || mf.readOnly) return false;
   const pos = mf.position;
@@ -782,18 +824,21 @@ function MathLine(props: LineProps) {
             e.stopPropagation();
             setAc(null);
             latest.current.onChange(mf.value);
+          } else if (moveAcrossOperatorname(mf, 'forward')) {
+            e.preventDefault();
+            e.stopPropagation();
+            setAc(null);
+          }
+        } else if (e.key === 'ArrowLeft' && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey) {
+          if (moveAcrossOperatorname(mf, 'backward')) {
+            e.preventDefault();
+            e.stopPropagation();
+            setAc(null);
           }
         } else if (e.key === 'Backspace' && mf.selectionIsCollapsed && mf.position === 0 && (mf.value === '' || latest.current.canMoveUp)) {
           e.preventDefault();
           e.stopPropagation();
           latest.current.onBackspaceStart(mf.value);
-        } else if (e.key === 'ArrowRight' && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey) {
-          if (exitRomanAtEnd(mf)) {
-            e.preventDefault();
-            e.stopPropagation();
-            setAc(null);
-            latest.current.onChange(mf.value);
-          }
         } else if (e.key === '"' && !e.ctrlKey && !e.metaKey && !e.altKey) {
           // 「"」で囲んだ文字をローマン体の名前にする（MathLive の同じキーの動作は英語配列だけなので自前で扱う）
           e.preventDefault();

@@ -8,65 +8,42 @@ import { MathfieldElement, type VirtualKeyboardKeycap, type VirtualKeyboardLayou
 
 type Key = string | Partial<VirtualKeyboardKeycap>;
 
-// MathLive の仮想キーボード内部は Shadow DOM / flex-direction: column で描画されるため、
-// カスタムスタイルは layer.style で直接差し込み、複数タグのラベルは 1 つの span に包む
-const PHOTON_VK_STYLE = `
-.MLK__row > .action.photon-vk-enter {
-  background: var(--accent, #e8833a) !important;
-  color: #ffffff !important;
-  border-color: var(--accent, #e8833a) !important;
-  border-bottom-color: color-mix(in srgb, var(--accent, #e8833a) 75%, #000) !important;
-}
-.MLK__row > .action.photon-vk-shift-on {
-  background: color-mix(in srgb, var(--accent, #e8833a) 26%, transparent) !important;
-  color: var(--accent-text, #c96218) !important;
-}
-.MLK__row > .MLK__keycap.photon-vk-disabled {
-  color: rgba(128, 128, 128, 0.42) !important;
-  background: rgba(128, 128, 128, 0.08) !important;
-  box-shadow: none !important;
-  pointer-events: none;
-  cursor: default;
-}
-.MLK__row > .MLK__keycap.photon-vk-disabled .MLK__shift {
-  color: var(--text, #444444) !important;
-  opacity: 0.82;
-}
-.MLK__row > .MLK__keycap.photon-vk-nowrap,
-.MLK__row > .action.photon-vk-nowrap {
-  white-space: nowrap !important;
-}
-.MLK__row > div .photon-vk-inline {
-  display: inline-block;
-  white-space: nowrap;
-  line-height: 1.05;
-}
-.MLK__row > div .photon-vk-inline sup,
-.MLK__row > div .photon-vk-inline sub {
-  font-size: 0.68em;
-  line-height: 0;
-}
-.MLK__row > div .MLK__shift {
-  opacity: 0.62;
-  font-size: 0.65em;
-}
-`;
-
+// スタイル本体は src/styles.css（body > .ML__keyboard）で photon の UI トークンにそろえる。
+// 複数タグを含む数式ラベルは .photon-vk-inline の単一 span で包み、flex 縦積みを防ぐ。
 const inline = (html: string) => `<span class="photon-vk-inline">${html}</span>`;
+
+// 次の式（左へ戻る ↵）と式内改行（字下げして次段へ続く ↳）をアイコンの向きと色味で区別する
+const NEXT_EXPR_ICON =
+  '<svg class="photon-vk-enter-icon" viewBox="0 0 20 20" width="18" height="18" aria-hidden="true">' +
+  '<path d="M15 4v6a1.5 1.5 0 0 1-1.5 1.5H5" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/>' +
+  '<path d="M8.5 8 5 11.5 8.5 15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/>' +
+  '</svg>';
+
+const NEWLINE_ICON =
+  '<svg class="photon-vk-enter-icon" viewBox="0 0 20 20" width="18" height="18" aria-hidden="true">' +
+  '<path d="M5 4v6a1.5 1.5 0 0 0 1.5 1.5H15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/>' +
+  '<path d="M11.5 8 15 11.5 11.5 15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/>' +
+  '</svg>';
+
+const NEWLINE_HINT_ICON =
+  '<svg class="photon-vk-shift-icon" viewBox="0 0 16 16" width="11" height="11" aria-hidden="true">' +
+  '<path d="M3.5 3v5a1.5 1.5 0 0 0 1.5 1.5h7.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>' +
+  '<path d="M9.5 6.5 12.5 9.5 9.5 12.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>' +
+  '</svg>';
 
 const enterKey = (width: 1.0 | 1.5 | 2.0 = 1.0, newline = false, shiftHint = false): Key =>
   newline
     ? {
-        label: '↵',
+        label: NEWLINE_ICON,
         tooltip: '式の中で改行 / cases の枝を追加（Shift+Enter）',
         class: 'action photon-vk-enter photon-vk-shift-on',
         width,
         command: ['performWithFeedback', 'photon-newline'],
       }
     : {
-        label: '↵',
-        ...(shiftHint ? { shift: { label: '改行' } } : {}),
-        tooltip: '次の式を追加（Enter / Shift+↵ で式内改行）',
+        label: NEXT_EXPR_ICON,
+        ...(shiftHint ? { shift: { label: NEWLINE_HINT_ICON } } : {}),
+        tooltip: '次の式を追加（Enter / Shift+Enter で式内改行）',
         class: 'action photon-vk-enter',
         width,
         command: ['performWithFeedback', 'photon-enter'],
@@ -116,13 +93,6 @@ const quoteKey: Key = {
   command: ['performWithFeedback', 'photon-quote'],
 };
 
-const hideKey: Key = {
-  label: '⌄',
-  tooltip: 'キーボードを閉じる',
-  class: 'action',
-  command: 'hideVirtualKeyboard',
-};
-
 const sep: Key = { class: 'separator w5' };
 
 const kwKey = (word: string, insert: string, width: 1.0 | 1.5 | 2.0 = 1.0, tooltip?: string): Key => ({
@@ -130,7 +100,7 @@ const kwKey = (word: string, insert: string, width: 1.0 | 1.5 | 2.0 = 1.0, toolt
   insert,
   width,
   tooltip: tooltip ?? word,
-  class: 'small photon-vk-nowrap',
+  class: 'small photon-vk-nowrap photon-vk-kw',
 });
 
 // photon で使わない物理キー（JIS 配列の位置関係を保つためグレーアウトで残す）
@@ -224,9 +194,9 @@ const makePcLayer = (id: string, upper: boolean) => {
         shiftKey,
       ];
 
-  const row5: Key[] = [spaceKey(5.0), leftKey, rightKey, hideKey];
+  const row5: Key[] = [spaceKey(5.0), leftKey, rightKey];
 
-  return { id, style: PHOTON_VK_STYLE, rows: [row1, row2, row3, row4, row5] };
+  return { id, rows: [row1, row2, row3, row4, row5] };
 };
 
 export const PHOTON_KEYBOARD_LAYOUTS: VirtualKeyboardLayout[] = [
@@ -245,7 +215,6 @@ export const PHOTON_KEYBOARD_LAYOUTS: VirtualKeyboardLayout[] = [
     layers: [
       {
         id: 'photon-math-layer',
-        style: PHOTON_VK_STYLE,
         // 各行の幅合計を 11.0 にそろえ、複数タグのラベルは inline(...) で横一列に保つ
         rows: [
           [
@@ -280,7 +249,7 @@ export const PHOTON_KEYBOARD_LAYOUTS: VirtualKeyboardLayout[] = [
             { label: '∫', insert: '\\int_{#?}^{#?}#?\\differentialD #?', tooltip: '定積分（int）' },
             { label: inline('d/d<i>x</i>'), insert: '\\frac{\\differentialD}{\\differentialD #?}', width: 1.5, tooltip: '1 階微分', class: 'small photon-vk-nowrap' },
             { label: inline('d<sup><i>n</i></sup>/d<i>x</i><sup><i>n</i></sup>'), insert: '\\frac{\\differentialD^{#?}}{\\differentialD #?^{#?}}', width: 1.5, tooltip: 'n 階微分', class: 'small photon-vk-nowrap' },
-            { label: inline('bmod'), insert: '\\bmod', width: 1.5, tooltip: '剰余（a bmod b）', class: 'small photon-vk-nowrap' },
+            { label: inline('bmod'), insert: '\\bmod', width: 1.5, tooltip: '剰余（a bmod b）', class: 'small photon-vk-nowrap photon-vk-kw' },
             { latex: '(' },
             { latex: ')' },
             enterKey(1.5, false, false),
@@ -291,10 +260,9 @@ export const PHOTON_KEYBOARD_LAYOUTS: VirtualKeyboardLayout[] = [
             kwKey('for', '\\operatorname{for}', 1.0, '範囲・条件指定'),
             kwKey('otherwise', '\\operatorname{otherwise}', 2.0, 'それ以外（cases 内）'),
             quoteKey,
-            spaceKey(1.0),
+            spaceKey(2.0),
             leftKey,
             rightKey,
-            hideKey,
           ],
         ],
       },
@@ -308,7 +276,6 @@ export const PHOTON_KEYBOARD_LAYOUTS: VirtualKeyboardLayout[] = [
     layers: [
       {
         id: 'photon-greek-layer',
-        style: PHOTON_VK_STYLE,
         rows: [
           [
             { latex: '\\alpha' },
@@ -359,8 +326,7 @@ export const PHOTON_KEYBOARD_LAYOUTS: VirtualKeyboardLayout[] = [
             sep,
             leftKey,
             rightKey,
-            enterKey(1.0, false, false),
-            hideKey,
+            enterKey(2.0, false, false),
           ],
         ],
       },
@@ -418,6 +384,33 @@ export function ensureVisibleAboveKeyboard(el: HTMLElement | null): void {
   }
 }
 
+// 各レイヤーのツールバー右端（タブと同じ高さ・反対側）に閉じるボタンを追加する
+function ensureToolbarCloseButton(vk: NonNullable<typeof window.mathVirtualKeyboard>): void {
+  const toolbars = document.querySelectorAll('body > .ML__keyboard .MLK__toolbar');
+  for (const bar of toolbars) {
+    if (bar.querySelector('.photon-vk-close')) continue;
+    let right = bar.querySelector<HTMLElement>(':scope > .right');
+    if (!right) {
+      right = document.createElement('div');
+      right.className = 'right';
+      bar.appendChild(right);
+    }
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'photon-vk-close';
+    btn.title = 'キーボードを閉じる';
+    btn.setAttribute('aria-label', 'キーボードを閉じる');
+    btn.innerHTML =
+      '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">' +
+      '<path d="M4 4l8 8M12 4l-8 8" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>' +
+      '</svg>';
+    btn.addEventListener('pointerdown', (ev) => ev.preventDefault());
+    btn.addEventListener('mousedown', (ev) => ev.preventDefault());
+    btn.addEventListener('click', () => vk.hide());
+    right.appendChild(btn);
+  }
+}
+
 let installed = false;
 
 // photon 用の仮想キーボードレイアウトとコマンド変換・表示高さ同期を 1 度だけ登録する
@@ -431,12 +424,17 @@ export function installPhotonVirtualKeyboard(): void {
   vk.layouts = PHOTON_KEYBOARD_LAYOUTS;
 
   const syncKeyboardHeight = () => {
+    ensureToolbarCloseButton(vk);
     const h = vk.visible ? Math.max(0, Math.round(vk.boundingRect?.height ?? 0)) : 0;
     document.documentElement.style.setProperty('--vk-height', `${h}px`);
     if (h > 0) {
-      window.requestAnimationFrame(() => ensureVisibleAboveKeyboard(getActiveMathfield()));
+      window.requestAnimationFrame(() => {
+        ensureToolbarCloseButton(vk);
+        ensureVisibleAboveKeyboard(getActiveMathfield());
+      });
     }
   };
+  ensureToolbarCloseButton(vk);
   vk.addEventListener('virtual-keyboard-toggle', syncKeyboardHeight);
   vk.addEventListener('geometrychange', syncKeyboardHeight);
 
@@ -468,6 +466,9 @@ export function installPhotonVirtualKeyboard(): void {
       }
       if (head === 'moveToNextChar' && mf.selectionIsCollapsed) {
         if (dispatchKey(mf, 'ArrowRight', false)) return true;
+      }
+      if (head === 'moveToPreviousChar' && mf.selectionIsCollapsed) {
+        if (dispatchKey(mf, 'ArrowLeft', false)) return true;
       }
       if ((head === 'insert' || head === 'typedText') && typeof arg === 'string' && /^[0-9]$/.test(arg) && mf.selectionIsCollapsed) {
         if (dispatchKey(mf, arg, false)) return true;
