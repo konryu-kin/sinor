@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { clock } from '../engine/compiler';
-import { buildProgram, evalPlotStyle, parseExportVarName, type ExportBinding, type Program, type Row } from '../engine/program';
+import { buildProgram, evalPlotStyle, parseExportVarName, rgbTupleToHex, type ExportBinding, type Program, type Row } from '../engine/program';
 import { parseProject } from '../project';
 import {
   DEFAULT_FOV,
@@ -516,5 +516,49 @@ describe('export 欄（カメラ・表示範囲の変数バインディング）
     expect(scene.lines.length).toBe(30);
     expect(scene.lines[0].colors).toBeDefined();
     expect(scene.lines[29].colors).toBeDefined();
+  });
+
+  it('styleColors が定数色・4 成分色・座標/変数依存色を正しく分類する（非表示行も含む）', () => {
+    const p = buildProgram(
+      [
+        {
+          name: 'main',
+          rows: [
+            {
+              id: 'const',
+              latex: 'x^{2}+y^{2}+z^{2}=4',
+              color: '#a37acc',
+              hidden: true,
+              style: { colorExpr: '\\left(0.92,0.72,0.38\\right)' },
+            },
+            {
+              id: 'alphaOnly',
+              latex: 'z=\\sin x',
+              color: '#399ee6',
+              style: { colorExpr: '\\left(0.25,0.65,0.95,0.45+0.45\\sin x\\right)' },
+            },
+            {
+              id: 'variesParam',
+              latex: '\\left(\\cos s,\\sin s,s\\right)\\operatorname{for}0\\le s\\le2\\pi',
+              color: '#e8833a',
+              style: { colorExpr: '\\left(\\frac{s}{2\\pi},0.8,1\\right)', colorSpace: 'hsv' },
+            },
+          ],
+        },
+      ],
+      'main',
+      { space: true },
+    );
+    const c = p.styleColors.get('const')!;
+    expect(c.varies).toBe(false);
+    expect(rgbTupleToHex([c.fns![0](0, 0, []), c.fns![1](0, 0, []), c.fns![2](0, 0, [])])).toBe('#ebb861');
+
+    const a = p.styleColors.get('alphaOnly')!;
+    expect(a.varies).toBe(false);
+    expect(a.dim).toBe(4);
+    expect(rgbTupleToHex([a.fns![0](0, 0, []), a.fns![1](0, 0, []), a.fns![2](0, 0, [])])).toBe('#40a6f2');
+
+    const v = p.styleColors.get('variesParam')!;
+    expect(v.varies).toBe(true);
   });
 });

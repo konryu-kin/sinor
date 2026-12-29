@@ -220,6 +220,13 @@ export interface Runtime {
 }
 
 // 行のスタイルパネルに入力された数式をコンパイルした結果
+export interface StyleColorPreview {
+  dim: number;
+  varies: boolean;
+  fns?: Evaluator[];
+  colorSpace: 'rgb' | 'hsv';
+}
+
 export interface StyleFns {
   color?: Evaluator[];
   colorSpace?: 'rgb' | 'hsv';
@@ -448,6 +455,8 @@ export interface Program {
   externalSamplers: Map<string, ExternalSampler>;
   // スタイルパネルの数式で起きたコンパイルエラー（行 ID -> メッセージ）
   styleErrors: Map<string, string>;
+  // 行ごとのスタイル色数式のプレビュー情報（アイコンの色同期用）
+  styleColors: Map<string, StyleColorPreview>;
   // 読み込み・デコード中のメディア関数名
   pendingMedia?: ReadonlySet<string>;
   // export 欄で紐付けた外部パラメータ評価関数（カメラ位置・注視点・表示範囲など）
@@ -504,6 +513,7 @@ export function buildProgram(sourceFiles: SourceFile[], activeName: string, opti
     tabDeps: [],
     externalSamplers: new Map(),
     styleErrors: new Map(),
+    styleColors: new Map(),
     pendingMedia: options.pendingMedia,
     exportFns: new Map(),
     exportErrors: new Map(),
@@ -2471,9 +2481,41 @@ function compileStyleExprs(
         throw new CompileError('色の数式は 1 成分、3 成分 (r, g, b)、または 4 成分 (r, g, b, a) にしてください');
       }
       const fast = !row.hidden ? compileFast(c, node, styleParams) : null;
-      out.color = fast ?? compiled.fns;
-      out.colorSpace = st.colorSpace ?? 'rgb';
+      const colorFns = fast ?? compiled.fns;
+      const colorSpace = st.colorSpace ?? 'rgb';
+      out.color = colorFns;
+      out.colorSpace = colorSpace;
       if (ng) out.colorNode = node;
+      // アイコンの色同期用（4 成分のときは RGB の 3 成分だけで変化有無を判定する）
+      const paramSet = new Set(baseNames);
+      const usesParam = (n: Node, shadowed: Set<string>): boolean => {
+        if (n.k === 'var') return !shadowed.has(n.name) && paramSet.has(n.name);
+        if (n.k === 'bigop' || n.k === 'integral') {
+          if (usesParam(n.lo, shadowed) || usesParam(n.hi, shadowed)) return true;
+          const next = new Set(shadowed);
+          next.add(n.v);
+          return usesParam(n.body, next);
+        }
+        if (n.k === 'deriv' && n.at) {
+          if (usesParam(n.at, shadowed) || (n.order ? usesParam(n.order, shadowed) : false)) return true;
+          const next = new Set(shadowed);
+          next.add(n.v);
+          return usesParam(n.body, next);
+        }
+        return children(n).some((ch) => usesParam(ch, shadowed));
+      };
+      const emptySet = new Set<string>();
+      const colorTargets = node.k === 'tuple' && node.items.length === 4 ? node.items.slice(0, 3) : [node];
+      const colorVaries = colorTargets.some((tNode) => {
+        const tDeps = c.dependencies(tNode, baseNames);
+        return hasXYZ(tDeps) || usesParam(tNode, emptySet);
+      });
+      program.styleColors.set(row.id, {
+        dim: colorFns.length,
+        varies: colorVaries,
+        ...(colorVaries ? {} : { fns: colorFns }),
+        colorSpace,
+      });
       hasAny = true;
     }
     currentLabel = '太さ';
@@ -3044,6 +3086,14 @@ export function hsvToRgbTuple(h: number, s: number, v: number): [number, number,
 export function rgbTupleToCss(rgb: [number, number, number]): string {
   const c = (u: number) => Math.round(Math.min(1, Math.max(0, u)) * 255);
   return `rgb(${c(rgb[0])}, ${c(rgb[1])}, ${c(rgb[2])})`;
+}
+
+export function rgbTupleToHex(rgb: [number, number, number]): string {
+  const h = (u: number) =>
+    Math.round(Math.min(1, Math.max(0, u)) * 255)
+      .toString(16)
+      .padStart(2, '0');
+  return `#${h(rgb[0])}${h(rgb[1])}${h(rgb[2])}`;
 }
 
 // 行の styleFns を指定の座標・for引数・時刻 (clock.t) で評価する

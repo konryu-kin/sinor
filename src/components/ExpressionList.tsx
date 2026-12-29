@@ -8,11 +8,17 @@ import { StylePopover } from './StylePopover';
 
 export type RowKind = 'expr' | 'note' | 'folder';
 
+export interface StyleColorEntry {
+  dim: number;
+  hex?: string;
+  varies?: boolean;
+}
+
 interface Props {
   rows: Row[];
   results: Map<string, RowResult>;
-  // 式リストの行 ID とその色の数式の成分数（1 ならグレースケール、3 なら RGB/HSV 解釈を出す）
-  styleColorDims?: Map<string, number>;
+  // 式リストの行 ID とその色の数式の成分数・評価済みプレビュー色（アイコン色同期用）
+  styleColors?: Map<string, StyleColorEntry>;
   // 描画中に起きたエラー（深すぎる再帰など）
   warnings: Map<string, string>;
   focusId: string | null;
@@ -492,6 +498,8 @@ export function ExpressionList(props: Props) {
                   result={result}
                   warning={warning}
                   visual={visual}
+                  displayColor={props.styleColors?.get(row.id)?.hex}
+                  colorVaries={props.styleColors?.get(row.id)?.varies}
                   folderHidden={!!folder?.hidden}
                   readOnly={props.readOnly}
                   onToggleHidden={() => props.onToggleHidden(row.id)}
@@ -505,7 +513,9 @@ export function ExpressionList(props: Props) {
                 style={row.style}
                 visual={visual}
                 words={props.words}
-                colorDim={props.styleColorDims?.get(row.id)}
+                colorDim={props.styleColors?.get(row.id)?.dim}
+                displayColor={props.styleColors?.get(row.id)?.hex}
+                colorVaries={props.styleColors?.get(row.id)?.varies}
                 styleError={warning}
                 onChange={(color, style) => props.onStyleChange(row.id, color, style)}
                 onClose={() => setStyling(null)}
@@ -842,12 +852,14 @@ function RowBadge(p: {
   result?: RowResult;
   warning?: string;
   visual?: RowVisual;
+  displayColor?: string;
+  colorVaries?: boolean;
   folderHidden?: boolean;
   readOnly?: boolean;
   onToggleHidden: () => void;
   onOpenStyle?: () => void;
 }) {
-  const { row, label, result, warning, visual, folderHidden, readOnly, onOpenStyle } = p;
+  const { row, label, result, warning, visual, displayColor, colorVaries, folderHidden, readOnly, onToggleHidden, onOpenStyle } = p;
   const pressTimer = useRef<number | null>(null);
   const longPressed = useRef(false);
   const clearPress = () => {
@@ -1049,8 +1061,10 @@ function RowBadge(p: {
       break;
   }
 
-  const isLight =
-    visual !== 'color-multi' && visual !== 'color-alpha' && visual !== 'color-gray' && isLightColor(row.color);
+  const usesCustomColor = visual !== 'color-multi' && visual !== 'color-alpha' && visual !== 'color-gray';
+  const showVaries = usesCustomColor && !!colorVaries;
+  const badgeColor = usesCustomColor && displayColor ? displayColor : row.color;
+  const isLight = usesCustomColor && !showVaries && isLightColor(badgeColor);
 
   const baseTitle =
     folderHidden && !row.hidden
@@ -1062,8 +1076,8 @@ function RowBadge(p: {
 
   return (
     <button
-      className={['expr-badge', 'interactive', extraClass, isLight && 'light-color', hidden && 'hidden'].filter(Boolean).join(' ')}
-      style={{ '--c': row.color } as React.CSSProperties}
+      className={['expr-badge', 'interactive', extraClass, showVaries && 'color-varies', isLight && 'light-color', hidden && 'hidden'].filter(Boolean).join(' ')}
+      style={{ '--c': badgeColor } as React.CSSProperties}
       title={title}
       aria-label={row.hidden ? `${label}を表示する` : `${label}を非表示にする`}
       disabled={readOnly}

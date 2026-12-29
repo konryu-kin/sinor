@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ExportBar } from './components/ExportBar';
 import { ExportDialog, type ExportTab } from './components/ExportDialog';
-import { ExpressionList, type RowKind } from './components/ExpressionList';
+import { ExpressionList, type RowKind, type StyleColorEntry } from './components/ExpressionList';
 import { FileTabs } from './components/FileTabs';
 import { GraphCanvas } from './components/GraphCanvas';
 import { ImportBar } from './components/ImportBar';
@@ -16,7 +16,7 @@ import { DEFAULT_VIEW_3D, type View3D } from './space/geometry';
 import { SpaceCanvas } from './space/SpaceCanvas';
 import { evalCameraOverride } from './space/scene';
 import { clock, DEFAULT_MAX_DEPTH } from './engine/compiler';
-import { buildProgram, folderOf, PRELUDE, type ExportBinding, type ExportTarget, type Row, type SourceFile } from './engine/program';
+import { buildProgram, folderOf, hsvToRgbTuple, PRELUDE, rgbTupleToHex, type ExportBinding, type ExportTarget, type Row, type SourceFile } from './engine/program';
 import { DEFAULT_VIEW, type RenderStats, type View } from './engine/renderer';
 import { DEFAULT_GRAPH_STYLE, type GraphStyle, type RowStyle } from './engine/style';
 import type { SnapshotFn } from './renderProtocol';
@@ -1112,15 +1112,44 @@ export function App() {
 
   const activeStats = activeFile.dim === '3d' ? stats3d : stats;
 
-  const styleColorDims = useMemo(() => {
-    const m = new Map<string, number>();
-    for (const p of program.plots) {
-      if (p.styleFns?.color && !m.has(p.rowId)) {
-        m.set(p.rowId, p.styleFns.color.length);
+  const styleColors = useMemo(() => {
+    const m = new Map<string, StyleColorEntry>();
+    if (program.styleColors.size === 0) return m;
+    const saved = clock.t;
+    clock.t = t;
+    try {
+      for (const [id, info] of program.styleColors) {
+        if (info.varies) {
+          m.set(id, { dim: info.dim, varies: true });
+        } else if (info.fns && info.fns.length > 0) {
+          let rgb: [number, number, number] | null = null;
+          if (info.fns.length === 1) {
+            const v = info.fns[0](NaN, NaN, []);
+            if (Number.isFinite(v)) {
+              const g = Math.min(1, Math.max(0, v));
+              rgb = [g, g, g];
+            }
+          } else if (info.fns.length >= 3) {
+            const c0 = info.fns[0](NaN, NaN, []);
+            const c1 = info.fns[1](NaN, NaN, []);
+            const c2 = info.fns[2](NaN, NaN, []);
+            if (Number.isFinite(c0) && Number.isFinite(c1) && Number.isFinite(c2)) {
+              rgb =
+                info.colorSpace === 'hsv'
+                  ? hsvToRgbTuple(c0, c1, c2)
+                  : [Math.min(1, Math.max(0, c0)), Math.min(1, Math.max(0, c1)), Math.min(1, Math.max(0, c2))];
+            }
+          }
+          m.set(id, { dim: info.dim, hex: rgb ? rgbTupleToHex(rgb) : undefined });
+        } else {
+          m.set(id, { dim: info.dim });
+        }
       }
+    } finally {
+      clock.t = saved;
     }
     return m;
-  }, [program.plots]);
+  }, [program, t]);
 
   // 描画中のエラー・スタイル式エラー・音のエラーをまとめて行の下に出す
   const warnings = useMemo(() => {
@@ -1363,7 +1392,7 @@ export function App() {
           key={shownActive + (snap ? ':snap' : '')}
           rows={shownRows}
           results={program.results}
-          styleColorDims={styleColorDims}
+          styleColors={styleColors}
           warnings={warnings}
           focusId={focusId}
           copiedId={snap ? null : copiedRowId}

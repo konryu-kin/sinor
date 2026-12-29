@@ -2,6 +2,7 @@
 // 図形（Scene）は変わったときだけ GPU に送り、カメラを回すときは行列だけ変えて描き直す。
 
 import { bindExternalSamplers, extractSamplerUniforms, type CachedTexture, type CompiledSamplers } from '../engine/gpu';
+import type { Program } from '../engine/program';
 import type { SamplerBuffer } from '../engine/samplers';
 import type { Material3D } from '../engine/style';
 import { eyeOf, invert4, type CameraOverride, type Mesh, tickStep, type Vec3, viewProjection, type View3D } from './geometry';
@@ -230,6 +231,7 @@ export class SpaceRenderer {
   private volumes: { prog: WebGLProgram; samplers: CompiledSamplers; color: RGB; opacity: number }[] = [];
   private implicitCache = new Map<string, CachedProg3D>();
   private meshColorCache = new Map<string, CachedProg3D>();
+  private failedShaders = new Set<string>();
   private texCache = new Map<string, CachedTexture>();
   private emptyVao: WebGLVertexArrayObject;
   private lines: GpuLine[] = [];
@@ -259,6 +261,80 @@ export class SpaceRenderer {
     this.emptyVao = gl.createVertexArray()!;
   }
 
+  // プログラム内に未コンパイルのカスタムシェーダーが含まれるか（buildScene より前に高速判定）
+  hasPendingProgramShaders(prog: Program): boolean {
+    for (const p of prog.plots) {
+      if (
+        (p.kind === 'surface' || p.kind === 'parametric-surface') &&
+        p.meshShader &&
+        !this.meshColorCache.has(p.meshShader) &&
+        !this.failedShaders.has(p.meshShader)
+      ) {
+        return true;
+      }
+      if ((p.kind === 'implicit3d' || p.kind === 'volume3d') && !this.implicitCache.has(p.shader) && !this.failedShaders.has(p.shader)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  // 未コンパイルのカスタムシェーダーを 1 つだけコンパイルしてキャッシュする。まだ残りがあれば true を返す
+  compileNextPendingShader(scene: Scene): boolean {
+    const gl = this.gl;
+    for (const s of scene.surfaces) {
+      if (s.shader && !this.meshColorCache.has(s.shader) && !this.failedShaders.has(s.shader)) {
+        try {
+          const p = program(gl, MESH_VS, s.shader);
+          this.meshColorCache.set(s.shader, { prog: p, samplers: extractSamplerUniforms(gl, p, s.shader) });
+        } catch (e) {
+          this.failedShaders.add(s.shader);
+          console.warn('3D mesh shader compile failed:', e);
+        }
+        return this.hasPendingShaders(scene);
+      }
+    }
+    for (const imp of scene.implicits ?? []) {
+      if (!this.implicitCache.has(imp.shader) && !this.failedShaders.has(imp.shader)) {
+        try {
+          const p = program(gl, FULLSCREEN_VS, imp.shader);
+          this.implicitCache.set(imp.shader, { prog: p, samplers: extractSamplerUniforms(gl, p, imp.shader) });
+        } catch (e) {
+          this.failedShaders.add(imp.shader);
+          console.warn('3D implicit shader compile failed:', e);
+        }
+        return this.hasPendingShaders(scene);
+      }
+    }
+    for (const vol of scene.volumes ?? []) {
+      if (!this.implicitCache.has(vol.shader) && !this.failedShaders.has(vol.shader)) {
+        try {
+          const p = program(gl, FULLSCREEN_VS, vol.shader);
+          this.implicitCache.set(vol.shader, { prog: p, samplers: extractSamplerUniforms(gl, p, vol.shader) });
+        } catch (e) {
+          this.failedShaders.add(vol.shader);
+          console.warn('3D volume shader compile failed:', e);
+        }
+        return this.hasPendingShaders(scene);
+      }
+    }
+    return false;
+  }
+
+  // 未コンパイルのカスタムシェーダー（陰関数・ボリューム・色数式つき曲面）が含まれるか
+  hasPendingShaders(scene: Scene): boolean {
+    for (const s of scene.surfaces) {
+      if (s.shader && !this.meshColorCache.has(s.shader) && !this.failedShaders.has(s.shader)) return true;
+    }
+    for (const imp of scene.implicits ?? []) {
+      if (!this.implicitCache.has(imp.shader) && !this.failedShaders.has(imp.shader)) return true;
+    }
+    for (const vol of scene.volumes ?? []) {
+      if (!this.implicitCache.has(vol.shader) && !this.failedShaders.has(vol.shader)) return true;
+    }
+    return false;
+  }
+
   // 図形を GPU に送る（前の図形は消す）
   setScene(scene: Scene) {
     const gl = this.gl;
@@ -269,7 +345,7 @@ export class SpaceRenderer {
       .map((s) => {
         let prog = this.meshProg;
         let samplers: CompiledSamplers | undefined;
-        if (s.shader) {
+        if (s.shader && !this.failedShaders.has(s.shader)) {
           let mp = this.meshColorCache.get(s.shader);
           if (!mp) {
             try {
@@ -277,6 +353,7 @@ export class SpaceRenderer {
               mp = { prog: p, samplers: extractSamplerUniforms(gl, p, s.shader) };
               this.meshColorCache.set(s.shader, mp);
             } catch (e) {
+              this.failedShaders.add(s.shader);
               console.warn('3D mesh shader compile failed:', e);
             }
           }
@@ -310,6 +387,7 @@ export class SpaceRenderer {
       });
     this.implicits = [];
     for (const imp of scene.implicits ?? []) {
+      if (this.failedShaders.has(imp.shader)) continue;
       let entry = this.implicitCache.get(imp.shader);
       if (!entry) {
         try {
@@ -317,6 +395,7 @@ export class SpaceRenderer {
           entry = { prog: p, samplers: extractSamplerUniforms(gl, p, imp.shader) };
           this.implicitCache.set(imp.shader, entry);
         } catch (e) {
+          this.failedShaders.add(imp.shader);
           console.warn('3D implicit shader compile failed:', e);
           continue;
         }
@@ -331,6 +410,7 @@ export class SpaceRenderer {
     }
     this.volumes = [];
     for (const vol of scene.volumes ?? []) {
+      if (this.failedShaders.has(vol.shader)) continue;
       let entry = this.implicitCache.get(vol.shader);
       if (!entry) {
         try {
@@ -338,6 +418,7 @@ export class SpaceRenderer {
           entry = { prog: p, samplers: extractSamplerUniforms(gl, p, vol.shader) };
           this.implicitCache.set(vol.shader, entry);
         } catch (e) {
+          this.failedShaders.add(vol.shader);
           console.warn('3D volume shader compile failed:', e);
           continue;
         }

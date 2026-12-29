@@ -20,7 +20,7 @@ import {
   viewProjection,
   type View3D,
 } from './geometry';
-import { type RGB, SpaceRenderer, type Theme } from './renderer3d';
+import { type RGB, type Scene, SpaceRenderer, type Theme } from './renderer3d';
 import { buildScene, evalCameraOverride } from './scene';
 
 interface Props {
@@ -52,10 +52,19 @@ export function SpaceCanvas({ program, t, view, dark, onViewChange, onErrors, sn
   const onDrawMsRef = useRef(onDrawMs);
   onDrawMsRef.current = onDrawMs;
   const [failure, setFailure] = useState<string | null>(null);
+  const [computing, setComputing] = useState(false);
   const theme = dark ? DARK : LIGHT;
   const override = evalCameraOverride(program, t);
   const overrideRef = useRef(override);
   overrideRef.current = override;
+  const viewRef = useRef(view);
+  viewRef.current = view;
+  const themeRef = useRef(theme);
+  themeRef.current = theme;
+  const tRef = useRef(t);
+  tRef.current = t;
+  const programRef = useRef(program);
+  programRef.current = program;
   const effRange = override?.range ?? view.range;
 
   useEffect(() => {
@@ -119,21 +128,99 @@ export function SpaceCanvas({ program, t, view, dark, onViewChange, onErrors, sn
   }, [snapshotRef, program, view]);
 
   const prevErrorsEmpty = useRef(true);
+  const compilingRef = useRef(false);
+  const mountedBuildRef = useRef(false);
+  const prevTRef = useRef(t);
   // 陽関数曲面 z=f(x,y) 等がある場合のみ表示範囲（ズーム）変化で図形を作り直す。
   // 媒介変数曲線・曲面・点・点群は GPU の uScale で拡大縮小するため再計算しない
   const hasDomainSurface = program.plots.some((p) => p.kind === 'surface');
   const buildRange = hasDomainSurface ? effRange : 0;
-  useEffect(() => {
-    const r = renderer.current;
-    if (!r) return;
-    const { scene, errors } = buildScene(program, { range: effRange, t, clip: view.clip });
-    r.setScene(scene);
+
+  const applyBuildErrors = (errors: Map<string, string>) => {
     if (errors.size > 0 || !prevErrorsEmpty.current) {
       prevErrorsEmpty.current = errors.size === 0;
       onErrors(errors);
     }
+  };
+
+  // program / clip / buildRange 変化時のシーン構築とシェーダーコンパイル。
+  // t の変化ではキャンセルしない（再生中に陰関数シェーダーが毎回キャンセルされて固まるのを防ぐ）
+  useEffect(() => {
+    const r = renderer.current;
+    if (!r) return;
+    mountedBuildRef.current = true;
+    prevTRef.current = tRef.current;
+    const commitScene = (scene: Scene, errors: Map<string, string>, builtT: number) => {
+      let finalScene = scene;
+      let finalErrors = errors;
+      if (builtT !== tRef.current && program.animated) {
+        const latest = buildScene(program, { range: effRange, t: tRef.current, clip: view.clip });
+        finalScene = latest.scene;
+        finalErrors = latest.errors;
+      }
+      r.setScene(finalScene);
+      r.draw(viewRef.current, themeRef.current, false, overrideRef.current, tRef.current, collectTextures(programRef.current));
+      if (labelRef.current) drawLabels(labelRef.current, viewRef.current, themeRef.current.text, overrideRef.current);
+      applyBuildErrors(finalErrors);
+      compilingRef.current = false;
+      setComputing(false);
+    };
+    // 未コンパイルのシェーダーがあるときは buildScene より前に「計算中…」を確定描画し、
+    // シェーダーを 1 つずつ区切ってコンパイルする
+    if (r.hasPendingProgramShaders(program)) {
+      let cancelled = false;
+      let timer: number | undefined;
+      let raf2: number | undefined;
+      compilingRef.current = true;
+      setComputing(true);
+      // 2 回の rAF を挟んでブラウザが「計算中…」を実際に画面へ描いてから重いコンパイルを始める
+      const raf1 = window.requestAnimationFrame(() => {
+        raf2 = window.requestAnimationFrame(() => {
+          if (cancelled || renderer.current !== r) return;
+          const builtT = tRef.current;
+          const { scene, errors } = buildScene(program, { range: effRange, t: builtT, clip: view.clip });
+          const step = () => {
+            if (cancelled || renderer.current !== r) return;
+            if (r.compileNextPendingShader(scene)) {
+              timer = window.setTimeout(step, 0);
+            } else {
+              // 最後の描画（ドライバの遅延コンパイル含む）も少し譲って「計算中…」を維持する
+              timer = window.setTimeout(() => {
+                if (cancelled || renderer.current !== r) return;
+                commitScene(scene, errors, builtT);
+              }, 0);
+            }
+          };
+          timer = window.setTimeout(step, 0);
+        });
+      });
+      return () => {
+        cancelled = true;
+        compilingRef.current = false;
+        window.cancelAnimationFrame(raf1);
+        if (raf2 !== undefined) window.cancelAnimationFrame(raf2);
+        if (timer !== undefined) window.clearTimeout(timer);
+      };
+    }
+    compilingRef.current = false;
+    const { scene, errors } = buildScene(program, { range: effRange, t: tRef.current, clip: view.clip });
+    r.setScene(scene);
+    applyBuildErrors(errors);
+    setComputing(false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [program, t, view.clip, buildRange]);
+  }, [program, view.clip, buildRange]);
+
+  // 再生・シークで t だけが変わったときの図形更新（シェーダーコンパイル中は割り込まない）
+  useEffect(() => {
+    if (!mountedBuildRef.current || prevTRef.current === t) return;
+    prevTRef.current = t;
+    const r = renderer.current;
+    if (!r || compilingRef.current) return;
+    const { scene, errors } = buildScene(program, { range: effRange, t, clip: view.clip });
+    r.setScene(scene);
+    applyBuildErrors(errors);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [t]);
 
   // override は毎レンダー新しいオブジェクトになり得るので、中身が変わったときだけ再描画する
   const ovKey = override
@@ -249,6 +336,7 @@ export function SpaceCanvas({ program, t, view, dark, onViewChange, onErrors, sn
         onOrbit={(dx, dy) => orbitBy(dx, dy, 0.012)}
         onSnap={(yaw, pitch) => onViewChange((v) => ({ ...v, yaw, pitch }))}
       />
+      {computing && <div className="graph-busy">計算中…</div>}
       {failure && <div className="space-failure">{failure}</div>}
     </div>
   );

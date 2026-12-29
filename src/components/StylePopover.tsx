@@ -11,6 +11,8 @@ interface Props {
   visual?: RowVisual;
   words?: string[];
   colorDim?: number;
+  displayColor?: string;
+  colorVaries?: boolean;
   styleError?: string;
   onChange: (color: string, style: RowStyle | undefined) => void;
   onClose: () => void;
@@ -118,7 +120,7 @@ function hsvToNormalizedExpr(h: number, s: number, v: number): string {
 }
 
 export function StylePopover(props: Props) {
-  const { color, style, visual, words = [], colorDim, styleError, onClose } = props;
+  const { color, style, visual, words = [], colorDim, displayColor, colorVaries, styleError, onClose } = props;
   const ref = useRef<HTMLDivElement>(null);
   const s = resolveStyle(style);
   const [closed, setClosed] = useState<Set<string>>(() => new Set());
@@ -279,8 +281,8 @@ export function StylePopover(props: Props) {
       {showColor && (
         <div className="sp-section">
           <div className="sp-head sp-head-toggle" onClick={() => toggleSection('color')} role="button" tabIndex={0} aria-expanded={isOpen('color')} onKeyDown={(e) => (e.key === 'Enter' || e.key === ' ') && (e.preventDefault(), toggleSection('color'))}>
-            <span className="sp-sec-icon" style={{ '--c': color } as React.CSSProperties} aria-hidden="true">
-              <span className="sp-color-dot" />
+            <span className="sp-sec-icon" style={{ '--c': displayColor ?? color } as React.CSSProperties} aria-hidden="true">
+              <span className={'sp-color-dot' + (colorVaries ? ' varies' : '')} />
             </span>
             <span className="sp-label">色</span>
             <SectionChevron open={isOpen('color')} />
