@@ -20,11 +20,13 @@ interface Props {
   onSetTimeMax: (tMax: number) => void;
   onSetTimeEnd: (mode: TimeEndMode) => void;
   onSpeedChange: (speed: number) => void;
+  // 再生スタイル・速度のドロップダウンをバー内に並べるか（詳細パネル側に出す場合は false）
+  showSettings?: boolean;
 }
 
 export const SPEEDS = [0.1, 0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2];
 
-const END_MODES: readonly { id: TimeEndMode; label: string }[] = [
+export const END_MODES: readonly { id: TimeEndMode; label: string }[] = [
   { id: 'loop', label: 'ループ' },
   { id: 'stop', label: '末尾で停止' },
   { id: 'continue', label: 'そのまま進む' },
@@ -32,6 +34,7 @@ const END_MODES: readonly { id: TimeEndMode; label: string }[] = [
 
 // グラフの下の再生バー: 再生 / 停止、t の値とスライダー（末尾可変）、末尾の挙動、速さ、t を 0 に戻す
 export function PlayBar(p: Props) {
+  const showSettings = p.showSettings ?? true;
   const max = Math.max(1e-6, p.tMax);
   const clamped = Math.min(Math.max(p.t, 0), max);
   const pct = (clamped / max) * 100;
@@ -70,32 +73,38 @@ export function PlayBar(p: Props) {
         />
         <TimeMaxInput value={p.tMax} onSet={p.onSetTimeMax} />
       </div>
-      <select
-        className="speed"
-        value={p.tEnd}
-        onChange={(e) => p.onSetTimeEnd(e.target.value as TimeEndMode)}
-        title="末尾に達したときの動き"
-        aria-label="末尾に達したときの動き"
-      >
-        {END_MODES.map((m) => (
-          <option key={m.id} value={m.id}>
-            {m.label}
-          </option>
-        ))}
-      </select>
-      <select
-        className="speed"
-        value={p.speed}
-        onChange={(e) => p.onSpeedChange(Number(e.target.value))}
-        title="再生の速さ（等倍 = 1秒で t が 1 進む）"
-        aria-label="再生の速さ"
-      >
-        {SPEEDS.map((v) => (
-          <option key={v} value={v}>
-            {v === 1 ? '等倍' : `×${v}`}
-          </option>
-        ))}
-      </select>
+      {showSettings && (
+        <>
+          <select
+            className="speed"
+            value={p.tEnd}
+            onChange={(e) => p.onSetTimeEnd(e.target.value as TimeEndMode)}
+            title="末尾に達したときの動き"
+            aria-label="末尾に達したときの動き"
+          >
+            {END_MODES.map((m) => (
+              <option key={m.id} value={m.id}>
+                {m.label}
+              </option>
+            ))}
+          </select>
+          <label className="play-speed-wrap" title="再生の速さ（×1 = 1秒で t が 1 進む）">
+            <span className="play-speed-label">速度</span>
+            <select
+              className="speed"
+              value={p.speed}
+              onChange={(e) => p.onSpeedChange(Number(e.target.value))}
+              aria-label="再生の速さ"
+            >
+              {SPEEDS.map((v) => (
+                <option key={v} value={v}>
+                  {v === 1 ? '×1 (等倍)' : `×${v}`}
+                </option>
+              ))}
+            </select>
+          </label>
+        </>
+      )}
       <button onClick={p.onResetTime} title="t を 0 に戻す（Home）" aria-label="t を 0 に戻す">
         ⟲
       </button>

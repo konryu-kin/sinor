@@ -327,20 +327,64 @@ export function GraphCanvas(props: Props) {
     return () => el.removeEventListener('wheel', onWheel);
   }, [onViewChange, canvas]);
 
-  // ドラッグで移動
+  // ドラッグで移動・2本指ピンチで拡大縮小＆パン
+  const pointers = useRef<Map<number, { x: number; y: number }>>(new Map());
+  const pinch = useRef<{ dist: number; mx: number; my: number } | null>(null);
   const drag = useRef<{ x: number; y: number } | null>(null);
+
   const onPointerDown = (e: React.PointerEvent) => {
     (e.target as Element).setPointerCapture(e.pointerId);
-    drag.current = { x: e.clientX, y: e.clientY };
+    pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (pointers.current.size === 2) {
+      const [a, b] = Array.from(pointers.current.values());
+      pinch.current = {
+        dist: Math.hypot(b.x - a.x, b.y - a.y),
+        mx: (a.x + b.x) / 2,
+        my: (a.y + b.y) / 2,
+      };
+      drag.current = null;
+    } else if (pointers.current.size === 1) {
+      drag.current = { x: e.clientX, y: e.clientY };
+      pinch.current = null;
+    }
   };
+
   const onPointerMove = (e: React.PointerEvent) => {
     const el = canvas.current;
-    if (el && onHoverCoord) {
+    if (el && onHoverCoord && e.pointerType === 'mouse') {
       const rect = el.getBoundingClientRect();
       const mx = e.clientX - rect.left - rect.width / 2;
       const my = e.clientY - rect.top - rect.height / 2;
       onHoverCoord({ x: view.cx + mx / view.scale, y: view.cy - my / view.scale });
     }
+    if (!pointers.current.has(e.pointerId)) return;
+    pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+    if (pointers.current.size >= 2 && pinch.current && el) {
+      const [a, b] = Array.from(pointers.current.values());
+      const dist = Math.hypot(b.x - a.x, b.y - a.y);
+      const mx = (a.x + b.x) / 2;
+      const my = (a.y + b.y) / 2;
+      const prev = pinch.current;
+      pinch.current = { dist, mx, my };
+      if (prev.dist <= 0 || dist <= 0) return;
+
+      const rect = el.getBoundingClientRect();
+      const pmx = prev.mx - rect.left - rect.width / 2;
+      const pmy = prev.my - rect.top - rect.height / 2;
+      const nmx = mx - rect.left - rect.width / 2;
+      const nmy = my - rect.top - rect.height / 2;
+      const factor = lockScaleRef.current ? 1 : dist / prev.dist;
+
+      onViewChange((v) => {
+        const scale = Math.min(Math.max(v.scale * factor, 1e-6), 1e9);
+        const wx = v.cx + pmx / v.scale;
+        const wy = v.cy - pmy / v.scale;
+        return { scale, cx: wx - nmx / scale, cy: wy + nmy / scale };
+      });
+      return;
+    }
+
     if (!drag.current) return;
     const dx = e.clientX - drag.current.x;
     const dy = e.clientY - drag.current.y;
@@ -348,8 +392,17 @@ export function GraphCanvas(props: Props) {
     const effScale = latest.current.view.scale;
     onViewChange((v) => ({ ...v, cx: v.cx - dx / effScale, cy: v.cy + dy / effScale }));
   };
-  const onPointerUp = () => {
-    drag.current = null;
+
+  const onPointerUp = (e: React.PointerEvent) => {
+    pointers.current.delete(e.pointerId);
+    if (pointers.current.size === 1) {
+      const [rem] = Array.from(pointers.current.values());
+      drag.current = { x: rem.x, y: rem.y };
+      pinch.current = null;
+    } else if (pointers.current.size === 0) {
+      drag.current = null;
+      pinch.current = null;
+    }
   };
   const onPointerLeave = () => {
     onHoverCoord?.(null);

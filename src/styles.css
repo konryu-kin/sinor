@@ -991,25 +991,6 @@ math-field:focus-within::part(virtual-keyboard-toggle) {
   color: var(--accent-text);
 }
 
-@media (max-width: 800px) {
-  .shell {
-    height: auto;
-    min-height: 100%;
-  }
-
-  .app {
-    grid-template-columns: 1fr;
-    grid-template-rows: 55vh auto;
-    flex: none;
-    height: auto;
-    overflow: visible;
-  }
-
-  .splitter.vertical {
-    display: none;
-  }
-}
-
 /* ファイルのタブ */
 .toolbar {
   align-items: center;
@@ -1181,6 +1162,18 @@ math-field:focus-within::part(virtual-keyboard-toggle) {
 
 .play-bar button.play:hover {
   filter: brightness(1.06);
+}
+
+.play-speed-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.play-speed-label {
+  font-size: 12px;
+  color: var(--muted);
+  white-space: nowrap;
 }
 
 .play-bar select.speed {
@@ -3667,7 +3660,7 @@ body > .ML__keyboard {
   --keyboard-background: var(--vk-bg);
   --keyboard-border: var(--vk-border);
   --keyboard-padding-top: 6px;
-  --keyboard-padding-bottom: 10px;
+  --keyboard-padding-bottom: max(10px, env(safe-area-inset-bottom, 0px));
   --keyboard-padding-horizontal: 10px;
   --keyboard-toolbar-text: var(--strong);
   --keyboard-toolbar-text-active: var(--accent-text);
@@ -3956,6 +3949,43 @@ body > .ML__keyboard .MLK__rows > .MLK__row > .MLK__keycap .photon-vk-inline i {
 }
 
 /* ツールチップ・バリアントパネル */
+/* 画面幅が狭い環境でも各レイヤーの列数に合わせてはみ出さず収める（PC 14列 / 他 11列） */
+body > .ML__keyboard #photon-pc-lower .MLK__rows,
+body > .ML__keyboard #photon-pc-upper .MLK__rows {
+  --keycap-width: min(var(--keycap-max-width), calc(100cqw / 14));
+}
+
+body > .ML__keyboard #photon-math-layer .MLK__rows,
+body > .ML__keyboard #photon-greek-layer .MLK__rows {
+  --keycap-width: min(var(--keycap-max-width), calc(100cqw / 11));
+}
+
+@media (max-width: 600px) {
+  body > .ML__keyboard {
+    --keyboard-padding-horizontal: 4px;
+    --keycap-gap: 3px;
+    --keycap-height: 38px;
+    --keycap-font-size: clamp(11px, 3.6cqw, 14px);
+    --keycap-small-font-size: 10.5px;
+    --keycap-extra-small-font-size: 9.5px;
+    --keycap-shift-font-size: 8px;
+  }
+
+  body > .ML__keyboard .MLK__rows > .MLK__row > .action {
+    padding: 4px 2px;
+  }
+
+  body > .ML__keyboard .MLK__rows > .MLK__row > .MLK__keycap.photon-vk-kw {
+    font-size: 10px;
+  }
+
+  body > .ML__keyboard .MLK__rows > .MLK__row > div .MLK__shift {
+    top: 2px;
+    right: 2px;
+    font-size: 8px;
+  }
+}
+
 body > .ML__keyboard [data-tooltip]::after {
   background: var(--strong);
   color: var(--bg);
@@ -4005,4 +4035,395 @@ body > .ML__keyboard .MLK__variant-panel {
 .graph-export-hint button:hover {
   background: color-mix(in srgb, var(--strong) 8%, var(--panel));
   border-color: color-mix(in srgb, var(--strong) 35%, var(--border));
+}
+
+/* モバイル・狭い画面向けのレイアウトとボトムシート（後続の上書きを避けるため末尾に置く） */
+.mobile-sheet-bar {
+  display: none;
+}
+
+@media (max-width: 800px) {
+  .shell {
+    height: 100svh;
+    height: 100dvh;
+    overflow: hidden;
+    padding-left: env(safe-area-inset-left, 0px);
+    padding-right: env(safe-area-inset-right, 0px);
+  }
+
+  .app {
+    position: relative;
+    display: block;
+    flex: 1;
+    min-height: 0;
+    overflow: hidden;
+  }
+
+  .app > .left {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    flex-direction: column;
+  }
+
+  .app > .left > .graph-area {
+    flex: 1;
+    min-height: 0;
+  }
+
+  .splitter.vertical {
+    display: none;
+  }
+
+  /* グラフの下から引き上げられるボトムシート */
+  .app > .right.mobile-sheet {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 20;
+    display: flex;
+    flex-direction: column;
+    height: 46dvh;
+    min-height: 58px;
+    max-height: 92dvh;
+    background: var(--bg);
+    border-top: 1px solid var(--border);
+    border-radius: 14px 14px 0 0;
+    box-shadow: 0 -6px 24px rgba(0, 0, 0, 0.14);
+    overflow: hidden;
+    transition: height 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .app > .right.mobile-sheet.sheet-peek {
+    height: 58px;
+  }
+
+  .app > .right.mobile-sheet.sheet-half {
+    height: 46dvh;
+  }
+
+  .app > .right.mobile-sheet.sheet-full {
+    height: 90dvh;
+  }
+
+  .app > .right.mobile-sheet.dragging {
+    transition: none;
+  }
+
+  html[data-vk-open='true'] .app > .right.mobile-sheet:not(.dragging) {
+    height: min(92dvh, calc(100dvh - 56px));
+  }
+
+  .app.graph-only > .right.mobile-sheet {
+    display: none;
+  }
+
+  .mobile-sheet-bar {
+    display: flex;
+    flex-direction: column;
+    flex-shrink: 0;
+    background: var(--bar);
+    border-bottom: 1px solid var(--border);
+    user-select: none;
+  }
+
+  .sheet-handle {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    height: 20px;
+    cursor: grab;
+    touch-action: none;
+  }
+
+  .sheet-handle:active {
+    cursor: grabbing;
+  }
+
+  .sheet-pill {
+    width: 36px;
+    height: 4px;
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--muted) 45%, transparent);
+  }
+
+  .sheet-bar-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    height: 36px;
+    padding: 0 10px 4px;
+  }
+
+  .sheet-tabs {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    padding: 2px;
+    background: color-mix(in srgb, var(--strong) 6%, transparent);
+    border-radius: 7px;
+  }
+
+  .sheet-tabs button {
+    border: none;
+    background: transparent;
+    color: var(--muted);
+    font-size: 12px;
+    font-weight: 500;
+    padding: 4px 12px;
+    border-radius: 5px;
+    cursor: pointer;
+  }
+
+  .sheet-tabs button.active {
+    background: var(--bg);
+    color: var(--strong);
+    font-weight: 600;
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
+  }
+
+  .sheet-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .sheet-play {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    height: 28px;
+    padding: 0 10px;
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    background: var(--bg);
+    color: var(--strong);
+    font-family: var(--mono);
+    font-size: 11.5px;
+    cursor: pointer;
+  }
+
+  .sheet-play.playing {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: var(--on-accent);
+  }
+
+  .sheet-t {
+    font-variant-numeric: tabular-nums;
+  }
+
+  .sheet-toggle {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 28px;
+    height: 28px;
+    padding: 0;
+    border: none;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--muted);
+    cursor: pointer;
+  }
+
+  .sheet-toggle:hover {
+    color: var(--strong);
+    background: color-mix(in srgb, var(--strong) 8%, transparent);
+  }
+
+  .sheet-meta-scroll {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    background: var(--panel);
+  }
+
+  .sheet-meta-scroll .play-bar {
+    border-top: none;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .sheet-peek .toolbar,
+  .sheet-peek .subbar,
+  .sheet-peek .expr-list,
+  .sheet-peek .sheet-meta-scroll {
+    visibility: hidden;
+    pointer-events: none;
+  }
+
+  .subbar {
+    position: static;
+    padding: 6px 10px;
+    border-bottom: 1px solid var(--border);
+    background: var(--panel);
+  }
+
+  .subbar + .expr-list {
+    padding-top: 8px;
+  }
+
+  .meta-stats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px 12px;
+  }
+
+  .meta {
+    padding: 12px 14px;
+  }
+
+  .play-bar {
+    gap: 8px;
+    min-height: 44px;
+    padding: 8px 12px;
+  }
+
+  .play-slider {
+    flex: 1 1 100px;
+    min-width: 80px;
+  }
+
+  .graph-tools {
+    opacity: 0.92;
+    top: 10px;
+    left: 10px;
+    right: 10px;
+  }
+
+  .graph-export-hint {
+    top: 46px;
+    bottom: auto;
+    left: 10px;
+    right: auto;
+  }
+
+  .view-gizmo {
+    transform: scale(0.8);
+    transform-origin: top right;
+    top: 44px;
+    right: 6px;
+  }
+
+  .toolbar {
+    gap: 6px;
+    padding: 4px 8px 0 10px;
+  }
+
+  .tab {
+    padding: 0 10px 4px;
+  }
+
+  .gs-panel {
+    max-width: calc(100vw - 24px);
+    max-height: calc(100dvh - 120px);
+    overflow-y: auto;
+  }
+
+  .style-popover {
+    max-width: calc(100vw - 24px);
+    max-height: min(60dvh, 420px);
+    overflow-y: auto;
+  }
+
+  /* モバイルは数式タップでキーボードを自動表示するため、欄内のキーボードアイコンを隠して表示幅を広げる */
+  math-field::part(virtual-keyboard-toggle) {
+    display: none;
+  }
+
+  math-field::part(content) {
+    padding-right: 6px;
+    -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 14px), transparent 100%);
+    mask-image: linear-gradient(to right, #000 calc(100% - 14px), transparent 100%);
+  }
+
+  .expr-gutter {
+    width: 38px;
+  }
+
+  .expr-body {
+    padding: 0 6px 0 6px;
+  }
+
+  .expr-row.in-folder {
+    margin-left: 14px;
+  }
+
+  .math-input math-field {
+    font-size: 19px;
+  }
+
+  .dialog-backdrop {
+    padding: 10px;
+  }
+
+  .dialog {
+    max-height: calc(100dvh - 20px);
+  }
+
+  .status-bar {
+    gap: 10px;
+    padding: 0 10px;
+    padding-bottom: env(safe-area-inset-bottom, 0px);
+    height: calc(30px + env(safe-area-inset-bottom, 0px));
+  }
+}
+
+@media (max-width: 560px) {
+  .subbar-text > span {
+    display: none;
+  }
+
+  .graph-tools-left > button,
+  .graph-tools-right .gs-trigger {
+    height: 26px;
+    padding: 0 8px;
+    font-size: 11.5px;
+  }
+
+  .style-popover {
+    left: 8px;
+    width: min(288px, calc(100vw - 24px));
+  }
+
+  .dialog-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .expr-actions {
+    position: absolute;
+    top: 6px;
+    right: 4px;
+    z-index: 2;
+    gap: 0;
+  }
+
+  .expr-body {
+    padding-right: 8px;
+  }
+
+  .math-input math-field {
+    font-size: 18px;
+  }
+}
+
+@media (pointer: coarse) {
+  math-field::part(virtual-keyboard-toggle) {
+    display: none;
+  }
+
+  .expr-row .expr-style,
+  .expr-row .expr-copy,
+  .expr-row .expr-delete {
+    opacity: 0.72;
+  }
+
+  .expr-row.focused .expr-style,
+  .expr-row.focused .expr-copy,
+  .expr-row.focused .expr-delete {
+    opacity: 1;
+  }
 }

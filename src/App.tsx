@@ -6,6 +6,7 @@ import { FileTabs } from './components/FileTabs';
 import { GraphCanvas } from './components/GraphCanvas';
 import { ImportBar } from './components/ImportBar';
 import { GraphSettings, MetaPanel, SpaceSettings } from './components/MetaPanel';
+import { MobileSheetBar, useMobileSheet } from './components/MobileSheet';
 import { PlayBar, SPEEDS } from './components/PlayBar';
 import { ProjectName } from './components/ProjectName';
 import { StatusBar } from './components/StatusBar';
@@ -166,6 +167,7 @@ export function App() {
   const leftRef = useRef<HTMLElement>(null);
   const graphAreaRef = useRef<HTMLDivElement>(null);
   const [layout, setLayout] = useState<Layout>(loadLayout);
+  const mobileSheet = useMobileSheet();
   // 再生ループから最新の速度を読むため
   const layoutRef = useRef(layout);
   layoutRef.current = layout;
@@ -365,12 +367,13 @@ export function App() {
   const tRef = useRef(0);
   useEffect(() => {
     if (!playing) return;
-    let last = performance.now();
+    let last: number | null = null;
     let raf = 0;
     const tick = (now: number) => {
-      // 前のフレームからの経過時間だけ進める（再生中に t を書き換えても、そこから続けて進む）
-      let tt = tRef.current + ((now - last) / 1000) * layoutRef.current.speed;
+      // rAF 同士の差分を使い、タブ復帰などの大きな跳びを抑える（再生中に t を書き換えてもそこから続けて進む）
+      const dt = last === null ? 0 : Math.min(Math.max((now - last) / 1000, 0), 0.1);
       last = now;
+      let tt = tRef.current + dt * layoutRef.current.speed;
       const max = tMaxRef.current;
       const endMode = tEndRef.current;
       if (tt >= max) {
@@ -1194,6 +1197,59 @@ export function App() {
     });
   };
 
+  const playBarEl = (
+    <PlayBar
+      playing={playing}
+      t={t}
+      tMax={tMax}
+      tEnd={tEnd}
+      speed={layout.speed}
+      tones={program.tones.length}
+      animated={program.animated}
+      showSettings={false}
+      onTogglePlay={togglePlay}
+      onResetTime={resetTime}
+      onSetTime={setTime}
+      onSetTimeMax={setTimeMax}
+      onSetTimeEnd={setTEnd}
+      onSpeedChange={(speed) => setLayout((l) => ({ ...l, speed }))}
+    />
+  );
+
+  const metaPanelEl = (
+    <MetaPanel
+      stats={activeStats}
+      throughput={throughput.current}
+      rowIds={shownRows.map((r) => r.id)}
+      program={program}
+      view={shownView}
+      onViewChange={setView}
+      view3d={view3d}
+      onView3dChange={setView3d}
+      canvasSize={canvasSize}
+      step={step}
+      onStepChange={setStep}
+      maxDepth={maxDepth}
+      onMaxDepthChange={setMaxDepth}
+      tolExp={tolExp}
+      onTolExpChange={setTolExp}
+      graph={graph}
+      onGraphChange={setGraph}
+      onExportImage={() => setExporting('image')}
+      onExportVideo={() => setExporting('video')}
+      onTimelapse={() => {
+        setTimelapse(timelapse === null ? Math.max(0, history.length - 1) : null);
+        if (mobileSheet.isMobile) mobileSheet.selectTab('expr');
+      }}
+      playback={{
+        tEnd,
+        onSetTimeEnd: setTEnd,
+        speed: layout.speed,
+        onSpeedChange: (speed) => setLayout((l) => ({ ...l, speed })),
+      }}
+    />
+  );
+
   return (
     <div className="shell">
     <div
@@ -1277,58 +1333,27 @@ export function App() {
             </div>
           )}
         </div>
-        <PlayBar
-          playing={playing}
-          t={t}
-          tMax={tMax}
-          tEnd={tEnd}
-          speed={layout.speed}
-          tones={program.tones.length}
-          animated={program.animated}
-          onTogglePlay={togglePlay}
-          onResetTime={resetTime}
-          onSetTime={setTime}
-          onSetTimeMax={setTimeMax}
-          onSetTimeEnd={setTEnd}
-          onSpeedChange={(speed) => setLayout((l) => ({ ...l, speed }))}
-        />
-        <Splitter
-          orientation="horizontal"
-          title="ドラッグでメタ情報の高さを変える（ダブルクリックで隠す / 出す）"
-          onDrag={(y) => {
-            const rect = leftRef.current!.getBoundingClientRect();
-            const height = Math.min(Math.max(rect.bottom - y, 60), rect.height - 120);
-            setLayout((l) => ({ ...l, metaHeight: height, metaCollapsed: false }));
-          }}
-          onDoubleClick={() => setLayout((l) => ({ ...l, metaCollapsed: !l.metaCollapsed }))}
-        />
-        <div
-          className={'meta-wrap' + (layout.metaCollapsed ? ' collapsed' : '')}
-          style={layout.metaHeight ? { height: layout.metaHeight } : undefined}
-        >
-        <MetaPanel
-          stats={activeStats}
-          throughput={throughput.current}
-          rowIds={shownRows.map((r) => r.id)}
-          program={program}
-          view={shownView}
-          onViewChange={setView}
-          view3d={view3d}
-          onView3dChange={setView3d}
-          canvasSize={canvasSize}
-          step={step}
-          onStepChange={setStep}
-          maxDepth={maxDepth}
-          onMaxDepthChange={setMaxDepth}
-          tolExp={tolExp}
-          onTolExpChange={setTolExp}
-          graph={graph}
-          onGraphChange={setGraph}
-          onExportImage={() => setExporting('image')}
-          onExportVideo={() => setExporting('video')}
-          onTimelapse={() => setTimelapse(timelapse === null ? Math.max(0, history.length - 1) : null)}
-        />
-        </div>
+        {!mobileSheet.isMobile && (
+          <>
+            {playBarEl}
+            <Splitter
+              orientation="horizontal"
+              title="ドラッグでメタ情報の高さを変える（ダブルクリックで隠す / 出す）"
+              onDrag={(y) => {
+                const rect = leftRef.current!.getBoundingClientRect();
+                const height = Math.min(Math.max(rect.bottom - y, 60), rect.height - 120);
+                setLayout((l) => ({ ...l, metaHeight: height, metaCollapsed: false }));
+              }}
+              onDoubleClick={() => setLayout((l) => ({ ...l, metaCollapsed: !l.metaCollapsed }))}
+            />
+            <div
+              className={'meta-wrap' + (layout.metaCollapsed ? ' collapsed' : '')}
+              style={layout.metaHeight ? { height: layout.metaHeight } : undefined}
+            >
+              {metaPanelEl}
+            </div>
+          </>
+        )}
         <input
           ref={fileInput}
           type="file"
@@ -1351,7 +1376,27 @@ export function App() {
         }}
         onDoubleClick={() => setLayout((l) => ({ ...l, left: 0.5 }))}
       />
-      <section className="right">
+      <section className={'right' + mobileSheet.sheetClass} style={mobileSheet.sheetStyle}>
+        {mobileSheet.isMobile && (
+          <MobileSheetBar
+            tab={mobileSheet.tab}
+            detent={mobileSheet.detent}
+            playing={playing}
+            t={t}
+            animated={program.animated}
+            onSelectTab={mobileSheet.selectTab}
+            onTogglePeek={mobileSheet.togglePeek}
+            onTogglePlay={togglePlay}
+            handleProps={mobileSheet.handleProps}
+          />
+        )}
+        {mobileSheet.isMobile && mobileSheet.tab === 'meta' ? (
+          <div className="sheet-meta-scroll">
+            {playBarEl}
+            {metaPanelEl}
+          </div>
+        ) : (
+        <>
         <header className="toolbar">
           <ProjectName name={name} onChange={setName} />
           <div className="toolbar-actions">
@@ -1479,6 +1524,8 @@ export function App() {
           <div className="expr-toast" role="status" aria-live="polite">
             {toast}
           </div>
+        )}
+        </>
         )}
       </section>
       {confirmAction && (

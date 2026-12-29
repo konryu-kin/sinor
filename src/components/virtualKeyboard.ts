@@ -189,7 +189,7 @@ const makePcLayer = (id: string, upper: boolean) => {
         ...charRow(ch('zxcvbnm')),
         { latex: ',', shift: { label: '<' } },
         { latex: '.', shift: { label: '>' } },
-        { label: '/', insert: '\\frac{#@}{#?}', tooltip: '分数' },
+        { label: '/', command: ['performWithFeedback', 'photon-frac'], tooltip: '分数' },
         disabledKey('\\', '_'),
         shiftKey,
       ];
@@ -221,7 +221,7 @@ export const PHOTON_KEYBOARD_LAYOUTS: VirtualKeyboardLayout[] = [
             { latex: 'x^{2}', label: inline('<i>x</i>²'), insert: '^{2}', tooltip: '2 乗', class: 'photon-vk-nowrap' },
             { latex: 'x^{n}', label: inline('<i>x</i><sup><i>n</i></sup>'), insert: '^{#?}', tooltip: '累乗', class: 'photon-vk-nowrap' },
             { latex: 'x_{n}', label: inline('<i>x</i><sub><i>n</i></sub>'), insert: '_{#?}', tooltip: '添字', class: 'photon-vk-nowrap' },
-            { label: '⁄', latex: '\\frac{#@}{#?}', tooltip: '分数' },
+            { label: '⁄', command: ['performWithFeedback', 'photon-frac'], tooltip: '分数' },
             { label: '√', insert: '\\sqrt{#0}', tooltip: '平方根' },
             { label: inline('<sup><i>n</i></sup>√'), insert: '\\sqrt[#?]{#0}', tooltip: 'n 乗根', class: 'small photon-vk-nowrap' },
             { label: inline('|<i>x</i>|'), insert: '\\left|#0\\right|', tooltip: '絶対値・要素数', class: 'small photon-vk-nowrap' },
@@ -427,6 +427,7 @@ export function installPhotonVirtualKeyboard(): void {
     ensureToolbarCloseButton(vk);
     const h = vk.visible ? Math.max(0, Math.round(vk.boundingRect?.height ?? 0)) : 0;
     document.documentElement.style.setProperty('--vk-height', `${h}px`);
+    document.documentElement.dataset.vkOpen = h > 0 ? 'true' : 'false';
     if (h > 0) {
       window.requestAnimationFrame(() => {
         ensureToolbarCloseButton(vk);
@@ -445,13 +446,22 @@ export function installPhotonVirtualKeyboard(): void {
     const arg = raw[0] === 'performWithFeedback' && raw.length > 2 ? raw[2] : raw[1];
     const mf = getActiveMathfield();
 
-    if (head === 'photon-enter' || head === 'photon-newline' || head === 'photon-space' || head === 'photon-quote' || head === 'photon-tab') {
+    if (
+      head === 'photon-enter' ||
+      head === 'photon-newline' ||
+      head === 'photon-space' ||
+      head === 'photon-quote' ||
+      head === 'photon-tab' ||
+      head === 'photon-frac'
+    ) {
       if (!mf) return false;
       if (head === 'photon-enter') dispatchKey(mf, 'Enter', false);
       else if (head === 'photon-newline') dispatchKey(mf, 'Enter', true);
       else if (head === 'photon-space') dispatchKey(mf, ' ', false);
       else if (head === 'photon-quote') dispatchKey(mf, '"', false);
-      else if (head === 'photon-tab') {
+      else if (head === 'photon-frac') {
+        if (!dispatchKey(mf, '/', false)) mf.executeCommand(['insert', '\\frac{#@}{#?}']);
+      } else if (head === 'photon-tab') {
         if (!dispatchKey(mf, 'Tab', false)) mf.executeCommand('moveToNextPlaceholder');
       }
       return true;

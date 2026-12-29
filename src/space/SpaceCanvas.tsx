@@ -265,36 +265,91 @@ export function SpaceCanvas({ program, t, view, dark, onViewChange, onErrors, sn
     }
   };
 
-  // ドラッグで回転、Shift+ドラッグ または 右ドラッグでパン
+  // ドラッグで回転、Shift+ドラッグ / 右ドラッグでパン、2本指ピンチで拡大縮小＆パン
+  const pointers = useRef<Map<number, { x: number; y: number }>>(new Map());
+  const pinch = useRef<{ dist: number; mx: number; my: number } | null>(null);
   const drag = useRef<{ x: number; y: number; pan: boolean } | null>(null);
+
+  const panBy = (dx: number, dy: number) => {
+    onViewChange((v) => {
+      const { right, up } = cameraBasis(v, override);
+      const k = (effRange * 3.2) / Math.max(200, Math.min(size.w, size.h));
+      const cur = v.target ?? [0, 0, 0];
+      const next: Vec3 = [
+        cur[0] + (-dx * right[0] + dy * up[0]) * k,
+        cur[1] + (-dx * right[1] + dy * up[1]) * k,
+        cur[2] + (-dx * right[2] + dy * up[2]) * k,
+      ];
+      return { ...v, target: next };
+    });
+  };
+
   const onPointerDown = (e: React.PointerEvent) => {
     (e.target as Element).setPointerCapture(e.pointerId);
-    drag.current = { x: e.clientX, y: e.clientY, pan: e.shiftKey || e.button === 2 };
+    pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (pointers.current.size === 2) {
+      const [a, b] = Array.from(pointers.current.values());
+      pinch.current = {
+        dist: Math.hypot(b.x - a.x, b.y - a.y),
+        mx: (a.x + b.x) / 2,
+        my: (a.y + b.y) / 2,
+      };
+      drag.current = null;
+    } else if (pointers.current.size === 1) {
+      drag.current = { x: e.clientX, y: e.clientY, pan: e.shiftKey || e.button === 2 };
+      pinch.current = null;
+    }
   };
+
   const onPointerMove = (e: React.PointerEvent) => {
+    if (!pointers.current.has(e.pointerId)) return;
+    pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+    if (pointers.current.size >= 2 && pinch.current) {
+      const [a, b] = Array.from(pointers.current.values());
+      const dist = Math.hypot(b.x - a.x, b.y - a.y);
+      const mx = (a.x + b.x) / 2;
+      const my = (a.y + b.y) / 2;
+      const prev = pinch.current;
+      pinch.current = { dist, mx, my };
+      const dx = mx - prev.mx;
+      const dy = my - prev.my;
+      if (dx !== 0 || dy !== 0) panBy(dx, dy);
+      if (prev.dist > 0 && dist > 0) {
+        const k = prev.dist / dist;
+        const ov = overrideRef.current;
+        if (ov?.eye && ov?.fov === undefined) {
+          onViewChange((v) =>
+            v.ortho
+              ? { ...v, range: Math.min(1e6, Math.max(1e-4, v.range * k)) }
+              : { ...v, fov: Math.min(MAX_FOV, Math.max(MIN_FOV, (v.fov ?? DEFAULT_FOV) * k)) },
+          );
+        } else {
+          onViewChange((v) => ({ ...v, range: Math.min(1e6, Math.max(1e-4, v.range * k)) }));
+        }
+      }
+      return;
+    }
+
     if (!drag.current) return;
     const dx = e.clientX - drag.current.x;
     const dy = e.clientY - drag.current.y;
     const pan = drag.current.pan;
     drag.current = { x: e.clientX, y: e.clientY, pan };
-    if (pan) {
-      onViewChange((v) => {
-        const { right, up } = cameraBasis(v, override);
-        const k = (effRange * 3.2) / Math.max(200, Math.min(size.w, size.h));
-        const cur = v.target ?? [0, 0, 0];
-        const next: Vec3 = [
-          cur[0] + (-dx * right[0] + dy * up[0]) * k,
-          cur[1] + (-dx * right[1] + dy * up[1]) * k,
-          cur[2] + (-dx * right[2] + dy * up[2]) * k,
-        ];
-        return { ...v, target: next };
-      });
-    } else {
-      orbitBy(dx, dy);
-    }
+    if (pan) panBy(dx, dy);
+    else orbitBy(dx, dy);
   };
-  const onPointerUp = () => {
-    drag.current = null;
+
+  const onPointerUp = (e: React.PointerEvent) => {
+    pointers.current.delete(e.pointerId);
+    if (pointers.current.size === 1) {
+      const [rem] = Array.from(pointers.current.values());
+      drag.current = { x: rem.x, y: rem.y, pan: false };
+      pinch.current = null;
+    } else if (pointers.current.size === 0) {
+      drag.current = null;
+      pinch.current = null;
+    }
   };
 
   // ホイールで拡大・縮小（Alt+ホイール、またはカメラ位置が固定で画角が自由なときは透視投影で画角を変える）

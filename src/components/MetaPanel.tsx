@@ -4,6 +4,8 @@ import type { RenderStats, View } from '../engine/renderer';
 import { DEFAULT_GRAPH_STYLE, type GraphStyle } from '../engine/style';
 import { DEFAULT_FOV, DEFAULT_VIEW_3D, MAX_FOV, MIN_FOV, type View3D } from '../space/geometry';
 import { compact, sci, timeOrder, type Throughput } from '../timeOrder';
+import type { TimeEndMode } from '../project';
+import { END_MODES, SPEEDS } from './PlayBar';
 
 interface Props {
   stats: RenderStats | null;
@@ -29,6 +31,13 @@ interface Props {
   throughput: Throughput;
   // 表示中のファイルの行の順番（内訳に行番号を出すため）
   rowIds: string[];
+  // 再生設定（詳細パネル内で操作する場合）
+  playback?: {
+    tEnd: TimeEndMode;
+    onSetTimeEnd: (mode: TimeEndMode) => void;
+    speed: number;
+    onSpeedChange: (speed: number) => void;
+  };
 }
 
 // 行ごとの演算数と時間の桁（重い順）
@@ -80,7 +89,44 @@ export function MetaPanel(p: Props) {
 
   return (
     <div className="meta">
-      {/* 1. 表示範囲 */}
+      {/* 1. 再生設定（スライダーのすぐ下に置く） */}
+      {p.playback && (
+        <section className="meta-section">
+          <div className="meta-heading">再生</div>
+          <div className="meta-controls">
+            <label title="末尾に達したときの動き">
+              スタイル
+              <select
+                value={p.playback.tEnd}
+                onChange={(e) => p.playback!.onSetTimeEnd(e.target.value as TimeEndMode)}
+                aria-label="再生スタイル"
+              >
+                {END_MODES.map((m) => (
+                  <option key={m.id} value={m.id}>
+                    {m.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label title="再生の速さ（×1 = 1秒で t が 1 進む）">
+              速度
+              <select
+                value={p.playback.speed}
+                onChange={(e) => p.playback!.onSpeedChange(Number(e.target.value))}
+                aria-label="再生速度"
+              >
+                {SPEEDS.map((v) => (
+                  <option key={v} value={v}>
+                    {v === 1 ? '×1 (等倍)' : `×${v}`}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
+        </section>
+      )}
+
+      {/* 2. 表示範囲 */}
       <section className="meta-section">
         <div className="meta-heading">表示範囲</div>
         {p.program.space && p.view3d ? (

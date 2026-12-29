@@ -3,6 +3,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ExpressionList, type RowKind } from '../components/ExpressionList';
+import { MobileSheetBar, useMobileSheet } from '../components/MobileSheet';
 import { PlayBar } from '../components/PlayBar';
 import { Splitter } from '../components/Splitter';
 import { ToneEngine } from '../engine/audio';
@@ -55,6 +56,7 @@ export function SpaceApp() {
   const [rows, setRows] = useState<Row[]>(initial.rows);
   const [view, setView] = useState<View3D>(initial.view);
   const [left, setLeft] = useState(initial.left);
+  const mobileSheet = useMobileSheet();
   const [speed, setSpeed] = useState(initial.speed);
   const [focusId, setFocusId] = useState<string | null>(null);
   const [t, setT] = useState(0);
@@ -106,11 +108,12 @@ export function SpaceApp() {
   speedRef.current = speed;
   useEffect(() => {
     if (!playing) return;
-    let last = performance.now();
+    let last: number | null = null;
     let raf = 0;
     const tick = (now: number) => {
-      let tt = tRef.current + ((now - last) / 1000) * speedRef.current;
+      const dt = last === null ? 0 : Math.min(Math.max((now - last) / 1000, 0), 0.1);
       last = now;
+      let tt = tRef.current + dt * speedRef.current;
       const max = tMaxRef.current;
       const endMode = tEndRef.current;
       if (tt >= max) {
@@ -207,6 +210,24 @@ export function SpaceApp() {
   const onViewChange = useCallback((u: (v: View3D) => View3D) => setView(u), []);
   const onErrors = useCallback((errors: Map<string, string>) => setWarnings(errors), []);
 
+  const playBarEl = (
+    <PlayBar
+      playing={playing}
+      t={t}
+      tMax={tMax}
+      tEnd={tEnd}
+      speed={speed}
+      tones={program.tones.length}
+      animated={program.animated}
+      onTogglePlay={togglePlay}
+      onResetTime={() => setTime(0)}
+      onSetTime={setTime}
+      onSetTimeMax={setTimeMax}
+      onSetTimeEnd={setTEnd}
+      onSpeedChange={setSpeed}
+    />
+  );
+
   return (
     <div className="shell">
       <div ref={appRef} className="app" style={{ '--left': `${left * 100}%` } as React.CSSProperties}>
@@ -219,21 +240,7 @@ export function SpaceApp() {
               </button>
             </div>
           </div>
-          <PlayBar
-            playing={playing}
-            t={t}
-            tMax={tMax}
-            tEnd={tEnd}
-            speed={speed}
-            tones={program.tones.length}
-            animated={program.animated}
-            onTogglePlay={togglePlay}
-            onResetTime={() => setTime(0)}
-            onSetTime={setTime}
-            onSetTimeMax={setTimeMax}
-            onSetTimeEnd={setTEnd}
-            onSpeedChange={setSpeed}
-          />
+          {!mobileSheet.isMobile && playBarEl}
         </section>
         <Splitter
           orientation="vertical"
@@ -244,33 +251,53 @@ export function SpaceApp() {
           }}
           onDoubleClick={() => setLeft(0.6)}
         />
-        <section className="right">
-          <header className="toolbar">
-            <span className="logo">photon3D</span>
-            <span className="sep" />
-            <a className="app-switch" href="./" title="2次元の photon を開く">
-              2D の photon へ
-            </a>
-          </header>
-          <div className="subbar">
-            <span>ドラッグで回転 / ホイールで拡大・縮小。描けるのは z = f(x, y)、点 (a, b, c)、(…) for 0 ≤ s ≤ 1 の空間曲線</span>
-          </div>
-          <ExpressionList
-            rows={rows}
-            results={program.results}
-            warnings={warnings}
-            focusId={focusId}
-            words={program.words}
-            onChange={(id, latex) => update(id, (r) => ({ ...r, latex }))}
-            onInsertAfter={insertAfter}
-            onDelete={deleteRow}
-            onToggleHidden={(id) => update(id, (r) => ({ ...r, hidden: !r.hidden }))}
-            onStyleChange={(id, color: string, style: RowStyle | undefined) => update(id, (r) => ({ ...r, color, style }))}
-            onFocus={setFocusId}
-            onAdd={addRow}
-            onToggleCollapsed={(id) => update(id, (r) => ({ ...r, collapsed: !r.collapsed }))}
-            onToggleInFolder={(id) => update(id, (r) => ({ ...r, inFolder: !r.inFolder }))}
-          />
+        <section className={'right' + mobileSheet.sheetClass} style={mobileSheet.sheetStyle}>
+          {mobileSheet.isMobile && (
+            <MobileSheetBar
+              tab={mobileSheet.tab}
+              metaLabel="再生"
+              detent={mobileSheet.detent}
+              playing={playing}
+              t={t}
+              animated={program.animated}
+              onSelectTab={mobileSheet.selectTab}
+              onTogglePeek={mobileSheet.togglePeek}
+              onTogglePlay={togglePlay}
+              handleProps={mobileSheet.handleProps}
+            />
+          )}
+          {mobileSheet.isMobile && mobileSheet.tab === 'meta' ? (
+            <div className="sheet-meta-scroll">{playBarEl}</div>
+          ) : (
+            <>
+              <header className="toolbar">
+                <span className="logo">photon3D</span>
+                <span className="sep" />
+                <a className="app-switch" href="./" title="2次元の photon を開く">
+                  2D の photon へ
+                </a>
+              </header>
+              <div className="subbar">
+                <span>ドラッグで回転 / ホイールで拡大・縮小。描けるのは z = f(x, y)、点 (a, b, c)、(…) for 0 ≤ s ≤ 1 の空間曲線</span>
+              </div>
+              <ExpressionList
+                rows={rows}
+                results={program.results}
+                warnings={warnings}
+                focusId={focusId}
+                words={program.words}
+                onChange={(id, latex) => update(id, (r) => ({ ...r, latex }))}
+                onInsertAfter={insertAfter}
+                onDelete={deleteRow}
+                onToggleHidden={(id) => update(id, (r) => ({ ...r, hidden: !r.hidden }))}
+                onStyleChange={(id, color: string, style: RowStyle | undefined) => update(id, (r) => ({ ...r, color, style }))}
+                onFocus={setFocusId}
+                onAdd={addRow}
+                onToggleCollapsed={(id) => update(id, (r) => ({ ...r, collapsed: !r.collapsed }))}
+                onToggleInFolder={(id) => update(id, (r) => ({ ...r, inFolder: !r.inFolder }))}
+              />
+            </>
+          )}
         </section>
       </div>
     </div>

@@ -528,6 +528,144 @@ function findRangeStart(mf: MathfieldElement, end: number, rawMatch: string): nu
 }
 
 // \mathrm{…} / {\rm …} / " テキストモードの末尾で → キーを押したとき、\operatorname{…} に確定して外へ抜ける
+// MathLive の \frac{#@}{#?} は RIGHT_DELIM のキーが "\\rfloor" なのに atom.value が "⌋" (U+230B) のため、
+// \lfloor x \rfloor や \lceil x \rceil の後ろで / を押すと y = ごと分子に吸い込まれてしまう。
+// 閉じ括弧の対応表を補い、= / + / - / 空白 / , などで確実に止まる分子範囲を計算する。
+const CLOSE_TO_OPEN: Record<string, string> = {
+  ')': '(',
+  ']': '[',
+  '}': '{',
+  '\\}': '\\{',
+  '\\rbrace': '\\lbrace',
+  '\\rparen': '\\lparen',
+  '\\rbrack': '\\lbrack',
+  '\\rfloor': '\\lfloor',
+  '\u230b': '\u230a',
+  '\\rceil': '\\lceil',
+  '\u2309': '\u2308',
+  '\\rangle': '\\langle',
+  '\u27e9': '\u27e8',
+  '\u232a': '\u2329',
+};
+
+const OPEN_EQUIV: Record<string, string> = {
+  '\\lfloor': '\u230a',
+  '\u230a': '\\lfloor',
+  '\\lceil': '\u2308',
+  '\u2308': '\\lceil',
+  '\\langle': '\u27e8',
+  '\u27e8': '\\langle',
+  '\u2329': '\\langle',
+};
+
+const KEYWORD_OPS = new Set(['where', 'for', 'otherwise']);
+
+interface MlFracAtom {
+  type?: string;
+  value?: string;
+  command?: string;
+  isFirstSibling?: boolean;
+  leftSibling?: MlFracAtom | null;
+  body?: MlFracAtom[];
+}
+
+function getCloseMatch(atom: MlFracAtom): string | undefined {
+  if (atom.value && atom.value in CLOSE_TO_OPEN) return CLOSE_TO_OPEN[atom.value];
+  if (atom.command && atom.command in CLOSE_TO_OPEN) return CLOSE_TO_OPEN[atom.command];
+  return undefined;
+}
+
+function matchesOpen(atom: MlFracAtom, expected: string): boolean {
+  const equiv = OPEN_EQUIV[expected];
+  return (
+    atom.value === expected ||
+    atom.command === expected ||
+    (equiv !== undefined && (atom.value === equiv || atom.command === equiv))
+  );
+}
+
+function isKeywordOp(atom: MlFracAtom): boolean {
+  if (atom.command !== '\\operatorname' && atom.command !== '\\operatorname*') return false;
+  const text = (atom.body ?? [])
+    .filter((b) => b.type !== 'first' && typeof b.value === 'string')
+    .map((b) => b.value)
+    .join('');
+  return KEYWORD_OPS.has(text);
+}
+
+function isNumeratorAtom(atom: MlFracAtom): boolean {
+  if (!atom.type) return false;
+  if (atom.type === 'extensible-symbol') return false;
+  if (isKeywordOp(atom)) return false;
+  return /^(mord|surd|subsup|leftright|mop|mclose)$/.test(atom.type);
+}
+
+function insertPhotonFraction(mf: MathfieldElement): boolean {
+  if (mf.readOnly || mf.mode !== 'math' || !mf.selectionIsCollapsed) return false;
+  const model = (mf as unknown as {
+    _mathfield?: {
+      model?: {
+        at: (i: number) => MlFracAtom | undefined;
+        offsetOf: (a: MlFracAtom) => number;
+      };
+    };
+  })._mathfield?.model;
+  if (!model) return false;
+
+  const endPos = mf.position;
+  const atomAtCursor = model.at(endPos);
+  if (!atomAtCursor || atomAtCursor.isFirstSibling) {
+    mf.insert('\\frac{#?}{#?}', { selectionMode: 'placeholder' });
+    return true;
+  }
+
+  let atom: MlFracAtom = atomAtCursor;
+  const stack: string[] = [];
+  let unmatched = false;
+
+  while (!atom.isFirstSibling) {
+    const closeOpen = getCloseMatch(atom);
+    if (atom.type === 'mclose' && closeOpen) {
+      stack.unshift(closeOpen);
+    } else if (stack.length > 0) {
+      if (atom.type === 'mopen' && matchesOpen(atom, stack[0])) {
+        stack.shift();
+      } else if (atom.type === 'mrel' && atom.value === '=') {
+        unmatched = true;
+        break;
+      }
+    } else if (!isNumeratorAtom(atom)) {
+      break;
+    }
+    const left = atom.leftSibling;
+    if (!left) break;
+    atom = left;
+  }
+
+  if (unmatched || stack.length > 0 || atom === atomAtCursor) {
+    mf.insert('\\frac{#?}{#?}', { selectionMode: 'placeholder' });
+    return true;
+  }
+
+  const startPos = model.offsetOf(atom);
+  const numLatex = startPos >= 0 && startPos < endPos ? mf.getValue(startPos, endPos, 'latex') : '';
+  if (!numLatex) {
+    mf.insert('\\frac{#?}{#?}', { selectionMode: 'placeholder' });
+    return true;
+  }
+
+  mf.selection = { ranges: [[startPos, endPos]] };
+  mf.insert(`\\frac{${numLatex}}{#?}`, { insertionMode: 'replaceSelection', selectionMode: 'placeholder' });
+  return true;
+}
+
+// モバイル・タッチ端末では数式欄のキーボードアイコンを隠して表示幅を広げ、フォーカス / タップで自動表示する
+function maybeShowMobileKeyboard(mf: MathfieldElement): void {
+  if (mf.readOnly || typeof window === 'undefined') return;
+  if (!window.matchMedia('(max-width: 800px), (pointer: coarse)').matches) return;
+  window.mathVirtualKeyboard?.show({ animate: true });
+}
+
 // \operatorname{…} の前後には視覚上動かない境界オフセット（入口の first と出口の Atom 自身）がある。
 // ← / → でそこを踏んだときだけ追加で 1 ステップ進めて、1 回の入力で必ず 1 文字分動くようにする
 interface MlAtomLike {
@@ -730,6 +868,11 @@ function MathLine(props: LineProps) {
     });
     mf.addEventListener('focus', () => {
       latest.current.onFocus();
+      maybeShowMobileKeyboard(mf);
+      window.requestAnimationFrame(() => ensureVisibleAboveKeyboard(mf));
+    });
+    mf.addEventListener('click', () => {
+      maybeShowMobileKeyboard(mf);
       window.requestAnimationFrame(() => ensureVisibleAboveKeyboard(mf));
     });
     mf.addEventListener('blur', () => setAc(null));
@@ -786,6 +929,13 @@ function MathLine(props: LineProps) {
             }
           } else {
             latest.current.onEnter();
+          }
+        } else if (e.key === '/' && !e.ctrlKey && !e.metaKey && !e.altKey && !e.isComposing && mf.mode === 'math') {
+          if (insertPhotonFraction(mf)) {
+            e.preventDefault();
+            e.stopPropagation();
+            setAc(null);
+            latest.current.onChange(mf.value);
           }
         } else if (e.key === ' ' && !e.ctrlKey && !e.metaKey && !e.altKey && mf.mode === 'math') {
           // 数式モードでの Space は空白（\;）を入れる（分数・上付きなどから抜けるのは → キー）
@@ -994,6 +1144,11 @@ export function CompactMathField(props: {
     );
     mf.setAttribute('aria-label', latest.current.ariaLabel);
     mf.addEventListener('focus', () => {
+      maybeShowMobileKeyboard(mf);
+      window.requestAnimationFrame(() => ensureVisibleAboveKeyboard(mf));
+    });
+    mf.addEventListener('click', () => {
+      maybeShowMobileKeyboard(mf);
       window.requestAnimationFrame(() => ensureVisibleAboveKeyboard(mf));
     });
     const quote = () => {
