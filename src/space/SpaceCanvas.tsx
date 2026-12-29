@@ -447,7 +447,7 @@ function ViewGizmo({
     const alreadyHere = isPole
       ? Math.abs(view.pitch - axis.pitch) < 0.04
       : Math.abs(view.pitch - axis.pitch) < 0.04 && angleDiff(view.yaw, axis.yaw) < 0.04;
-    if (axis.positive && alreadyHere) {
+    if (alreadyHere) {
       onSnap(axis.oppYaw, axis.oppPitch);
     } else {
       onSnap(axis.yaw, axis.pitch);

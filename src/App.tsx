@@ -927,8 +927,8 @@ export function App() {
 
   const notifyExportLocked = (e: React.SyntheticEvent) => {
     if (!hasActiveExport || snap !== null) return;
-    const tag = (e.target as HTMLElement | null)?.tagName;
-    if (tag !== 'CANVAS') return;
+    const target = e.target as Element | null;
+    if (!target || (target.tagName !== 'CANVAS' && !target.closest('.view-gizmo'))) return;
     setExportLockHint(true);
     if (exportHintTimer.current !== null) window.clearTimeout(exportHintTimer.current);
     exportHintTimer.current = window.setTimeout(() => {
@@ -1205,7 +1205,7 @@ export function App() {
         <div
           className="graph-area"
           ref={graphAreaRef}
-          onPointerDown={notifyExportLocked}
+          onPointerDownCapture={notifyExportLocked}
           onWheel={notifyExportLocked}
         >
         {activeFile.dim === '3d' ? (
