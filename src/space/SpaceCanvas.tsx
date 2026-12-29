@@ -10,6 +10,8 @@ import {
   clampPitch,
   DEFAULT_FOV,
   eyeOf,
+  MAX_FOV,
+  MIN_FOV,
   project,
   targetOf,
   tickStep,
@@ -208,15 +210,19 @@ export function SpaceCanvas({ program, t, view, dark, onViewChange, onErrors, sn
     drag.current = null;
   };
 
-  // ホイールで拡大・縮小（カメラ位置が固定で画角が自由なときは画角ズーム、それ以外は表示範囲を変える）
+  // ホイールで拡大・縮小（Alt+ホイール、またはカメラ位置が固定で画角が自由なときは透視投影で画角を変える）
   useEffect(() => {
     const el = labelRef.current!;
     const onWheel = (e: WheelEvent) => {
       e.preventDefault();
       const k = Math.exp(e.deltaY * 0.0015);
       const ov = overrideRef.current;
-      if (ov?.eye && ov.fov === undefined) {
-        onViewChange((v) => ({ ...v, fov: Math.min(2.5, Math.max(0.08, (v.fov ?? DEFAULT_FOV) * k)) }));
+      if ((e.altKey || ov?.eye) && ov?.fov === undefined) {
+        onViewChange((v) =>
+          v.ortho
+            ? { ...v, range: Math.min(1e6, Math.max(1e-4, v.range * k)) }
+            : { ...v, fov: Math.min(MAX_FOV, Math.max(MIN_FOV, (v.fov ?? DEFAULT_FOV) * k)) },
+        );
       } else {
         onViewChange((v) => ({ ...v, range: Math.min(1e6, Math.max(1e-4, v.range * k)) }));
       }

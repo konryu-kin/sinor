@@ -53,6 +53,8 @@ export const DEFAULT_VIEW_3D: View3D = {
 // カメラの距離（シーンの座標）と、短い方の辺の視野角。箱（対角の半分 √3）がどの向きでも収まる大きさ
 const CAMERA_DIST = 6.4;
 export const DEFAULT_FOV = (34 * Math.PI) / 180;
+export const MIN_FOV = 0.08;
+export const MAX_FOV = 2.5;
 
 export type Vec3 = [number, number, number];
 export type Mat4 = Float32Array;

@@ -14,6 +14,7 @@ import { Timelapse } from './components/Timelapse';
 import { ToneEngine } from './engine/audio';
 import { DEFAULT_VIEW_3D, type View3D } from './space/geometry';
 import { SpaceCanvas } from './space/SpaceCanvas';
+import { evalCameraOverride } from './space/scene';
 import { clock, DEFAULT_MAX_DEPTH } from './engine/compiler';
 import { buildProgram, folderOf, PRELUDE, type ExportBinding, type ExportTarget, type Row, type SourceFile } from './engine/program';
 import { DEFAULT_VIEW, type RenderStats, type View } from './engine/renderer';
@@ -1215,7 +1216,12 @@ export function App() {
             </div>
             <div className="graph-tools-right">
               {activeFile.dim === '3d' ? (
-                <SpaceSettings view={view3d} onChange={setView3d} />
+                <SpaceSettings
+                  view={view3d}
+                  onChange={setView3d}
+                  fovLocked={program.exportFns.has('camFov')}
+                  overrideFov={evalCameraOverride(program, t)?.fov}
+                />
               ) : (
                 <GraphSettings graph={graph} onChange={setGraph} />
               )}

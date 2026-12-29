@@ -3,9 +3,12 @@ import { clock } from '../engine/compiler';
 import { buildProgram, evalPlotStyle, parseExportVarName, type ExportBinding, type Program, type Row } from '../engine/program';
 import { parseProject } from '../project';
 import {
+  DEFAULT_FOV,
   curvePolylines,
   eyeOf,
   invert4,
+  MAX_FOV,
+  MIN_FOV,
   multiply,
   parametricSurfaceMesh,
   project,
@@ -65,7 +68,10 @@ describe('3次元のプログラム', () => {
     const { scene } = buildScene(p, { range: 5, t: 0 });
     expect(scene.implicits?.length).toBe(4);
     expect(scene.implicits?.[0].shader).toContain('gl_FragDepth');
+    expect(scene.implicits?.[0].shader).toContain('const vec3 dirs[14]');
+    expect(scene.implicits?.[0].shader).toContain('f0 * f1 <= 0.0 && p_in(q) >= 0.0');
     expect(scene.implicits?.[1].shader).toContain('p_in');
+    expect(scene.implicits?.[1].shader).toContain('const vec3 dirs[14]');
     expect(scene.implicits?.[3].shader).toContain('u_t');
   });
 
@@ -263,6 +269,20 @@ describe('3次元の幾何', () => {
     const p1 = project(m1, [0.5, 0, 0], 200, 200)!;
     // yaw が 90° 回ると、(0.5, 0, 0) の投影位置も 90° 回転する
     expect(Math.hypot(p0[0] - p1[0], p0[1] - p1[1])).toBeGreaterThan(10);
+  });
+
+  it('画角 (fov) は範囲が検証され、透視投影の倍率に反映される', () => {
+    expect(MIN_FOV).toBeLessThan(DEFAULT_FOV);
+    expect(DEFAULT_FOV).toBeLessThan(MAX_FOV);
+    expect(sanitizeView3D({ fov: 1.0 }).fov).toBeCloseTo(1.0);
+    expect(sanitizeView3D({ fov: 0.01 }).fov).toBeUndefined();
+    expect(sanitizeView3D({ fov: Math.PI }).fov).toBeUndefined();
+    const narrow = viewProjection({ yaw: 0, pitch: 0, range: 5, fov: 0.35 }, 1);
+    const wide = viewProjection({ yaw: 0, pitch: 0, range: 5, fov: 1.2 }, 1);
+    const pn = project(narrow, [0, 0.5, 0], 200, 200)!;
+    const pw = project(wide, [0, 0.5, 0], 200, 200)!;
+    // 狭角（望遠）のほうが原点から大きく写る
+    expect(Math.abs(pn[0] - 100)).toBeGreaterThan(Math.abs(pw[0] - 100));
   });
 });
 

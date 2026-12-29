@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { Program } from '../engine/program';
 import type { RenderStats, View } from '../engine/renderer';
 import { DEFAULT_GRAPH_STYLE, type GraphStyle } from '../engine/style';
-import { DEFAULT_VIEW_3D, type View3D } from '../space/geometry';
+import { DEFAULT_FOV, DEFAULT_VIEW_3D, MAX_FOV, MIN_FOV, type View3D } from '../space/geometry';
 import { compact, sci, timeOrder, type Throughput } from '../timeOrder';
 
 interface Props {
@@ -437,8 +437,18 @@ export function GraphSettings({ graph, onChange }: { graph: GraphStyle; onChange
   );
 }
 
-// 3D タブ用の表示設定ポップオーバー（投影方式・範囲クリップ・箱/軸/曲面格子・陰影）
-export function SpaceSettings({ view, onChange }: { view: View3D; onChange: (v: View3D) => void }) {
+// 3D タブ用の表示設定ポップオーバー（投影方式・画角・範囲クリップ・箱/軸/曲面格子・陰影）
+export function SpaceSettings({
+  view,
+  onChange,
+  fovLocked = false,
+  overrideFov,
+}: {
+  view: View3D;
+  onChange: (v: View3D) => void;
+  fovLocked?: boolean;
+  overrideFov?: number;
+}) {
   const [open, setOpen] = useState(false);
   const wrapRef = useRef<HTMLDivElement>(null);
 
@@ -465,6 +475,20 @@ export function SpaceSettings({ view, onChange }: { view: View3D; onChange: (v: 
   const ortho = view.ortho === true;
   const ao = view.ao !== false;
   const shadows = view.shadows === true;
+  const fovRad = fovLocked && overrideFov !== undefined ? overrideFov : (view.fov ?? DEFAULT_FOV);
+  const fovDeg = Math.round((fovRad * 180) / Math.PI);
+  const fovDisabled = ortho || fovLocked;
+  const fovSliderVal = Math.min(120, Math.max(10, fovDeg));
+  const setFovDeg = (deg: number) => {
+    if (!Number.isFinite(deg)) return;
+    const rad = Math.min(MAX_FOV, Math.max(MIN_FOV, (deg * Math.PI) / 180));
+    onChange({ ...view, fov: rad });
+  };
+  const fovHint = fovLocked
+    ? 'export で制御中'
+    : ortho
+      ? '平行投影では画角は使われません'
+      : '透視投影の画角（Alt + ホイールでも変更できます）';
 
   return (
     <div className="graph-settings" ref={wrapRef}>
@@ -472,7 +496,7 @@ export function SpaceSettings({ view, onChange }: { view: View3D; onChange: (v: 
         type="button"
         className={'gs-trigger' + (open ? ' active' : '')}
         aria-expanded={open}
-        title="3D の投影・範囲クリップ・ガイド表示設定"
+        title="3D の投影・画角・範囲クリップ・ガイド表示設定"
         onClick={() => setOpen((o) => !o)}
       >
         表示
@@ -500,6 +524,38 @@ export function SpaceSettings({ view, onChange }: { view: View3D; onChange: (v: 
               >
                 平行
               </button>
+            </div>
+            <div className={'gs-fov-wrap' + (fovDisabled ? ' is-disabled' : '')} title={fovHint}>
+              <div className="gs-fov-head">
+                <span className="sp-slider-label">画角</span>
+                <span className="sp-num-wrap">
+                  <input
+                    type="number"
+                    className="sp-num"
+                    aria-label="画角（度）"
+                    min={5}
+                    max={140}
+                    step={1}
+                    disabled={fovDisabled}
+                    value={fovDeg}
+                    onChange={(e) => setFovDeg(Number(e.target.value))}
+                  />
+                  <span className="sp-unit">°</span>
+                </span>
+              </div>
+              <input
+                type="range"
+                className="sp-range"
+                aria-label="画角"
+                min={10}
+                max={120}
+                step={1}
+                disabled={fovDisabled}
+                value={fovSliderVal}
+                style={{ '--pct': `${((fovSliderVal - 10) / 110) * 100}%` } as React.CSSProperties}
+                onChange={(e) => setFovDeg(Number(e.target.value))}
+              />
+              {fovLocked && <span className="gs-fov-note">export で制御中</span>}
             </div>
           </div>
 
