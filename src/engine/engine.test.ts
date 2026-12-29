@@ -1196,4 +1196,19 @@ describe('合成モード (blend)', () => {
     expect(value('\\log(e)')).toBeCloseTo(1, 10);
     expect(value('\\log_{10}(100)')).toBeCloseTo(2, 10);
   });
+
+  it('陰関数の for 条件は定義域マスクとして扱い、境界線を描かない', () => {
+    const p = build('y=x^{2}\\operatorname{for}x^{2}+y^{2}\\le3');
+    expect(p.results.get('0')).toMatchObject({ status: 'plot', message: '陰関数' });
+    const plot = p.plots[0];
+    expect(plot.kind).toBe('implicit');
+    if (plot.kind === 'implicit') {
+      expect(plot.conds.map((c) => [c.rel, !!c.isDomain])).toEqual([
+        ['=', false],
+        ['>=', true],
+      ]);
+      expect(plot.gpuShader).toContain('lineCov = max(lineCov, line0 * fill1)');
+      expect(plot.gpuShader).not.toContain('lineCov = max(lineCov, line1');
+    }
+  });
 });

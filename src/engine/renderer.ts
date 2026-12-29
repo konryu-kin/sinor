@@ -1380,7 +1380,7 @@ export function renderSvg(
               },
             };
             for (const c of plot.conds) {
-              if (c.rel === '>') continue;
+              if (c.rel === '>' || c.isDomain) continue;
               const vals = new Float64Array((nx + 1) * (ny + 1));
               for (let j = 0; j <= ny; j++) {
                 const y = view.cy - (j * cell - height / 2) / view.scale;
@@ -2515,8 +2515,8 @@ function drawImplicit(
       drew = true;
     }
     conds.forEach((c, i) => {
-      // 許容誤差つきの等式は帯として塗るだけで、線は引かない
-      if (c.rel === '=' && eps > 0) return;
+      // 許容誤差つきの等式は帯として塗るだけ、for 条件（定義域マスク）は境界線を引かない
+      if ((c.rel === '=' && eps > 0) || c.isDomain) return;
       // 連続した不等式では、他の条件を満たす場所の境界だけを引く
       if (!conds.every((o, j) => j === i || satisfies(center[j], o.rel, eps))) return;
       const [v00, v10, v11, v01] = corners[i];

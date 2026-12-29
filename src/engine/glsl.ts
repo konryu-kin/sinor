@@ -27,6 +27,8 @@ export interface GlslField {
 export interface GlslImplicitCond {
   node: Node;
   rel: ImplicitRel;
+  // for 条件（定義域の制限）由来なら true。塗りマスクとしては効かせつつ、境界線は引かない
+  isDomain?: boolean;
 }
 
 const HEADER = `#version 300 es
@@ -852,8 +854,8 @@ ${body}
         lines.push(`    if (isinf(g${i})) { fill${i} = g${i} > 0.0 ? 1.0 : 0.0; }`);
         lines.push(`    else {`);
         lines.push(`      fill${i} = (cross${i} && okGr${i}) ? smoothstep(-0.65, 0.65, v${i} / gr${i}) : (${rel === '>' ? `v${i} > 0.0` : `v${i} >= 0.0`} ? 1.0 : 0.0);`);
-        // '>'（厳密不等式）は破線なので境界線は描かず塗りだけ、'>=' は境界線も描く
-        if (rel === '>=') {
+        // '>'（厳密不等式）と for 条件（定義域マスク）は境界線を引かない
+        if (rel === '>=' && !conds[i].isDomain) {
           lines.push(`      if (cross${i}) {`);
           lines.push(`        if (okGr${i}) { line${i} = smoothstep(halfW + 0.65, max(0.0, halfW - 0.65), abs(v${i}) / gr${i}); }`);
           lines.push(`        else if (v${i} >= 0.0) { line${i} = 1.0; }`);
@@ -872,6 +874,7 @@ ${body}
 
     lines.push('  float lineCov = 0.0;');
     for (let i = 0; i < exprs.length; i++) {
+      if (conds[i].isDomain) continue;
       const others = exprs.map((_, j) => j).filter((j) => j !== i);
       if (others.length === 0) {
         lines.push(`  lineCov = max(lineCov, line${i});`);

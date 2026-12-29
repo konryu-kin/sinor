@@ -264,8 +264,8 @@ export type Plot =
   | (PlotBase & {
       // 陰関数・不等式。すべての条件 g(x, y) rel 0 を満たす場所を描く
       kind: 'implicit';
-      // g: 区間版（見落とさないための判定）、fn: 数値版（線を細く引く位置の計算）
-      conds: { g: IvEvaluator; fn: Evaluator; rel: ImplicitRel }[];
+      // g: 区間版（見落とさないための判定）、fn: 数値版（線を細く引く位置の計算）、isDomain: for 条件由来（境界線は引かずマスクのみ）
+      conds: { g: IvEvaluator; fn: Evaluator; rel: ImplicitRel; isDomain?: boolean }[];
       // GPU で並列描画できるときのフラグメントシェーダー（未対応や破線のときは null で CPU フォールバック）
       gpuShader?: string | null;
     })
@@ -2748,21 +2748,21 @@ function compileRow(
 
   // 陰関数・不等式: 隣り合う2項ごと（および for 条件）を「g rel 0」の形にそろえる（< は左右を入れ替える）
   let cost = 0;
-  const glslConds: { node: Node; rel: ImplicitRel }[] = [];
-  const allPairs: { a: Node; b: Node; op: CmpOp }[] = [];
+  const glslConds: { node: Node; rel: ImplicitRel; isDomain?: boolean }[] = [];
+  const allPairs: { a: Node; b: Node; op: CmpOp; isDomain?: boolean }[] = [];
   for (let i = 0; i < ops.length; i++) allPairs.push({ a: items[i], b: items[i + 1], op: ops[i] });
   for (const cd of forConds) {
-    for (let i = 0; i < cd.ops.length; i++) allPairs.push({ a: cd.items[i], b: cd.items[i + 1], op: cd.ops[i] });
+    for (let i = 0; i < cd.ops.length; i++) allPairs.push({ a: cd.items[i], b: cd.items[i + 1], op: cd.ops[i], isDomain: true });
   }
-  const conds = allPairs.map(({ a, b, op }) => {
+  const conds = allPairs.map(({ a, b, op, isDomain }) => {
     const flip = op === '<' || op === '<=';
     const body = flip ? bin('-', b, a) : bin('-', a, b);
     const numeric = c.compileScalar(body, [], '陰関数・不等式の両辺');
     const fast = !row.hidden ? compileFast(c, body, [])?.[0] : null;
     cost += numeric.cost;
     const rel: ImplicitRel = op === '=' ? '=' : op === '<' || op === '>' ? '>' : '>=';
-    glslConds.push({ node: body, rel });
-    return { g: c.compileIntervalScalar(body, []), fn: fast ?? numeric.fn, rel };
+    glslConds.push({ node: body, rel, ...(isDomain ? { isDomain: true } : {}) });
+    return { g: c.compileIntervalScalar(body, []), fn: fast ?? numeric.fn, rel, ...(isDomain ? { isDomain: true } : {}) };
   });
   const plotBase = base(cost);
   let gpuShader: string | null = null;
