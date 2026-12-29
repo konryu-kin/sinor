@@ -561,4 +561,24 @@ describe('export 欄（カメラ・表示範囲の変数バインディング）
     const v = p.styleColors.get('variesParam')!;
     expect(v.varies).toBe(true);
   });
+
+  it('定数の 4 次元タプルも 3D ボリューム（色+密度）として解釈され、値への切替もできる', () => {
+    const p = build3d('\\left(1,0.5,0.2,0.3\\right)');
+    expect(p.results.get('0')).toMatchObject({
+      status: 'plot',
+      message: '色+密度: (R, G, B, A)',
+      interpret: 'volume-rgb',
+    });
+    expect(p.plots[0].kind).toBe('volume3d');
+    const { scene } = buildScene(p, { range: 5, t: 0 });
+    expect(scene.volumes?.length).toBe(1);
+
+    const pVal = buildProgram(
+      [{ name: 'main', rows: [{ id: '0', latex: '\\left(1,0.5,0.2,0.3\\right)', color: '#399ee6', interpret: 'value' }] }],
+      'main',
+      { space: true },
+    );
+    expect(pVal.results.get('0')).toMatchObject({ status: 'value' });
+    expect(pVal.plots).toEqual([]);
+  });
 });

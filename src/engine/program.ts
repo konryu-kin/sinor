@@ -2897,10 +2897,12 @@ function compileRow3d(
         row.interpret === 'volume-rgb' ||
         row.interpret === 'volume-hsv' ||
         row.interpret === 'volume-alpha';
+      const wantsValue = row.interpret === 'value' && !hasXYZ;
       if (
+        !wantsValue &&
         shape3 !== null &&
         shape3 !== COMPLEX &&
-        (wants3dVol || (shape3 >= 3 && hasXYZ) || (shape3 === 1 && hasZ))
+        (wants3dVol || shape3 === 4 || (shape3 >= 3 && hasXYZ) || (shape3 === 1 && hasZ))
       ) {
         const opts3: InterpretOption[] =
           shape3 === 1
@@ -2914,24 +2916,27 @@ function compileRow3d(
                   { id: 'volume-rgb', label: '色+密度: (R, G, B)' },
                   { id: 'volume-hsv', label: '色+密度: (H, S, V)' },
                 ];
+        if (!hasXYZ) opts3.push({ id: 'value', label: '値' });
         const chosen: ResolvedInterpret =
           row.interpret && row.interpret !== 'auto' && opts3.some((o) => o.id === row.interpret)
             ? row.interpret
             : opts3[0].id;
-        try {
-          const volSpace = chosen === 'volume-alpha' ? 'alpha' : chosen === 'volume-hsv' ? 'hsv' : 'rgb';
-          const shader = generateVolume3dShader(c, e, volSpace);
-          push({ ...base(16), kind: 'volume3d', shader }, depsAll);
-          return {
-            kind: 'plot',
-            message: opts3.find((o) => o.id === chosen)?.label ?? '色+密度',
-            visual: volSpace === 'alpha' ? 'color-alpha' : 'color-multi',
-            interpret: chosen,
-            options: opts3,
-          };
-        } catch (err) {
-          if (err instanceof GlslUnsupported) throw new Unsupported(`3D 色表現に未対応: ${err.message}`);
-          throw err;
+        if (chosen !== 'value') {
+          try {
+            const volSpace = chosen === 'volume-alpha' ? 'alpha' : chosen === 'volume-hsv' ? 'hsv' : 'rgb';
+            const shader = generateVolume3dShader(c, e, volSpace);
+            push({ ...base(16), kind: 'volume3d', shader }, depsAll);
+            return {
+              kind: 'plot',
+              message: opts3.find((o) => o.id === chosen)?.label ?? '色+密度',
+              visual: volSpace === 'alpha' ? 'color-alpha' : 'color-multi',
+              interpret: chosen,
+              options: opts3,
+            };
+          } catch (err) {
+            if (err instanceof GlslUnsupported) throw new Unsupported(`3D 色表現に未対応: ${err.message}`);
+            throw err;
+          }
         }
       }
     }
@@ -2973,6 +2978,23 @@ function compileRow3d(
       if (!row.hidden) program.tones.push({ key, rowId: row.id, freq, amp });
       program.animated = true;
       return { kind: 'plot', message: dim === 1 ? '音: 周波数' : '音: (周波数, 音量)', visual: 'tone' };
+    }
+    if (row.interpret === 'value' && !hasXY && !deps.has('z') && (dim === 4 || dim === 3 || dim === 1)) {
+      const opts3: InterpretOption[] =
+        dim === 1
+          ? [{ id: 'volume-alpha', label: '色+密度' }, { id: 'value', label: '値' }]
+          : dim === 4
+            ? [
+                { id: 'volume-rgb', label: '色+密度: (R, G, B, A)' },
+                { id: 'volume-hsv', label: '色+密度: (H, S, V, A)' },
+                { id: 'value', label: '値' },
+              ]
+            : [
+                { id: 'volume-rgb', label: '色+密度: (R, G, B)' },
+                { id: 'volume-hsv', label: '色+密度: (H, S, V)' },
+                { id: 'value', label: '値' },
+              ];
+      return { kind: 'value', value: evaluate(compiled), interpret: 'value', options: opts3 };
     }
     if (dim >= 2) {
       if (dim > 3) throw new Unsupported('3次元で描ける点は 3 次元までです');
