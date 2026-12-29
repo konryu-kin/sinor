@@ -2,9 +2,10 @@
 // 話題ごとにフォルダーに分け、コメントで説明をつける。最初のフォルダー以外は閉じて非表示にしておき、
 // 見たいフォルダーを開いて、フォルダーの絵を押すと中の式が描かれる。
 
-import type { Row, RowInterpret, SourceFile } from './engine/program';
+import type { ExportBinding, Row, RowInterpret, SourceFile } from './engine/program';
 import type { RowStyle } from './engine/style';
 import { newId, PALETTE } from './project';
+import { DEFAULT_VIEW_3D } from './space/geometry';
 
 type Item =
   | { note: string }
@@ -154,4 +155,154 @@ export function sampleFile(name: string): SourceFile {
     }
   }
   return { name, rows };
+}
+
+const ITEMS_3D: Item[] = [
+  {
+    note:
+      'photon3D のサンプルです。話題ごとのフォルダーを開き、フォルダーのアイコンを押すと中の式が表示されます。' +
+      '左のアイコンはクリックで表示切替、右クリックまたは長押しでスタイル（色数式・太さ・不透明度・質感）を変えられます。',
+  },
+
+  { folder: '1. 陽関数曲面と媒介変数曲面', shown: true },
+  { note: 'z = f(x, y) / x = f(y, z) / y = f(x, z) は陽関数曲面、連続した範囲の for を 2 つ並べると媒介変数曲面になります。' },
+  {
+    expr: 'z=0.6\\sin x\\cos y-2',
+    style: { colorExpr: '\\left(0.55+0.12z,0.65,0.92\\right)', colorSpace: 'hsv' },
+  },
+  {
+    expr: '\\left(\\left(2.2+0.65\\cos v\\right)\\cos u,\\left(2.2+0.65\\cos v\\right)\\sin u,0.65\\sin v+0.8\\right)\n\\operatorname{for}0\\le u\\le2\\pi,0\\le v\\le2\\pi',
+    style: { colorExpr: '\\left(\\frac{u}{2\\pi},0.72,0.95\\right)', colorSpace: 'hsv' },
+  },
+  { expr: 'x=\\frac{y^{2}+z^{2}}{5}-3.5', hidden: true },
+  {
+    note: 'メビウスの帯（2 変数媒介変数曲面）。',
+  },
+  {
+    expr: '\\left(\\left(2.5+v\\cos\\frac{u}{2}\\right)\\cos u,\\left(2.5+v\\cos\\frac{u}{2}\\right)\\sin u,v\\sin\\frac{u}{2}\\right)\n\\operatorname{for}0\\le u\\le2\\pi,-0.8\\le v\\le0.8',
+    hidden: true,
+    style: { colorExpr: '\\left(\\frac{u}{2\\pi},0.65,0.95\\right)', colorSpace: 'hsv' },
+  },
+
+  { folder: '2. 陰関数曲面と不等式立体（AO・シャドウ）' },
+  { note: '右上の「表示」メニューから AO (Ambient Occlusion、狭くなっている部分を暗くする設定) とシャドウを切り替えて、くぼみや穴の陰影の変化を確認できます。' },
+  { expr: '\\sin x+\\sin y+\\sin z=0' },
+  { expr: 'x^{2}+y^{2}+z^{2}\\le9' },
+  { expr: '1.5\\le x^{2}+y^{2}+z^{2}\\le9\n\\operatorname{for}z\\le0' },
+  { expr: '\\left(\\sqrt{x^{2}+y^{2}}-2.5\\right)^{2}+z^{2}=1' },
+  { expr: '\\sin\\left(x+t\\right)+\\sin y+\\sin z=0', hidden: true },
+
+  { folder: '3. 空間曲線と大量バッチ' },
+  { note: '1 変数の for(範囲指定) で空間曲線になります。' },
+  {
+    expr: '\\left(\\sin s+2\\sin2s,\\cos s-2\\cos2s,-\\sin3s\\right)\n\\operatorname{for}0\\le s\\le2\\pi',
+    style: { colorExpr: '\\left(\\frac{s}{2\\pi},0.85,1\\right)', colorSpace: 'hsv', widthExpr: '3.5' },
+  },
+  { expr: '\\left(2\\cos s,2\\sin s,\\frac{s}{2}\\right)\n\\operatorname{for}-2\\pi\\le s\\le2\\pi' },
+  {
+    note: '30 本の空間曲線をまとめて描画（色も u で変化）。',
+  },
+  {
+    expr: '\\left(\\cos s+0.8\\cos3s,\\sin s-0.8\\sin3s,0.45\\sin2s\\right)+\\left(0,0,\\frac{u-15}{4}\\right)\n\\operatorname{for}0\\le s\\le2\\pi\n\\operatorname{for}u=1,2,\\ldots,30',
+    hidden: true,
+    style: { colorExpr: '\\left(\\frac{u}{30},0.8,0.95\\right)', colorSpace: 'hsv' },
+  },
+
+  { folder: '4. 点と大量点群' },
+  { note: '3 成分の組は点で、for を使うと点群（最大 100 万点）になります。where で設定した変数もスタイル設定で参照できます。' },
+  { expr: 'P=\\left(2,1,3\\right)' },
+  {
+    expr: '\\left(3\\sin\\phi\\cos\\theta,3\\sin\\phi\\sin\\theta,3\\cos\\phi\\right)\n\\operatorname{where}\\theta=2.39996k,\\phi=\\arccos\\left(1-\\frac{2k-1}{500}\\right)\n\\operatorname{for}k=1,2,\\ldots,500',
+    style: { colorExpr: '\\left(\\frac{k}{500},0.8,1\\right)', colorSpace: 'hsv', pointSizeExpr: '3+4\\frac{k}{500}' },
+  },
+  {
+    expr: '\\left(\\frac{k}{50}\\cos\\frac{k}{8},\\frac{k}{50}\\sin\\frac{k}{8},\\frac{k-100}{40}\\right)\n\\operatorname{for}k=1,2,\\ldots,200',
+    hidden: true,
+    style: { colorExpr: '\\left(\\frac{k}{200},0.75,0.95\\right)', colorSpace: 'hsv', pointSizeExpr: '4' },
+  },
+
+  { folder: '5. スタイル数式と質感' },
+  { note: '曲面・立体ごとに質感（標準 / マット / 金属 / 発光）や色・不透明度の数式を設定できます。色の式が 4 成分 (r, g, b, a) のときは第 4 成分が不透明度になります。' },
+  {
+    expr: '\\left(x+2.2\\right)^{2}+y^{2}+z^{2}=2.25',
+    style: { colorExpr: '\\left(0.92,0.72,0.38\\right)', material: 'metallic' },
+  },
+  {
+    expr: '\\left(x-2.2\\right)^{2}+y^{2}+z^{2}=2.25',
+    style: { colorExpr: '\\left(0.32,0.78,0.95\\right)', material: 'matte' },
+  },
+  {
+    expr: 'x^{2}+\\left(y-2.5\\right)^{2}+z^{2}=0.8',
+    style: { colorExpr: '\\left(1,0.55,0.2\\right)', material: 'emissive' },
+  },
+  {
+    expr: 'z=\\sin\\left(0.8x\\right)\\cos\\left(0.8y\\right)-1.5',
+    style: { colorExpr: '\\left(0.25,0.65,0.95,0.45+0.45\\sin x\\right)' },
+  },
+
+  { folder: '6. 3D ボリューム（色+密度）' },
+  { note: 'x, y, z を含む実数式（点の成分数は1 / 3 / 4のもの）は 密度を持ったもや（色+密度）として描画されます。' },
+  { expr: '\\exp\\left(-\\frac{x^{2}+y^{2}+z^{2}}{4}\\right)' },
+  {
+    expr: '\\left(0.5+0.5\\sin x,0.5+0.5\\cos y,0.9,0.25\\exp\\left(-\\frac{x^{2}+y^{2}+z^{2}}{7}\\right)\\right)',
+    hidden: true,
+  },
+  { expr: 'x^{2}+y^{2}+z^{2}\\le1.2', style: { colorExpr: '\\left(0.95,0.55,0.25\\right)' } },
+
+  { folder: '7. 時間 t と export（カメラ・光源・背景）' },
+  { note: '下の「export」欄に、あらかじめオフの状態で各変数を割り当ててあります。クリックでオンにするとカメラ・画角・光源・背景色が数式と連動します（右クリックで変数を編集）。' },
+  { expr: 'L=\\left(\\cos t,\\sin t,1.2\\right)' },
+  { expr: 'C=\\left(12\\cos\\left(0.4t\\right),12\\sin\\left(0.4t\\right),5\\right)' },
+  { expr: 'T=\\left(0,0,0\\right)' },
+  { expr: 'F=0.65+0.15\\sin t' },
+  { expr: 'R=5' },
+  { expr: 'B=\\left(0.06,0.08,0.14\\right)' },
+  { expr: '\\sin\\left(x+t\\right)+\\sin y+\\sin z=0' },
+
+  { folder: '8. 3D の操作と表示設定（コメントのみ）' },
+  { note: '【視点操作】ドラッグで回転、Shift+ドラッグ（または右ドラッグ）でパン（平行移動）、ホイールで表示範囲ズーム、Alt+ホイールで透視投影の画角を調整できます。右上の 3D 軸ギズモはドラッグで回転、軸の丸をクリックでその向きに切り替えます（再クリックで反対側）。' },
+  { note: '【表示メニュー】グラフ右上の「表示」で、透視 / 平行投影、画角スライダー（10°〜120°）、範囲の制限、ボックス / 軸・目盛り / 曲面グリッドの表示、陰影（AO / シャドウ）を切り替えられます。' },
+  { note: '【export と書き出し】export がオンのままグラフを操作しようとすると、右下に「すべてオフ」ボタンが出ます。3D タブでも PNG / 透過 PNG / 連番 PNG / MP4 / GIF の書き出しに対応しています。' },
+];
+
+const SAMPLE_3D_EXPORTS: ExportBinding[] = [
+  { target: 'camPos', varName: 'C', enabled: false },
+  { target: 'camTarget', varName: 'T', enabled: false },
+  { target: 'camFov', varName: 'F', enabled: false },
+  { target: 'viewRange', varName: 'R', enabled: false },
+  { target: 'lightDir', varName: 'L', enabled: false },
+  { target: 'bgColor', varName: 'B', enabled: false },
+];
+
+// 3D サンプルのファイルを作る。最初のフォルダー以外は閉じて非表示にする
+export function sample3dFile(name: string): SourceFile {
+  const rows: Row[] = [];
+  let inFolder = false;
+  let color = 0;
+  for (const item of ITEMS_3D) {
+    const id = newId();
+    if ('folder' in item) {
+      rows.push({ id, latex: item.folder, color: PALETTE[0], kind: 'folder', hidden: !item.shown, collapsed: !item.shown });
+      inFolder = true;
+    } else if ('note' in item) {
+      rows.push({ id, latex: item.note, color: PALETTE[0], kind: 'note', ...(inFolder ? { inFolder: true } : {}) });
+    } else {
+      rows.push({
+        id,
+        latex: item.expr,
+        color: PALETTE[color++ % PALETTE.length],
+        ...(item.hidden ? { hidden: true } : {}),
+        ...(item.interpret ? { interpret: item.interpret } : {}),
+        ...(item.style ? { style: item.style } : {}),
+        ...(inFolder ? { inFolder: true } : {}),
+      });
+    }
+  }
+  return {
+    name,
+    dim: '3d',
+    rows,
+    exports: SAMPLE_3D_EXPORTS.map((e) => ({ ...e })),
+    view3d: { ...DEFAULT_VIEW_3D },
+  };
 }

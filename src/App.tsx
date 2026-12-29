@@ -20,7 +20,7 @@ import { buildProgram, folderOf, PRELUDE, type ExportBinding, type ExportTarget,
 import { DEFAULT_VIEW, type RenderStats, type View } from './engine/renderer';
 import { DEFAULT_GRAPH_STYLE, type GraphStyle, type RowStyle } from './engine/style';
 import type { SnapshotFn } from './renderProtocol';
-import { sampleFile } from './samples';
+import { sample3dFile, sampleFile } from './samples';
 import { Throughput } from './timeOrder';
 import { initUndo, record, redo, undo, whereChanged } from './undo';
 import { usePrefersDark } from './usePrefersDark';
@@ -753,6 +753,18 @@ export function App() {
     setFocusId(null);
   };
 
+  const addSamples3d = () => {
+    let name = 'samples3d';
+    for (let k = 2; files.some((f) => f.name === name); k++) name = `samples3d${k}`;
+    const file = sample3dFile(name);
+    setFiles((fs) => {
+      const i = fs.findIndex((f) => f.name === PRELUDE);
+      return i < 0 ? [...fs, file] : [...fs.slice(0, i), file, ...fs.slice(i)];
+    });
+    setActive(name);
+    setFocusId(null);
+  };
+
   const renameFile = (old: string) => {
     const name = askName('ファイルの新しい名前', old);
     if (!name) return;
@@ -1331,6 +1343,7 @@ export function App() {
             onAdd={addFile}
             onOpenPrelude={openPrelude}
             onSamples={addSamples}
+            onSamples3d={addSamples3d}
             onRename={renameFile}
             onDelete={deleteFile}
             onToggleDim={toggleTabDim}

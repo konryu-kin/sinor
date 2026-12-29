@@ -8,6 +8,7 @@ interface Props {
   onAdd: () => void;
   onOpenPrelude: () => void;
   onSamples: () => void;
+  onSamples3d?: () => void;
   onRename: (name: string) => void;
   onDelete: (name: string) => void;
   onToggleDim?: (name: string) => void;
@@ -167,6 +168,21 @@ export function FileTabs(p: Props) {
               </svg>
               <span>サンプル</span>
             </button>
+            {p.onSamples3d && (
+              <button
+                role="menuitem"
+                onClick={() => {
+                  setMenuOpen(false);
+                  p.onSamples3d!();
+                }}
+              >
+                <svg width="13" height="13" viewBox="0 0 16 16" aria-hidden="true">
+                  <path d="M8 2 L13 4.8 V11.2 L8 14 L3 11.2 V4.8 Z" fill="none" stroke="currentColor" strokeWidth="1.35" strokeLinejoin="round" />
+                  <path d="M3 4.8 L8 7.6 L13 4.8 M8 7.6 V14" fill="none" stroke="currentColor" strokeWidth="1.2" strokeLinejoin="round" />
+                </svg>
+                <span>3D サンプル</span>
+              </button>
+            )}
           </div>
         </div>
       )}

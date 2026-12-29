@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { buildProgram, computableRows, folderOf, PRELUDE, type Row } from './engine/program';
 import { newProject, PRELUDE_ROWS } from './project';
-import { sampleFile } from './samples';
+import { sample3dFile, sampleFile } from './samples';
+import { buildScene } from './space/scene';
 
 describe('サンプルのファイル', () => {
   const file = sampleFile('samples');
@@ -35,6 +36,48 @@ describe('サンプルのファイル', () => {
     const owner = folderOf(file.rows);
     const plotted = new Set(program.plots.map((p) => p.rowId));
     for (const id of plotted) expect(owner[file.rows.findIndex((r) => r.id === id)]).toBe(folders[0]);
+  });
+});
+
+describe('3D サンプルのファイル', () => {
+  const file = sample3dFile('samples3d');
+  const prelude = { name: PRELUDE, rows: PRELUDE_ROWS() };
+  const program = buildProgram([file, prelude], 'samples3d', { space: true });
+
+  it('どの式もエラー・スタイルエラーにならず、最初のフォルダーだけ表示される', () => {
+    const bad = file.rows
+      .filter((r) => !r.kind)
+      .map((r) => ({ latex: r.latex, result: program.results.get(r.id) }))
+      .filter((x) => !x.result || x.result.status === 'error' || x.result.status === 'unsupported');
+    expect(bad).toEqual([]);
+    expect([...program.styleErrors.entries()]).toEqual([]);
+    expect([...program.exportErrors.entries()]).toEqual([]);
+
+    const folders = file.rows.filter((r) => r.kind === 'folder');
+    expect(folders.length).toBeGreaterThanOrEqual(7);
+    expect(folders[0].hidden).toBe(false);
+    expect(folders.slice(1).every((f) => f.hidden && f.collapsed)).toBe(true);
+    const owner = folderOf(file.rows);
+    const plotted = new Set(program.plots.map((p) => p.rowId));
+    for (const id of plotted) expect(owner[file.rows.findIndex((r) => r.id === id)]).toBe(folders[0]);
+  });
+
+  it('全フォルダーを有効にしてもエラーなく buildScene でき、export 割り当てを有効化できる', () => {
+    const allShown = {
+      ...file,
+      rows: file.rows.map((r) => ({ ...r, hidden: false, collapsed: false })),
+      exports: file.exports?.map((e) => ({ ...e, enabled: true })),
+    };
+    const pAll = buildProgram([allShown, prelude], 'samples3d', { space: true });
+    const bad = allShown.rows
+      .filter((r) => !r.kind)
+      .map((r) => ({ latex: r.latex, result: pAll.results.get(r.id) }))
+      .filter((x) => !x.result || x.result.status === 'error' || x.result.status === 'unsupported');
+    expect(bad).toEqual([]);
+    expect([...pAll.styleErrors.entries()]).toEqual([]);
+    expect([...pAll.exportErrors.entries()]).toEqual([]);
+    const { errors } = buildScene(pAll, { range: 5, t: 0, resolution: 12, curveSteps: 40 });
+    expect([...errors.entries()]).toEqual([]);
   });
 });
 
