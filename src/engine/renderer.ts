@@ -1538,7 +1538,8 @@ function drawFieldsCpu(
             if (!ok) continue;
             [r, g, b, a0] = fieldColor(f.space, vals, rgb);
           }
-          const a = a0 * f.opacity;
+          const rawOp = f.opacityFn ? f.opacityFn(x, y, noArgs) : f.opacity;
+          const a = a0 * (Number.isFinite(rawOp) ? Math.min(1, Math.max(0, rawOp)) : 0);
           if (a <= 0) continue;
           const o = (j * nx + i) * 4;
           const [nr, ng, nb] = blendRgb(f.blend, buf[o], buf[o + 1], buf[o + 2], r, g, b, a);

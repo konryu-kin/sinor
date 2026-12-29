@@ -345,8 +345,10 @@ export interface ColorField {
   // 複素数の色マッピング（領域彩色）なら、(実部, 虚部) をまとめて返す関数
   complex?: PairEvaluator;
   color: string;
-  // 色マッピング全体に掛ける不透明度（行のスタイルの「不透明度」）
+  // 色マッピング全体に掛ける不透明度（行のスタイルの「不透明度」または数式）
   opacity: number;
+  opacityFn?: Evaluator;
+  opacityNode?: Node;
   blend: BlendMode;
   cost: number;
   runtime: Runtime;
@@ -968,6 +970,7 @@ export function buildProgram(sourceFiles: SourceFile[], activeName: string, opti
           space: f.space,
           rgb: hexToRgb(f.color),
           opacity: f.opacity,
+          ...(f.opacityNode ? { opacityNode: f.opacityNode } : {}),
           blend: f.blend,
         })),
       );
@@ -2708,7 +2711,7 @@ function compileRow(
     }
     const space = COLOR_SPACES[chosen];
     if (space) {
-      addField(program, row, fastFns ? { ...compiled, fns: fastFns } : compiled, e, deps, space);
+      addField(program, row, fastFns ? { ...compiled, fns: fastFns } : compiled, e, deps, space, env, c);
       const visual: RowVisual = space === 'alpha' ? 'color-alpha' : space === 'gray' ? 'color-gray' : 'color-multi';
       return { kind: 'plot', message: label, visual, interpret: chosen, options };
     }
@@ -3063,10 +3066,42 @@ function compileRow3d(
   throw new Unsupported(usage);
 }
 
-function addField(program: Program, row: Row, compiled: Compiled, node: Node, deps: Set<string>, space: ColorSpace) {
-  const isAnim = deps.has('t');
+function addField(
+  program: Program,
+  row: Row,
+  compiled: Compiled,
+  node: Node,
+  deps: Set<string>,
+  space: ColorSpace,
+  env: Map<string, Node> | undefined,
+  c: Compiler,
+) {
+  const styleFns = compileStyleExprs(row, env, [], c, program);
+  const opacityExprRaw = row.style?.opacityExpr?.trim() ?? '';
+  let opacityAnimated = false;
+  if (opacityExprRaw && compiled.fns.length !== 4) {
+    try {
+      const stmts = parseRowStatements(opacityExprRaw);
+      if (stmts.length === 1 && stmts[0].items.length === 1) {
+        let on = stmts[0].items[0];
+        if (env && env.size > 0) on = substitute(on, env);
+        opacityAnimated = c.dependencies(on, []).has('t');
+      }
+    } catch {
+      // エラーは compileStyleExprs 側で styleErrors に記録済み
+    }
+  }
+  const isAnim = deps.has('t') || opacityAnimated;
   if (isAnim) program.animated = true;
   if (row.hidden) return;
+  const baseOpacity = resolveStyle(row.style).opacity;
+  const constOpacity =
+    styleFns?.opacity && !styleFns.opacityNode && compiled.fns.length !== 4
+      ? (() => {
+          const v = styleFns.opacity(NaN, NaN, []);
+          return Number.isFinite(v) ? Math.min(1, Math.max(0, v)) : baseOpacity;
+        })()
+      : baseOpacity;
   const field: ColorField & { node: Node } = {
     rowId: row.id,
     dims: compiled.fns.length as 1 | 2 | 3 | 4,
@@ -3074,7 +3109,9 @@ function addField(program: Program, row: Row, compiled: Compiled, node: Node, de
     complex: compiled.pair,
     fns: compiled.fns,
     color: row.color,
-    opacity: resolveStyle(row.style).opacity,
+    opacity: constOpacity,
+    ...(styleFns?.opacity && compiled.fns.length !== 4 ? { opacityFn: styleFns.opacity } : {}),
+    ...(styleFns?.opacityNode && compiled.fns.length !== 4 ? { opacityNode: styleFns.opacityNode } : {}),
     blend: resolveStyle(row.style).blend,
     cost: compiled.cost,
     runtime: { error: null },

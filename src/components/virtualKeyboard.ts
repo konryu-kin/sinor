@@ -5,6 +5,7 @@
 // 使わない物理キーはグレーアウト表示で JIS の位置関係を保つ。
 
 import { MathfieldElement, type VirtualKeyboardKeycap, type VirtualKeyboardLayout } from 'mathlive';
+import { fixStuckFenceDelete } from './MathInput';
 
 type Key = string | Partial<VirtualKeyboardKeycap>;
 
@@ -334,6 +335,219 @@ export const PHOTON_KEYBOARD_LAYOUTS: VirtualKeyboardLayout[] = [
   },
 ];
 
+const switchLayerKey = (label: string, layerId: string, width: 1.0 | 1.5 = 1.0, tooltip?: string): Key => ({
+  label: inline(label),
+  width,
+  tooltip: tooltip ?? `${label} に切り替え`,
+  class: 'action small photon-vk-nowrap photon-vk-switch',
+  command: ['switchKeyboardLayer', layerId],
+});
+
+const makeMobileAbcLayer = (id: string, upper: boolean) => {
+  const shiftKey: Key = {
+    label: '⇧',
+    tooltip: upper ? '小文字に戻す（Shift）' : '大文字にする（Shift）',
+    class: upper ? 'action photon-vk-shift-on' : 'action',
+    command: ['switchKeyboardLayer', upper ? 'mob-abc' : 'mob-abc-upper'],
+  };
+  const ch = (s: string) => (upper ? s.toUpperCase() : s);
+  return {
+    id,
+    // 4 段 × 幅 10.0
+    rows: [
+      charRow(ch('qwertyuiop')),
+      [...charRow(ch('asdfghjkl')), backspaceKey],
+      [
+        shiftKey,
+        ...charRow(ch('zxcvbnm')),
+        upper ? { key: '!', label: '!' } : { latex: "'", tooltip: 'ダッシュ（変数名用）' },
+        upper ? { label: '_', insert: '_{#?}', tooltip: '添字' } : quoteKey,
+      ],
+      [
+        switchLayerKey('123', 'mob-num', 1.0, '数字・基本演算'),
+        switchLayerKey('記号', 'mob-sym', 1.0, '数学記号・構文'),
+        tabKey(1.0),
+        upper ? { latex: '(' } : { latex: '[' },
+        upper ? { latex: ')' } : { latex: ']' },
+        spaceKey(2.0),
+        leftKey,
+        rightKey,
+        enterKey(1.0, upper, false),
+      ],
+    ],
+  };
+};
+
+// モバイル用の 4 段レイアウト（Desmos / GeoGebra 風・ツールバーなし・切替はスペース右）
+export const PHOTON_MOBILE_KEYBOARD_LAYOUTS: VirtualKeyboardLayout[] = [
+  {
+    id: 'photon-mobile',
+    displayEditToolbar: false,
+    layers: [
+      {
+        id: 'mob-num',
+        // 左: よく使う変数・記号、右: テンキー（4 段 × 幅 10.0）
+        rows: [
+          [
+            { key: 'x', label: 'x' },
+            { key: 'y', label: 'y' },
+            { key: 'z', label: 'z' },
+            { key: 't', label: 't' },
+            { latex: 'x^{2}', label: inline('<i>x</i>²'), insert: '^{2}', tooltip: '2 乗', class: 'photon-vk-nowrap' },
+            { key: '7', label: '7' },
+            { key: '8', label: '8' },
+            { key: '9', label: '9' },
+            { label: '÷', command: ['performWithFeedback', 'photon-frac'], tooltip: '分数（÷）' },
+            backspaceKey,
+          ],
+          [
+            { latex: '(' },
+            { latex: ')' },
+            { label: inline('|<i>x</i>|'), insert: '\\left|#0\\right|', tooltip: '絶対値・要素数', class: 'small photon-vk-nowrap' },
+            { label: '√', insert: '\\sqrt{#0}', tooltip: '平方根' },
+            { latex: 'x^{n}', label: inline('<i>x</i><sup><i>n</i></sup>'), insert: '^{#?}', tooltip: '累乗', class: 'photon-vk-nowrap' },
+            { key: '4', label: '4' },
+            { key: '5', label: '5' },
+            { key: '6', label: '6' },
+            { latex: '\\cdot', label: '×', tooltip: '掛け算（×）' },
+            spaceKey(1.0),
+          ],
+          [
+            { latex: '\\le', tooltip: '以下（≤）' },
+            { latex: '\\ge', tooltip: '以上（≥）' },
+            { key: '<', label: '<' },
+            { key: '>', label: '>' },
+            { latex: '\\pi' },
+            { key: '1', label: '1' },
+            { key: '2', label: '2' },
+            { key: '3', label: '3' },
+            { key: '-', label: '-' },
+            { latex: 'x_{n}', label: inline('<i>x</i><sub><i>n</i></sub>'), insert: '_{#?}', tooltip: '添字', class: 'photon-vk-nowrap' },
+          ],
+          [
+            switchLayerKey('abc', 'mob-abc', 1.0, 'アルファベット'),
+            switchLayerKey('記号', 'mob-sym', 1.0, '数学記号・構文'),
+            { latex: ',' },
+            leftKey,
+            rightKey,
+            { key: '0', label: '0' },
+            { latex: '.' },
+            { key: '=', label: '=' },
+            { key: '+', label: '+' },
+            enterKey(1.0, false, false),
+          ],
+        ],
+      },
+      makeMobileAbcLayer('mob-abc', false),
+      makeMobileAbcLayer('mob-abc-upper', true),
+      {
+        id: 'mob-sym',
+        // 拡張数学記号・微積分・構文（4 段 × 幅 10.0）
+        rows: [
+          [
+            { latex: 'x_{n}', label: inline('<i>x</i><sub><i>n</i></sub>'), insert: '_{#?}', tooltip: '添字', class: 'photon-vk-nowrap' },
+            { label: inline('<sup><i>n</i></sup>√'), insert: '\\sqrt[#?]{#0}', tooltip: 'n 乗根', class: 'small photon-vk-nowrap' },
+            { label: inline('‖<i>x</i>‖'), insert: '\\left\\|#0\\right\\|', tooltip: 'ノルム（長さ）', class: 'small photon-vk-nowrap' },
+            { label: inline('⌊<i>x</i>⌋'), insert: '\\lfloor #0\\rfloor', tooltip: '床関数', class: 'small photon-vk-nowrap' },
+            { label: inline('⌈<i>x</i>⌉'), insert: '\\lceil #0\\rceil', tooltip: '天井関数', class: 'small photon-vk-nowrap' },
+            { latex: '\\ne', tooltip: '等しくない（≠）' },
+            { latex: '\\tau' },
+            { latex: '\\infty', tooltip: '無限大（∞）' },
+            { latex: '\\ldots', label: '…', tooltip: '数列の省略（...）' },
+            backspaceKey,
+          ],
+          [
+            { label: '∑', insert: '\\sum_{#?}^{#?}', tooltip: '総和（sum）' },
+            { label: '∏', insert: '\\prod_{#?}^{#?}', tooltip: '総乗（prod）' },
+            { label: '∫', insert: '\\int_{#?}^{#?}#?\\differentialD #?', tooltip: '定積分（int）' },
+            { label: inline('d/d<i>x</i>'), insert: '\\frac{\\differentialD}{\\differentialD #?}', width: 1.5, tooltip: '1 階微分', class: 'small photon-vk-nowrap' },
+            { label: inline('d<sup><i>n</i></sup>/d<i>x</i><sup><i>n</i></sup>'), insert: '\\frac{\\differentialD^{#?}}{\\differentialD #?^{#?}}', width: 1.5, tooltip: 'n 階微分', class: 'small photon-vk-nowrap' },
+            { label: inline('<i>n</i>!'), insert: '!', tooltip: '階乗（非負整数）', class: 'small photon-vk-nowrap' },
+            { label: 'Γ', insert: '\\Gamma\\left(#0\\right)', tooltip: 'ガンマ関数', class: 'small tex' },
+            { label: inline('bmod'), insert: '\\bmod', width: 1.0, tooltip: '剰余（a bmod b）', class: 'small photon-vk-nowrap photon-vk-kw' },
+            { label: '_', insert: '_{#?}', tooltip: '添字' },
+          ],
+          [
+            kwKey('cases', '\\begin{cases}#?&#?\\\\#?&#?\\end{cases}', 1.5, '場合分け'),
+            kwKey('where', '\\operatorname{where}', 1.5, '局所定義'),
+            kwKey('for', '\\operatorname{for}', 1.0, '範囲・条件指定'),
+            kwKey('otherwise', '\\operatorname{otherwise}', 2.0, 'それ以外（cases 内）'),
+            { key: '!', label: '!' },
+            { latex: '[' },
+            { latex: ']' },
+            quoteKey,
+          ],
+          [
+            switchLayerKey('123', 'mob-num', 1.0, '数字・基本演算'),
+            switchLayerKey('abc', 'mob-abc', 1.0, 'アルファベット'),
+            switchLayerKey('αβ', 'mob-greek', 1.0, 'ギリシャ文字'),
+            tabKey(1.0),
+            enterKey(1.0, true, false),
+            spaceKey(2.0),
+            leftKey,
+            rightKey,
+            enterKey(1.0, false, false),
+          ],
+        ],
+      },
+      {
+        id: 'mob-greek',
+        // 使えるギリシャ文字 36 文字（4 段 × 幅 10.0）
+        rows: [
+          [
+            { latex: '\\alpha' },
+            { latex: '\\beta' },
+            { latex: '\\gamma' },
+            { latex: '\\delta' },
+            { latex: '\\epsilon' },
+            { latex: '\\varepsilon' },
+            { latex: '\\zeta' },
+            { latex: '\\eta' },
+            { latex: '\\theta' },
+            { latex: '\\vartheta' },
+          ],
+          [
+            { latex: '\\iota' },
+            { latex: '\\kappa' },
+            { latex: '\\lambda' },
+            { latex: '\\mu' },
+            { latex: '\\nu' },
+            { latex: '\\xi' },
+            { latex: '\\pi' },
+            { latex: '\\rho' },
+            { latex: '\\sigma' },
+            { latex: '\\tau' },
+          ],
+          [
+            { latex: '\\upsilon' },
+            { latex: '\\phi' },
+            { latex: '\\varphi' },
+            { latex: '\\chi' },
+            { latex: '\\psi' },
+            { latex: '\\omega' },
+            { latex: '\\Gamma' },
+            { latex: '\\Delta' },
+            { latex: '\\Theta' },
+            { latex: '\\Lambda' },
+          ],
+          [
+            switchLayerKey('123', 'mob-num', 1.0, '数字・基本演算'),
+            switchLayerKey('記号', 'mob-sym', 1.0, '数学記号・構文'),
+            { latex: '\\Xi' },
+            { latex: '\\Pi' },
+            { latex: '\\Sigma' },
+            { latex: '\\Phi' },
+            { latex: '\\Psi' },
+            { latex: '\\Omega' },
+            backspaceKey,
+            enterKey(1.0, false, false),
+          ],
+        ],
+      },
+    ],
+  },
+];
+
 // 現在フォーカスされている MathfieldElement を返す（shadow DOM 内もたどる）
 function getActiveMathfield(): MathfieldElement | null {
   let el: Element | null = document.activeElement;
@@ -384,7 +598,23 @@ export function ensureVisibleAboveKeyboard(el: HTMLElement | null): void {
   }
 }
 
-// 各レイヤーのツールバー右端（タブと同じ高さ・反対側）に閉じるボタンを追加する
+function createCloseButton(vk: NonNullable<typeof window.mathVirtualKeyboard>, className: string): HTMLButtonElement {
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = className;
+  btn.title = 'キーボードを閉じる';
+  btn.setAttribute('aria-label', 'キーボードを閉じる');
+  btn.innerHTML =
+    '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">' +
+    '<path d="M4 4l8 8M12 4l-8 8" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>' +
+    '</svg>';
+  btn.addEventListener('pointerdown', (ev) => ev.preventDefault());
+  btn.addEventListener('mousedown', (ev) => ev.preventDefault());
+  btn.addEventListener('click', () => vk.hide());
+  return btn;
+}
+
+// PC はツールバー右端、モバイル（ツールバーなし 4 段）はキーボード右上の浮きボタンとして閉じるボタンを配置する
 function ensureToolbarCloseButton(vk: NonNullable<typeof window.mathVirtualKeyboard>): void {
   const toolbars = document.querySelectorAll('body > .ML__keyboard .MLK__toolbar');
   for (const bar of toolbars) {
@@ -395,19 +625,17 @@ function ensureToolbarCloseButton(vk: NonNullable<typeof window.mathVirtualKeybo
       right.className = 'right';
       bar.appendChild(right);
     }
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.className = 'photon-vk-close';
-    btn.title = 'キーボードを閉じる';
-    btn.setAttribute('aria-label', 'キーボードを閉じる');
-    btn.innerHTML =
-      '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">' +
-      '<path d="M4 4l8 8M12 4l-8 8" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>' +
-      '</svg>';
-    btn.addEventListener('pointerdown', (ev) => ev.preventDefault());
-    btn.addEventListener('mousedown', (ev) => ev.preventDefault());
-    btn.addEventListener('click', () => vk.hide());
-    right.appendChild(btn);
+    right.appendChild(createCloseButton(vk, 'photon-vk-close'));
+  }
+  const isMobile = document.documentElement.dataset.vkMobile === 'true';
+  const backdrop = document.querySelector('body > .ML__keyboard > .MLK__backdrop');
+  if (backdrop) {
+    const existing = backdrop.querySelector(':scope > .photon-vk-mob-close');
+    if (isMobile && !existing) {
+      backdrop.appendChild(createCloseButton(vk, 'photon-vk-mob-close'));
+    } else if (!isMobile && existing) {
+      existing.remove();
+    }
   }
 }
 
@@ -421,7 +649,14 @@ export function installPhotonVirtualKeyboard(): void {
   if (installed) return;
   installed = true;
 
-  vk.layouts = PHOTON_KEYBOARD_LAYOUTS;
+  const mql = window.matchMedia('(max-width: 800px), (pointer: coarse)');
+  const applyMode = (mobile: boolean) => {
+    document.documentElement.dataset.vkMobile = mobile ? 'true' : 'false';
+    vk.layouts = mobile ? PHOTON_MOBILE_KEYBOARD_LAYOUTS : PHOTON_KEYBOARD_LAYOUTS;
+    window.requestAnimationFrame(() => ensureToolbarCloseButton(vk));
+  };
+  applyMode(mql.matches);
+  mql.addEventListener('change', (e) => applyMode(e.matches));
 
   const syncKeyboardHeight = () => {
     ensureToolbarCloseButton(vk);
@@ -471,8 +706,9 @@ export function installPhotonVirtualKeyboard(): void {
         dispatchKey(mf, 'Enter', false);
         return true;
       }
-      if (head === 'deleteBackward' && mf.selectionIsCollapsed && mf.position === 0) {
-        if (dispatchKey(mf, 'Backspace', false)) return true;
+      if (head === 'deleteBackward' && mf.selectionIsCollapsed) {
+        if (mf.position === 0 && dispatchKey(mf, 'Backspace', false)) return true;
+        if (fixStuckFenceDelete(mf)) return true;
       }
       if (head === 'moveToNextChar' && mf.selectionIsCollapsed) {
         if (dispatchKey(mf, 'ArrowRight', false)) return true;

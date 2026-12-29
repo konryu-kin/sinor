@@ -466,6 +466,49 @@ export function download(blob: Blob, filename: string) {
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }
 
+export type MediaSaveResult = 'shared' | 'needs-gesture' | 'downloaded' | 'cancelled' | 'insecure';
+
+export function canShareFile(blob: Blob, filename: string): boolean {
+  if (typeof window === 'undefined' || typeof navigator === 'undefined') return false;
+  if (typeof navigator.share !== 'function' || typeof File !== 'function') return false;
+  try {
+    return navigator.canShare?.({ files: [new File([blob], filename, { type: blob.type || 'application/octet-stream' })] }) ?? false;
+  } catch {
+    return false;
+  }
+}
+
+export async function shareFile(blob: Blob, filename: string): Promise<'shared' | 'cancelled' | 'failed'> {
+  try {
+    const file = new File([blob], filename, { type: blob.type || 'application/octet-stream' });
+    // title を混ぜると一部モバイルブラウザでファイル共有が弾かれるため files のみ渡す
+    await navigator.share({ files: [file] });
+    return 'shared';
+  } catch (e) {
+    if (e instanceof DOMException && e.name === 'AbortError') return 'cancelled';
+    return 'failed';
+  }
+}
+
+// 画像・動画はモバイルでは共有シート（「写真に保存」等）を優先し、
+// 生成待ちで操作期限が切れた場合は needs-gesture を返してボタンからの再タップで確実に開く
+export async function downloadMedia(blob: Blob, filename: string): Promise<MediaSaveResult> {
+  const isMobile = typeof window !== 'undefined' && window.matchMedia('(max-width: 800px), (pointer: coarse)').matches;
+  if (isMobile) {
+    if (!window.isSecureContext) {
+      download(blob, filename);
+      return 'insecure';
+    }
+    if (canShareFile(blob, filename)) {
+      const res = await shareFile(blob, filename);
+      if (res === 'shared' || res === 'cancelled') return res;
+      return 'needs-gesture';
+    }
+  }
+  download(blob, filename);
+  return 'downloaded';
+}
+
 export function downloadProject(p: Project, mediaBlobs?: Map<string, Uint8Array>) {
   const json = JSON.stringify(serializeProject(p), null, 2);
   const assets = p.media ?? [];

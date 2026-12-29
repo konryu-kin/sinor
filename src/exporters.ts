@@ -1,7 +1,7 @@
 // 画像の書き出し（RGB の PNG、CMYK の TIFF）と書き出しサイズの概算
 
 import { rgbToCmyk } from './engine/color';
-import { download } from './project';
+import { download, downloadMedia, type MediaSaveResult } from './project';
 import { MP4_AUDIO_BITRATE, mp4VideoBitrate } from './video';
 
 export { rgbToCmyk };
@@ -150,17 +150,23 @@ export function encodeCmykTiff(width: number, height: number, rgba: Uint8Clamped
   return buf;
 }
 
-// 色モードに合わせて保存する: RGB → PNG、CMYK → CMYK の TIFF（書き出したバイト数を返す）
-export async function saveImage(img: ImageData, colorMode: 'rgb' | 'cmyk', name = 'photon'): Promise<number> {
+// 色モードに合わせて保存する: RGB → PNG、CMYK → CMYK の TIFF（モバイルでは写真アプリ保存向けの共有シートを優先）
+export async function saveImage(
+  img: ImageData,
+  colorMode: 'rgb' | 'cmyk',
+  name = 'photon',
+): Promise<{ size: number; blob: Blob; filename: string; how: MediaSaveResult }> {
   if (colorMode === 'cmyk') {
     const tiff = encodeCmykTiff(img.width, img.height, img.data);
     const blob = new Blob([tiff as BlobPart], { type: 'image/tiff' });
-    download(blob, `${name}-cmyk.tif`);
-    return blob.size;
+    const filename = `${name}-cmyk.tif`;
+    const how = await downloadMedia(blob, filename);
+    return { size: blob.size, blob, filename, how };
   }
   const blob = await encodePng(img);
-  download(blob, `${name}.png`);
-  return blob.size;
+  const filename = `${name}.png`;
+  const how = await downloadMedia(blob, filename);
+  return { size: blob.size, blob, filename, how };
 }
 
 export function saveSvg(svg: string, name = 'photon'): number {

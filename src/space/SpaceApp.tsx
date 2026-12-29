@@ -269,7 +269,7 @@ export function SpaceApp() {
           {mobileSheet.isMobile && mobileSheet.tab === 'meta' ? (
             <div className="sheet-meta-scroll">{playBarEl}</div>
           ) : (
-            <>
+            <div className="sheet-expr-scroll">
               <header className="toolbar">
                 <span className="logo">photon3D</span>
                 <span className="sep" />
@@ -296,7 +296,7 @@ export function SpaceApp() {
                 onToggleCollapsed={(id) => update(id, (r) => ({ ...r, collapsed: !r.collapsed }))}
                 onToggleInFolder={(id) => update(id, (r) => ({ ...r, inFolder: !r.inFolder }))}
               />
-            </>
+            </div>
           )}
         </section>
       </div>

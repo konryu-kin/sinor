@@ -6,7 +6,7 @@ import { buildProgram, type BuildOptions, type Program, type Row, type SourceFil
 import { renderSvg, type RenderMode, type View } from '../engine/renderer';
 import type { GraphStyle } from '../engine/style';
 import { buildZip, encodePng, estimateExportSize, formatBytes, saveImage, saveSvg } from '../exporters';
-import { download, type Snapshot } from '../project';
+import { canShareFile, download, downloadMedia, shareFile, type Snapshot } from '../project';
 import type { SnapshotFn } from '../renderProtocol';
 import { Cancelled, encodeGif, encodeMp4, synthesizeTones, type Progress, type VideoFrameSpec } from '../video';
 
@@ -95,6 +95,7 @@ export function ExportDialog(p: Props) {
   const [holdSec, setHoldSec] = useState(1);
   const [progress, setProgress] = useState<Progress | null>(null);
   const [message, setMessage] = useState<string | null>(null);
+  const [lastMedia, setLastMedia] = useState<{ blob: Blob; filename: string } | null>(null);
   const abort = useRef<AbortController | null>(null);
 
   const isVideo = tab !== 'image';
@@ -184,8 +185,32 @@ export function ExportDialog(p: Props) {
     }
   };
 
+  const finishMedia = (
+    how: Awaited<ReturnType<typeof downloadMedia>>,
+    blob: Blob,
+    filename: string,
+    label: string,
+    note?: string,
+  ): string => {
+    const size = formatBytes(blob.size);
+    if (how === 'needs-gesture') {
+      setLastMedia({ blob, filename });
+      return `${label}の準備ができました。「写真に保存」を押して共有シートを開いてください（${size}）`;
+    }
+    if (how === 'downloaded' && canShareFile(blob, filename)) {
+      setLastMedia({ blob, filename });
+    } else {
+      setLastMedia(null);
+    }
+    if (how === 'cancelled') return '保存をキャンセルしました';
+    if (how === 'shared') return note ? `${note}（共有・${size}）` : `${label}の共有メニューを開きました（${size}）`;
+    if (how === 'insecure') return `${label}をダウンロードしました（共有シートは HTTPS / localhost が必要です・${size}）`;
+    return note ? `${note}（${size}）` : `${label}で書き出しました（${size}）`;
+  };
+
   const exportImage = () =>
     run(async () => {
+      setLastMedia(null);
       setProgress({ done: 0, total: 1, phase: '描いています' });
       if (!cmyk && imageFormat === 'svg') {
         const prog = p.program ?? buildProgram(p.files, p.active, p.options);
@@ -200,8 +225,8 @@ export function ExportDialog(p: Props) {
         return `SVG で書き出しました（${formatBytes(bytes)}）`;
       }
       const img = await shoot(p.t, cmyk, undefined, frame.view, !cmyk && transparent);
-      const bytes = await saveImage(img, p.graph.colorMode, p.fileName);
-      return `${cmyk ? 'CMYK の TIFF' : 'PNG'} で書き出しました（${formatBytes(bytes)}）`;
+      const saved = await saveImage(img, p.graph.colorMode, p.fileName);
+      return finishMedia(saved.how, saved.blob, saved.filename, cmyk ? 'CMYK の TIFF' : 'PNG');
     });
 
   // 動画・タイムラプス共通: コマの並びを MP4 / GIF / 連番 PNG（ZIP）にする
@@ -217,8 +242,10 @@ export function ExportDialog(p: Props) {
         onProgress: setProgress,
         signal,
       });
-      download(blob, `${name}.mp4`);
-      return note ? `${note}（${formatBytes(blob.size)}）` : `MP4 で書き出しました（${formatBytes(blob.size)}）`;
+      setLastMedia(null);
+      const filename = `${name}.mp4`;
+      const how = await downloadMedia(blob, filename);
+      return finishMedia(how, blob, filename, 'MP4', note ?? undefined);
     }
     if (videoFormat === 'png-seq') {
       const entries: { name: string; data: Uint8Array }[] = [];
@@ -235,9 +262,11 @@ export function ExportDialog(p: Props) {
       download(zip, `${name}-frames.zip`);
       return `連番 PNG（${frames} 枚・ZIP）で書き出しました（${formatBytes(zip.size)}）`;
     }
+    setLastMedia(null);
     const blob = await encodeGif({ width: frame.w, height: frame.h, frameCount: frames, getFrame, onProgress: setProgress, signal });
-    download(blob, `${name}.gif`);
-    return `GIF で書き出しました（${formatBytes(blob.size)}）`;
+    const filename = `${name}.gif`;
+    const how = await downloadMedia(blob, filename);
+    return finishMedia(how, blob, filename, 'GIF');
   };
 
   const exportVideo = () =>
@@ -485,6 +514,39 @@ export function ExportDialog(p: Props) {
             </div>
           )}
           {!progress && message && <div className="meta-hint">{message}</div>}
+          {!progress && lastMedia && (
+            <>
+              <button
+                type="button"
+                className="primary"
+                onClick={async () => {
+                  const res = await shareFile(lastMedia.blob, lastMedia.filename);
+                  if (res === 'shared') {
+                    setMessage('共有メニューを開きました');
+                    setLastMedia(null);
+                  } else if (res === 'cancelled') {
+                    setMessage('保存をキャンセルしました');
+                  } else {
+                    download(lastMedia.blob, lastMedia.filename);
+                    setMessage('共有できなかったためファイルとしてダウンロードしました');
+                    setLastMedia(null);
+                  }
+                }}
+              >
+                写真に保存
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  download(lastMedia.blob, lastMedia.filename);
+                  setMessage('ファイルとしてダウンロードしました');
+                  setLastMedia(null);
+                }}
+              >
+                ファイル保存
+              </button>
+            </>
+          )}
           <span className="sep" />
           {!progress && sizeEstimate && <div className="meta-hint">サイズ目安: {sizeEstimate.label}</div>}
           <button

@@ -2412,6 +2412,10 @@ body.resizing-y * {
 }
 
 .toolbar-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
   height: 26px;
   padding: 0 8px;
   font-size: 12px;
@@ -2420,6 +2424,11 @@ body.resizing-y * {
   border: 1px solid var(--border);
   border-radius: 6px;
   cursor: pointer;
+}
+
+.toolbar-btn svg {
+  flex-shrink: 0;
+  display: block;
 }
 
 .confirm-dialog {
@@ -3251,6 +3260,22 @@ body.resizing-y * {
   display: none;
 }
 
+/* iOS Safari など Fullscreen API 非対応環境向けの疑似全画面 */
+.app.pseudo-fullscreen > .right,
+.app.pseudo-fullscreen > .splitter,
+.app.pseudo-fullscreen .left > .play-bar,
+.app.pseudo-fullscreen .left > .splitter,
+.app.pseudo-fullscreen .meta-wrap,
+html[data-pseudo-fs='true'] .status-bar {
+  display: none !important;
+}
+
+.app.pseudo-fullscreen .graph-area {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+}
+
 /* いちばん下のステータスバー（エディタのように計算の状況を1行で） */
 .status-bar {
   display: flex;
@@ -3986,6 +4011,85 @@ body > .ML__keyboard #photon-greek-layer .MLK__rows {
   }
 }
 
+/* モバイル用の 4 段仮想キーボード（ツールバーなし・10 列幅・高さ控えめ） */
+html[data-vk-mobile='true'] body > .ML__keyboard {
+  --keyboard-padding-top: 5px;
+  --keyboard-padding-bottom: max(6px, env(safe-area-inset-bottom, 0px));
+  --keyboard-padding-horizontal: 4px;
+  --keycap-gap: 4px;
+  --keycap-height: 36px;
+  --keycap-max-width: 60px;
+  --keycap-font-size: clamp(13px, 4.2cqw, 16px);
+  --keycap-small-font-size: 11px;
+  --keycap-extra-small-font-size: 10px;
+  --keycap-shift-font-size: 9px;
+}
+
+html[data-vk-mobile='true'] body > .ML__keyboard.is-visible {
+  overflow: visible;
+}
+
+html[data-vk-mobile='true'] body > .ML__keyboard #mob-num .MLK__rows,
+html[data-vk-mobile='true'] body > .ML__keyboard #mob-abc .MLK__rows,
+html[data-vk-mobile='true'] body > .ML__keyboard #mob-abc-upper .MLK__rows,
+html[data-vk-mobile='true'] body > .ML__keyboard #mob-sym .MLK__rows,
+html[data-vk-mobile='true'] body > .ML__keyboard #mob-greek .MLK__rows {
+  --keycap-width: min(var(--keycap-max-width), calc(100cqw / 10));
+}
+
+html[data-vk-mobile='true'] body > .ML__keyboard .MLK__rows > .MLK__row > .action.photon-vk-switch {
+  font-family: var(--sans);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--accent-text);
+  padding: 2px;
+}
+
+html[data-vk-mobile='true'] body > .ML__keyboard .MLK__rows > .MLK__row > .action {
+  padding: 2px;
+}
+
+html[data-vk-mobile='true'] body > .ML__keyboard .MLK__rows > .MLK__row > .MLK__keycap.photon-vk-kw {
+  font-size: 10.5px;
+}
+
+html[data-vk-mobile='true'] body > .ML__keyboard > .MLK__backdrop > .photon-vk-mob-close {
+  position: absolute;
+  top: -28px;
+  right: 8px;
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 24px;
+  padding: 0;
+  border: 1px solid var(--vk-border);
+  border-bottom: none;
+  border-radius: 8px 8px 0 0;
+  appearance: none;
+  -webkit-appearance: none;
+  background: var(--vk-bg);
+  color: var(--strong);
+  cursor: pointer;
+  pointer-events: auto;
+  touch-action: manipulation;
+  box-shadow: 0 -2px 8px rgba(0, 0, 0, 0.1);
+}
+
+html[data-vk-mobile='true'] body > .ML__keyboard > .MLK__backdrop > .photon-vk-mob-close svg {
+  width: 13px;
+  height: 13px;
+  display: block;
+}
+
+@media (max-width: 480px) {
+  html[data-vk-mobile='true'] body > .ML__keyboard {
+    --keycap-height: 34px;
+    --keycap-gap: 3px;
+  }
+}
+
 body > .ML__keyboard [data-tooltip]::after {
   background: var(--strong);
   color: var(--bg);
@@ -4040,6 +4144,10 @@ body > .ML__keyboard .MLK__variant-panel {
 /* モバイル・狭い画面向けのレイアウトとボトムシート（後続の上書きを避けるため末尾に置く） */
 .mobile-sheet-bar {
   display: none;
+}
+
+.sheet-expr-scroll {
+  display: contents;
 }
 
 @media (max-width: 800px) {
@@ -4111,7 +4219,7 @@ body > .ML__keyboard .MLK__variant-panel {
     transition: none;
   }
 
-  html[data-vk-open='true'] .app > .right.mobile-sheet:not(.dragging) {
+  html[data-vk-open='true'] .app > .right.mobile-sheet:not(.dragging):not(.sheet-peek) {
     height: min(92dvh, calc(100dvh - 56px));
   }
 
@@ -4234,6 +4342,31 @@ body > .ML__keyboard .MLK__variant-panel {
     background: color-mix(in srgb, var(--strong) 8%, transparent);
   }
 
+  .sheet-expr-scroll {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+    display: flex;
+    flex-direction: column;
+    padding-bottom: max(200px, calc(var(--vk-height, 0px) + 40px));
+    scroll-padding-bottom: calc(var(--vk-height, 0px) + 24px);
+  }
+
+  .app > .right.mobile-sheet .expr-list {
+    overflow: visible;
+    flex: none;
+    padding-bottom: 16px;
+  }
+
+  .app > .right.mobile-sheet .toolbar {
+    flex-shrink: 0;
+  }
+
+  .app > .right.mobile-sheet .expr-search-box {
+    position: static;
+  }
+
   .sheet-meta-scroll {
     flex: 1;
     min-height: 0;
@@ -4248,9 +4381,7 @@ body > .ML__keyboard .MLK__variant-panel {
     border-bottom: 1px solid var(--border);
   }
 
-  .sheet-peek .toolbar,
-  .sheet-peek .subbar,
-  .sheet-peek .expr-list,
+  .sheet-peek .sheet-expr-scroll,
   .sheet-peek .sheet-meta-scroll {
     visibility: hidden;
     pointer-events: none;
@@ -4311,6 +4442,15 @@ body > .ML__keyboard .MLK__variant-panel {
   .toolbar {
     gap: 6px;
     padding: 4px 8px 0 10px;
+  }
+
+  .toolbar-btn {
+    width: 28px;
+    padding: 0;
+  }
+
+  .toolbar-btn-label {
+    display: none;
   }
 
   .tab {
@@ -4413,6 +4553,11 @@ body > .ML__keyboard .MLK__variant-panel {
 @media (pointer: coarse) {
   math-field::part(virtual-keyboard-toggle) {
     display: none;
+  }
+
+  /* 未フォーカスの数式欄の上をなぞったときは、誤選択せず縦スクロールを優先する */
+  .math-input math-field:not(:focus):not(:focus-within) {
+    touch-action: pan-y;
   }
 
   .expr-row .expr-style,

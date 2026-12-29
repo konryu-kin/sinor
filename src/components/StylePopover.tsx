@@ -154,10 +154,12 @@ export function StylePopover(props: Props) {
     props.onChange(c, st);
   };
 
-  // 外側のクリックか Escape で閉じる
+  // 外側のクリックか Escape で閉じる（仮想キーボード内の操作では閉じない）
   useEffect(() => {
     const onDown = (e: PointerEvent) => {
-      if (ref.current && !ref.current.contains(e.target as Node)) onClose();
+      const target = e.target as Element | null;
+      if (target?.closest?.('.ML__keyboard')) return;
+      if (ref.current && !ref.current.contains(target as Node)) onClose();
     };
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();

@@ -666,6 +666,120 @@ function maybeShowMobileKeyboard(mf: MathfieldElement): void {
   window.mathVirtualKeyboard?.show({ animate: true });
 }
 
+// タッチ端末で未フォーカスの数式欄の上をスクロールしたとき、誤って選択・フォーカスされないようにする。
+// 8px 以内の短いタップのときだけフォーカスしてキーボードを開く。
+function installTouchScrollGuard(mf: MathfieldElement): void {
+  let start: { id: number; x: number; y: number; moved: boolean } | null = null;
+  mf.addEventListener(
+    'pointerdown',
+    (e) => {
+      if (e.pointerType !== 'touch' || mf.hasFocus()) {
+        start = null;
+        return;
+      }
+      start = { id: e.pointerId, x: e.clientX, y: e.clientY, moved: false };
+      // MathLive の即座のフォーカス・選択を抑止し、スクロール優先にする
+      e.stopPropagation();
+    },
+    { capture: true },
+  );
+  mf.addEventListener(
+    'pointermove',
+    (e) => {
+      if (!start || e.pointerId !== start.id) return;
+      if (Math.hypot(e.clientX - start.x, e.clientY - start.y) > 8) {
+        start.moved = true;
+      }
+    },
+    { capture: true },
+  );
+  const finish = (e: PointerEvent) => {
+    if (!start || e.pointerId !== start.id) return;
+    const s = start;
+    start = null;
+    if (e.type === 'pointerup' && !s.moved && !mf.hasFocus()) {
+      mf.focus();
+      maybeShowMobileKeyboard(mf);
+      window.requestAnimationFrame(() => ensureVisibleAboveKeyboard(mf));
+    }
+  };
+  mf.addEventListener('pointerup', finish, { capture: true });
+  mf.addEventListener('pointercancel', finish, { capture: true });
+}
+
+// MathLive の onDelete は LeftRightAtom（\left|…\right| や \left(…\right)）の片側が "." になったあと、
+// もう一度 Backspace を押しても "." を再代入し続けて永久に消せなくなるバグがある。
+// 空のペアまたは片側が消えた状態の LeftRightAtom では直接はずして（空なら丸ごと消して）詰まりを防ぐ。
+interface MlDeleteAtom {
+  type?: string;
+  isFirstSibling?: boolean;
+  leftDelim?: string;
+  rightDelim?: string;
+  leftSibling?: MlDeleteAtom | null;
+  parent?: MlDeleteAtom | null;
+  hasEmptyBranch?: (name: string) => boolean;
+  removeBranch?: (name: string) => MlDeleteAtom[];
+  addChildrenAfter?: (children: MlDeleteAtom[], after: MlDeleteAtom) => void;
+  removeChild?: (child: MlDeleteAtom) => void;
+}
+
+export function fixStuckFenceDelete(mf: MathfieldElement): boolean {
+  if (mf.readOnly || !mf.selectionIsCollapsed || mf.mode === 'latex') return false;
+  const model = (mf as unknown as {
+    _mathfield?: {
+      model?: {
+        position: number;
+        at: (i: number) => MlDeleteAtom | undefined;
+        offsetOf: (a: MlDeleteAtom | null | undefined) => number;
+        deferNotifications: (opts: Record<string, unknown>, fn: () => void) => boolean;
+      };
+    };
+  })._mathfield?.model;
+  if (!model) return false;
+
+  const target = model.at(model.position);
+  if (!target) return false;
+
+  let fence: MlDeleteAtom | null = null;
+  let atStart = false;
+  if (target.isFirstSibling && target.parent?.type === 'leftright') {
+    const p = target.parent;
+    const ghost = p.leftDelim === '.' || p.leftDelim === '?';
+    const empty = p.hasEmptyBranch?.('body') === true;
+    if (ghost || empty) {
+      fence = p;
+      atStart = true;
+    }
+  } else if (target.type === 'leftright') {
+    const ghost = target.rightDelim === '.' || target.rightDelim === '?';
+    const empty = target.hasEmptyBranch?.('body') === true;
+    if (ghost || empty) {
+      fence = target;
+      atStart = false;
+    }
+  }
+
+  if (!fence || !fence.parent || !fence.removeBranch || !fence.parent.removeChild || !fence.parent.addChildrenAfter) {
+    return false;
+  }
+
+  const parent = fence.parent;
+  const left = fence.leftSibling;
+  const f = fence;
+  model.deferNotifications({ content: true, selection: true, type: 'deleteContentBackward' }, () => {
+    const children = f.removeBranch!('body');
+    if (children.length > 0) parent.addChildrenAfter!(children, f);
+    parent.removeChild!(f);
+    const nextPos = atStart
+      ? model.offsetOf(left)
+      : children.length > 0
+        ? model.offsetOf(children[children.length - 1])
+        : model.offsetOf(left);
+    model.position = Math.max(0, nextPos);
+  });
+  return true;
+}
+
 // \operatorname{…} の前後には視覚上動かない境界オフセット（入口の first と出口の Atom 自身）がある。
 // ← / → でそこを踏んだときだけ追加で 1 ステップ進めて、1 回の入力で必ず 1 文字分動くようにする
 interface MlAtomLike {
@@ -836,6 +950,7 @@ function MathLine(props: LineProps) {
     const mf = new MathfieldElement();
     mf.value = latest.current.value;
     mf.mathVirtualKeyboardPolicy = 'manual';
+    installTouchScrollGuard(mf);
     // MathLive 標準の右クリックメニュー（未対応コマンド入り）を無効化する
     mf.addEventListener(
       'contextmenu',
@@ -875,7 +990,10 @@ function MathLine(props: LineProps) {
       maybeShowMobileKeyboard(mf);
       window.requestAnimationFrame(() => ensureVisibleAboveKeyboard(mf));
     });
-    mf.addEventListener('blur', () => setAc(null));
+    mf.addEventListener('blur', () => {
+      setAc(null);
+      if (mf.value !== latest.current.value) latest.current.onChange(mf.value);
+    });
     // MathLive 内で上下に移動できる場所（分数の分子/分母、指数・添字、積分の区間、cases など）が
     // もうないときだけ move-out が発火するので、そのタイミングで隣の段・行へ移る
     mf.addEventListener('move-out', (e) => {
@@ -989,6 +1107,11 @@ function MathLine(props: LineProps) {
           e.preventDefault();
           e.stopPropagation();
           latest.current.onBackspaceStart(mf.value);
+        } else if (e.key === 'Backspace' && fixStuckFenceDelete(mf)) {
+          e.preventDefault();
+          e.stopPropagation();
+          setAc(null);
+          latest.current.onChange(mf.value);
         } else if (e.key === '"' && !e.ctrlKey && !e.metaKey && !e.altKey) {
           // 「"」で囲んだ文字をローマン体の名前にする（MathLive の同じキーの動作は英語配列だけなので自前で扱う）
           e.preventDefault();
@@ -1134,6 +1257,7 @@ export function CompactMathField(props: {
     const mf = new MathfieldElement();
     mf.value = latest.current.value;
     mf.mathVirtualKeyboardPolicy = 'manual';
+    installTouchScrollGuard(mf);
     mf.addEventListener(
       'contextmenu',
       (e) => {
@@ -1175,7 +1299,10 @@ export function CompactMathField(props: {
       refreshAc();
       latest.current.onChange(mf.value);
     });
-    mf.addEventListener('blur', () => setAc(null));
+    mf.addEventListener('blur', () => {
+      setAc(null);
+      if (mf.value !== latest.current.value) latest.current.onChange(mf.value);
+    });
     mf.addEventListener(
       'keydown',
       (e) => {
@@ -1209,13 +1336,35 @@ export function CompactMathField(props: {
           e.preventDefault();
           e.stopPropagation();
           latest.current.onEscape?.();
+        } else if (e.key === '/' && !e.ctrlKey && !e.metaKey && !e.altKey && !e.isComposing && mf.mode === 'math') {
+          if (insertPhotonFraction(mf)) {
+            e.preventDefault();
+            e.stopPropagation();
+            setAc(null);
+            latest.current.onChange(mf.value);
+          }
         } else if (e.key === 'ArrowRight' && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey) {
           if (exitRomanAtEnd(mf)) {
             e.preventDefault();
             e.stopPropagation();
             setAc(null);
             latest.current.onChange(mf.value);
+          } else if (moveAcrossOperatorname(mf, 'forward')) {
+            e.preventDefault();
+            e.stopPropagation();
+            setAc(null);
           }
+        } else if (e.key === 'ArrowLeft' && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey) {
+          if (moveAcrossOperatorname(mf, 'backward')) {
+            e.preventDefault();
+            e.stopPropagation();
+            setAc(null);
+          }
+        } else if (e.key === 'Backspace' && fixStuckFenceDelete(mf)) {
+          e.preventDefault();
+          e.stopPropagation();
+          setAc(null);
+          latest.current.onChange(mf.value);
         } else if (e.key === '"' && !e.ctrlKey && !e.metaKey && !e.altKey) {
           e.preventDefault();
           e.stopPropagation();
@@ -1266,6 +1415,8 @@ export function CompactMathField(props: {
     field.current = mf;
     return () => {
       lastTick.current = 0;
+      // MathLive の input イベントは setTimeout(0) で遅延発火するため、閉じる直前の入力を取りこぼさない
+      if (mf.value !== latest.current.value) latest.current.onChange(mf.value);
       mf.remove();
       field.current = null;
     };

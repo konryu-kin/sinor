@@ -9,6 +9,12 @@ export type SheetTab = 'expr' | 'meta';
 const MOBILE_QUERY = '(max-width: 800px)';
 const PEEK_PX = 58;
 
+function dismissKeyboard(): void {
+  if (typeof window === 'undefined') return;
+  const vk = window.mathVirtualKeyboard;
+  if (vk?.visible) vk.hide();
+}
+
 export function useMobileSheet() {
   const [isMobile, setIsMobile] = useState(() =>
     typeof window !== 'undefined' ? window.matchMedia(MOBILE_QUERY).matches : false,
@@ -36,15 +42,24 @@ export function useMobileSheet() {
 
   const selectTab = (next: SheetTab) => {
     setTab(next);
+    if (next === 'meta') dismissKeyboard();
     if (detent === 'peek') setDetent('half');
   };
 
   const togglePeek = () => {
-    setDetent((d) => (d === 'peek' ? 'half' : 'peek'));
+    setDetent((d) => {
+      const next = d === 'peek' ? 'half' : 'peek';
+      if (next === 'peek') dismissKeyboard();
+      return next;
+    });
   };
 
   const cycleDetent = () => {
-    setDetent((d) => (d === 'peek' ? 'half' : d === 'half' ? 'full' : 'peek'));
+    setDetent((d) => {
+      const next = d === 'peek' ? 'half' : d === 'half' ? 'full' : 'peek';
+      if (next === 'peek') dismissKeyboard();
+      return next;
+    });
   };
 
   const onPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -95,17 +110,20 @@ export function useMobileSheet() {
     const ratio = cur / Math.max(1, vh);
 
     // 速く弾いたときはその方向へスナップ、ゆっくりなら一番近い高さへ
+    let next: SheetDetent;
     if (d.vy > 0.45) {
-      setDetent(ratio < 0.42 ? 'half' : 'full');
+      next = ratio < 0.42 ? 'half' : 'full';
     } else if (d.vy < -0.45) {
-      setDetent(ratio > 0.62 ? 'half' : 'peek');
+      next = ratio > 0.62 ? 'half' : 'peek';
     } else if (ratio < 0.24) {
-      setDetent('peek');
+      next = 'peek';
     } else if (ratio < 0.68) {
-      setDetent('half');
+      next = 'half';
     } else {
-      setDetent('full');
+      next = 'full';
     }
+    if (next === 'peek') dismissKeyboard();
+    setDetent(next);
     setDragHeight(null);
   };
 

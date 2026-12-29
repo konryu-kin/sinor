@@ -173,23 +173,49 @@ export function App() {
   layoutRef.current = layout;
   useEffect(() => saveLayout(layout), [layout]);
   const [fullscreen, setFullscreen] = useState(false);
+  const [pseudoFullscreen, setPseudoFullscreen] = useState(false);
+  const isFullscreen = fullscreen || pseudoFullscreen;
   useEffect(() => {
     const on = () => setFullscreen(document.fullscreenElement === graphAreaRef.current);
     document.addEventListener('fullscreenchange', on);
     return () => document.removeEventListener('fullscreenchange', on);
   }, []);
-  // Esc でグラフだけの表示から戻る（全画面はブラウザが Esc で戻す）
   useEffect(() => {
-    if (!layout.graphOnly) return;
+    document.documentElement.dataset.pseudoFs = pseudoFullscreen ? 'true' : 'false';
+    return () => {
+      document.documentElement.dataset.pseudoFs = 'false';
+    };
+  }, [pseudoFullscreen]);
+  // Esc でグラフだけの表示 / 疑似全画面から戻る（ネイティブ全画面はブラウザが Esc で戻す）
+  useEffect(() => {
+    if (!layout.graphOnly && !pseudoFullscreen) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !document.fullscreenElement) setLayout((l) => ({ ...l, graphOnly: false }));
+      if (e.key !== 'Escape' || document.fullscreenElement) return;
+      if (pseudoFullscreen) setPseudoFullscreen(false);
+      else setLayout((l) => ({ ...l, graphOnly: false }));
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [layout.graphOnly]);
+  }, [layout.graphOnly, pseudoFullscreen]);
   const toggleFullscreen = () => {
-    if (document.fullscreenElement) document.exitFullscreen();
-    else graphAreaRef.current?.requestFullscreen().catch(() => {});
+    if (document.fullscreenElement) {
+      document.exitFullscreen().catch(() => {});
+      return;
+    }
+    if (pseudoFullscreen) {
+      setPseudoFullscreen(false);
+      return;
+    }
+    const el = graphAreaRef.current;
+    const enterPseudo = () => {
+      window.mathVirtualKeyboard?.hide();
+      setPseudoFullscreen(true);
+    };
+    if (el && document.fullscreenEnabled && typeof el.requestFullscreen === 'function') {
+      el.requestFullscreen().catch(enterPseudo);
+    } else {
+      enterPseudo();
+    }
   };
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const snapshotRef = useRef<SnapshotFn | null>(null);
@@ -1254,7 +1280,7 @@ export function App() {
     <div className="shell">
     <div
       ref={appRef}
-      className={'app' + (layout.graphOnly ? ' graph-only' : '')}
+      className={'app' + (layout.graphOnly ? ' graph-only' : '') + (pseudoFullscreen ? ' pseudo-fullscreen' : '')}
       style={{ '--left': `${layout.left * 100}%` } as React.CSSProperties}
     >
       <section className="left" ref={leftRef}>
@@ -1299,7 +1325,7 @@ export function App() {
           <div className="graph-tools">
             <div className="graph-tools-left">
               <button onClick={toggleFullscreen} title="グラフを画面いっぱいに表示（Esc で戻る）">
-                {fullscreen ? '✕ 全画面を終了' : '⛶ 全画面'}
+                {isFullscreen ? '✕ 全画面を終了' : '⛶ 全画面'}
               </button>
               <button
                 onClick={() => setLayout((l) => ({ ...l, graphOnly: !l.graphOnly }))}
@@ -1396,18 +1422,28 @@ export function App() {
             {metaPanelEl}
           </div>
         ) : (
-        <>
+        <div className="sheet-expr-scroll">
         <header className="toolbar">
           <ProjectName name={name} onChange={setName} />
           <div className="toolbar-actions">
-            <button className="toolbar-btn" onClick={requestNewProject} title="新しいプロジェクトを作成">
-              新規
+            <button className="toolbar-btn" onClick={requestNewProject} title="新しいプロジェクトを作成" aria-label="新規">
+              <svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true">
+                <path d="M4 2.5h5.2L12.5 5.8V13.5H4z" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinejoin="round" />
+                <path d="M8 7v4M6 9h4" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
+              </svg>
+              <span className="toolbar-btn-label">新規</span>
             </button>
-            <button className="toolbar-btn" onClick={saveFile} title=".photon.json として書き出す">
-              書き出し
+            <button className="toolbar-btn" onClick={saveFile} title=".photon.json として書き出す" aria-label="書き出し">
+              <svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true">
+                <path d="M8 2.5v7.5M5.3 7.3 8 10l2.7-2.7M3 11.5v2h10v-2" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" />
+              </svg>
+              <span className="toolbar-btn-label">書き出し</span>
             </button>
-            <button className="toolbar-btn" onClick={requestLoadFile} title=".photon.json を読み込む">
-              読み込む
+            <button className="toolbar-btn" onClick={requestLoadFile} title=".photon.json を読み込む" aria-label="読み込む">
+              <svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true">
+                <path d="M8 10.5V3M5.3 5.7 8 3l2.7 2.7M3 11.5v2h10v-2" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" />
+              </svg>
+              <span className="toolbar-btn-label">読み込む</span>
             </button>
           </div>
           <FileTabs
@@ -1525,7 +1561,7 @@ export function App() {
             {toast}
           </div>
         )}
-        </>
+        </div>
         )}
       </section>
       {confirmAction && (

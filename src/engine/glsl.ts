@@ -19,8 +19,9 @@ export interface GlslField {
   space: ColorSpace;
   // 1成分のときに使う行の色（0〜1 の RGB）
   rgb: [number, number, number];
-  // 行のスタイルの不透明度
+  // 行のスタイルの不透明度（または動的不透明度式）
   opacity: number;
+  opacityNode?: Node;
   blend: BlendMode;
 }
 
@@ -369,7 +370,13 @@ class Generator {
               color = `vec4(clamp(vec3(v${i}_0, v${i}_1, v${i}_2), 0.0, 1.0), ${a})`;
           }
         }
-        const faded = f.opacity === 1 ? color : `(${color} * vec4(1.0, 1.0, 1.0, ${lit(f.opacity)}))`;
+        let opacityExpr = lit(f.opacity);
+        if (f.opacityNode) {
+          const opName = `op${i}`;
+          decl += ` float ${opName} = ${this.expr(f.opacityNode, [])[0]};`;
+          opacityExpr = `isnan(${opName}) ? 0.0 : clamp(${opName}, 0.0, 1.0)`;
+        }
+        const faded = !f.opacityNode && f.opacity === 1 ? color : `(${color} * vec4(1.0, 1.0, 1.0, ${opacityExpr}))`;
         return `  { ${decl} if (!(${nan})) acc = p_blend_${f.blend}(acc, ${faded}); }`;
       })
       .join('\n');
