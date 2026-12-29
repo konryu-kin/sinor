@@ -389,13 +389,35 @@ describe('数学記号', () => {
     expect(value('\\int_{0}^{1}x+1dx')).toBeCloseTo(1.5, 10);
   });
 
-  it('微分 d/dx と f′', () => {
+  it('微分 d/dx と高階微分 d^n/dx^n', () => {
     expect(evalAt(0, 'y=\\frac{d}{dx}\\sin x')).toBeCloseTo(1, 6);
     expect(evalAt(1, 'y=\\frac{d}{dx}x^{3}')).toBeCloseTo(3, 6);
     expect(evalAt(1, 'y=\\frac{d^{2}}{dx^{2}}x^{3}')).toBeCloseTo(6, 3);
-    expect(evalAt(2, 'f(x)=x^{2}', "y=f'(x)")).toBeCloseTo(4, 6);
-    expect(evalAt(2, 'f(x)=x^{3}', 'y=f^{\\prime\\prime}(x)')).toBeCloseTo(12, 2);
     expect(evalAt(1, 'g=x^{2}', 'y=\\frac{d}{dx}g')).toBeCloseTo(2, 6);
+    // 定数の 0 階・5 階以上（記号微分で高精度）
+    expect(evalAt(2, 'y=\\frac{d^{0}}{dx^{0}}x^{3}')).toBeCloseTo(8, 8);
+    expect(evalAt(0, 'y=\\frac{d^{5}}{dx^{5}}\\sin x')).toBeCloseTo(1, 8);
+    expect(evalAt(0, 'y=\\frac{d^{6}}{dx^{6}}\\sin x')).toBeCloseTo(0, 8);
+    expect(evalAt(0, 'y=\\frac{d^{10}}{dx^{10}}\\sin x')).toBeCloseTo(0, 8);
+    expect(evalAt(2, 'y=\\frac{d^{5}}{dx^{5}}x^{5}')).toBeCloseTo(120, 8);
+    // 変数 n（可変階数・sum・for）
+    expect(evalAt(0, 'n=5', 'y=\\frac{d^{n}}{dx^{n}}\\sin x')).toBeCloseTo(1, 8);
+    expect(evalAt(0, 'n=4', 'y=\\frac{d^{n}}{dx^{n}}\\cos x')).toBeCloseTo(1, 8);
+    expect(evalAt(2, 'n=3', 'y=\\frac{d^{n}}{dx^{n}}x^{4}')).toBeCloseTo(48, 8);
+    expect(evalAt(1, 'y=\\sum_{n=0}^{4}\\frac{x^{n}}{n!}\\frac{d^{n}}{dx^{n}}x^{2}')).toBeCloseTo(1 + 2 + 1, 6);
+    // 分子と分母の階数が合わないものは微分にならない
+    expect(status('y=\\frac{d^{2}}{dx}\\sin x')).toBe('error');
+  });
+
+  it("ダッシュ ' は微分ではなく変数名・関数名に使える", () => {
+    expect(value("x'=3", "x''=5", "x'+x''")).toBe(8);
+    expect(value('x^{\\prime}=4', "x'^{2}")).toBe(16);
+    expect(value("x'_1=2", "x'_2=7", "x'_1+x'_2")).toBe(9);
+    expect(value("x_1'=6", "x'_1")).toBe(6);
+    expect(evalAt(3, "f'(x)=2x+1", "y=f'(x)")).toBe(7);
+    expect(value("x'^{2}\\operatorname{where}x'=4")).toBe(16);
+    // f'(x) が f の微分にならない（f' 未定義）
+    expect(status('f(x)=x^{2}', "y=f'(x)")).toBe('error');
   });
 
   it('その他の記号', () => {

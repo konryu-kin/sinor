@@ -746,6 +746,7 @@ ${body}
 
   // 数値微分。本体を関数にして、ずらした値で2回呼ぶ
   private derivHelper(node: Extract<Node, { k: 'deriv' }>, params: Param[]): GExpr {
+    if (node.order) throw new GlslUnsupported('可変階数の微分は GPU では計算できません');
     const off = paramsSize(params);
     const args = this.argNames(params);
     const step = (v: string) => `(1e-3 * max(1.0, abs(${v})))`;

@@ -1575,7 +1575,7 @@ function resolveSubscripts(n: Node, entries: SubEntry[]): Node {
     case 'integral':
       return { ...n, lo: r(n.lo), hi: r(n.hi), body: r(n.body) };
     case 'deriv':
-      return { ...n, body: r(n.body), at: n.at ? r(n.at) : null };
+      return { ...n, body: r(n.body), at: n.at ? r(n.at) : null, ...(n.order ? { order: r(n.order) } : {}) };
   }
 }
 
@@ -1672,9 +1672,14 @@ function collectBareLists(n: Node, c: Compiler, bound: string[], out: Map<string
     collectBareLists(n.body, c, [...bound, n.v], out);
     return;
   }
-  if (n.k === 'deriv' && n.at) {
-    collectBareLists(n.at, c, bound, out);
-    collectBareLists(n.body, c, [...bound, n.v], out);
+  if (n.k === 'deriv') {
+    if (n.order) collectBareLists(n.order, c, bound, out);
+    if (n.at) {
+      collectBareLists(n.at, c, bound, out);
+      collectBareLists(n.body, c, [...bound, n.v], out);
+    } else {
+      collectBareLists(n.body, c, bound, out);
+    }
     return;
   }
   for (const ch of children(n)) collectBareLists(ch, c, bound, out);

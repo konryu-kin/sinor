@@ -785,8 +785,11 @@ class Parser {
     return true;
   }
 
-  // 変数名（添字つきも）と、その直後の (引数) を読む
+  // 変数名（ダッシュ '・添字つきも）と、その直後の (引数) を読む
   private identifier(base: string): Node {
+    let name = base;
+    const prePrimes = this.primes();
+    if (prePrimes > 0) name += "'".repeat(prePrimes);
     let sub: Node[] | null = null;
     let subRaw: (string | null)[] | undefined;
     if (this.isSym('_')) {
@@ -797,18 +800,18 @@ class Parser {
         subRaw = s.raws;
       }
     }
-    const primes = this.primes();
+    const postPrimes = this.primes();
+    if (postPrimes > 0) name += "'".repeat(postPrimes);
     let args: Node[] | null = null;
     if (this.isSym('(')) {
       this.next();
       args = this.argList(')');
     }
-    if (primes > 0) return this.primeDerivative(base, sub, args, primes);
-    if (!sub && !args) return { k: 'var', name: base };
-    return subRaw ? { k: 'apply', name: base, sub, subRaw, args } : { k: 'apply', name: base, sub, args };
+    if (!sub && !args) return { k: 'var', name };
+    return subRaw ? { k: 'apply', name, sub, subRaw, args } : { k: 'apply', name, sub, args };
   }
 
-  // f' や f'' や f^{\prime} の「′」の数
+  // x' や x'' や x^{\prime} の「′」の数
   private primes(): number {
     let n = 0;
     for (;;) {
@@ -831,18 +834,6 @@ class Parser {
         return n;
       }
     }
-  }
-
-  // f'(a) は「f(u) を u で微分して u = a を入れたもの」。f''(a) はそれをもう一度
-  private primeDerivative(name: string, sub: Node[] | null, args: Node[] | null, primes: number): Node {
-    if (!args) throw new ParseError('′（微分）は f\'(x) のように関数につけてください');
-    const [first, ...rest] = args;
-    let node: Node = { k: 'apply', name, sub, args: [{ k: 'var', name: `$d${primes}` }, ...rest] };
-    for (let i = primes; i >= 1; i--) {
-      const at: Node = i === 1 ? first : { k: 'var', name: `$d${i - 1}` };
-      node = { k: 'deriv', v: `$d${i}`, body: node, at };
-    }
-    return node;
   }
 
   // ---- 積分・微分の「d」 ----
@@ -911,18 +902,56 @@ class Parser {
     return { k: 'integral', v: d.v, lo, hi, body };
   }
 
-  // \frac{d}{dx} 本体、\frac{d^2}{dx^2} 本体、\frac{\partial}{\partial x} 本体。違えば null（位置は戻す）
+  // \frac{d}{dx} 本体、\frac{d^2}{dx^2} 本体、\frac{d^n}{dx^n} 本体、\frac{\partial}{\partial x} 本体。違えば null（位置は戻す）
   private derivativeFrac(): Node | null {
     const start = this.pos;
     const fail = () => {
       this.pos = start;
       return null;
     };
-    const order = (): number | null => {
-      if (!this.isSym('^')) return 1;
+    const sameNode = (a: Node, b: Node): boolean => {
+      if (a.k !== b.k) return false;
+      switch (a.k) {
+        case 'num':
+          return a.v === (b as typeof a).v;
+        case 'var':
+          return a.name === (b as typeof a).name;
+        case 'neg':
+          return sameNode(a.a, (b as typeof a).a);
+        case 'bin': {
+          const bb = b as typeof a;
+          return a.op === bb.op && sameNode(a.a, bb.a) && sameNode(a.b, bb.b);
+        }
+        case 'call': {
+          const bb = b as typeof a;
+          return a.name === bb.name && a.args.length === bb.args.length && a.args.every((x, i) => sameNode(x, bb.args[i]));
+        }
+        case 'apply': {
+          const bb = b as typeof a;
+          const as = a.sub ?? [];
+          const bs = bb.sub ?? [];
+          const aa = a.args ?? [];
+          const ba = bb.args ?? [];
+          return (
+            a.name === bb.name &&
+            as.length === bs.length &&
+            as.every((x, i) => sameNode(x, bs[i])) &&
+            aa.length === ba.length &&
+            aa.every((x, i) => sameNode(x, ba[i]))
+          );
+        }
+        default:
+          return false;
+      }
+    };
+    const order = (): Node | null => {
+      if (!this.isSym('^')) return num(1);
       this.next();
-      const e = this.script();
-      return e.k === 'num' && Number.isInteger(e.v) && e.v >= 1 && e.v <= 4 ? e.v : null;
+      try {
+        return this.script();
+      } catch {
+        return null;
+      }
     };
     const isD = () => {
       const t = this.peek();
@@ -949,12 +978,15 @@ class Parser {
     if (!d) return fail();
     this.pos += d.len;
     const n2 = order();
-    if (n2 !== n1 || !this.isSym('}')) return fail();
+    if (n2 === null || !sameNode(n1, n2) || !this.isSym('}')) return fail();
     this.next();
     if (this.peek().t === 'eof') throw new ParseError('d/dx の後ろに微分する式を書いてください');
     let node = this.term();
-    for (let i = 0; i < n1; i++) node = { k: 'deriv', v: d.v, body: node, at: null };
-    return node;
+    if (n1.k === 'num' && Number.isInteger(n1.v) && n1.v >= 1 && n1.v <= 4) {
+      for (let i = 0; i < n1.v; i++) node = { k: 'deriv', v: d.v, body: node, at: null };
+      return node;
+    }
+    return { k: 'deriv', v: d.v, body: node, at: null, order: n1 };
   }
 
   // 添字の各要素を「式（args）」と「元の表記（raws、ラベル候補）」の組で読む。

@@ -11,6 +11,7 @@
 // 再帰する関数には深さの上限をつけ、引数だけで値が決まる関数（数列など）は結果を覚えておく（メモ化）。
 
 import { fnKey, type Cond, type CmpOp, type Node } from './ast';
+import { foldConstants, symbolicDeriv } from './optimize';
 import { BUILTINS, CONSTANTS } from './builtins';
 import { cadd, cdiv, cmul, COMPLEX_COST, COMPLEX_FNS, COMPLEX_TO_REAL, cpow, csub, type C } from './complex';
 import * as iv from './interval';
@@ -302,6 +303,7 @@ export class Compiler {
           this.dependencies(n.body, [...params, n.v], seen).forEach((d) => out.add(d));
           return;
         case 'deriv':
+          if (n.order) walk(n.order);
           if (n.at) {
             walk(n.at);
             this.dependencies(n.body, [...params, n.v], seen).forEach((d) => out.add(d));
@@ -1162,8 +1164,9 @@ export class Compiler {
     throw new CompileError('内部エラー: 未知のノード');
   }
 
-  // 数値微分: (f(v + h) - f(v - h)) / 2h。v は x, y, t、関数の引数、または f'(a) の位置
+  // 数値微分: (f(v + h) - f(v - h)) / 2h。order があるときは n 階微分（可能な限り記号微分をキャッシュして使い、非対応なら中心差分）
   private compileDeriv(node: Extract<Node, { k: 'deriv' }>, params: Param[]): Compiled {
+    if (node.order) return this.compileDerivN(node, params);
     const step = (v: number) => DIFF_H * Math.max(1, Math.abs(v));
     const diff = (body: Compiled, shifted: (f: Evaluator) => Evaluator): Compiled => {
       const fns = body.fns.map(shifted);
@@ -1231,6 +1234,111 @@ export class Compiler {
         });
     }
     throw new CompileError(`d/d${node.v} の ${node.v} は x, y, t か関数の引数にしてください`);
+  }
+
+  // n 階微分 \frac{d^n}{dx^n} body（n が実行時に決まる場合も記号微分キャッシュ → 中心二項差分フォールバックで評価する）
+  private compileDerivN(node: Extract<Node, { k: 'deriv' }>, params: Param[]): Compiled {
+    const MAX_SYM_ORDER = 100;
+    const MAX_NUM_ORDER = 12;
+    const EPS = 2.220446049250313e-16;
+    const orderFn = this.compileScalar(node.order!, params, '微分の階数').fn;
+    const baseBody = this.compile(node.body, node.at ? withParam(params, node.v) : params);
+    const atFn = node.at ? this.compileScalar(node.at, params, '微分する位置').fn : null;
+    const paramHit = node.at ? null : findParam(params, node.v);
+    if (!node.at && paramHit && paramHit.dim !== 1) {
+      throw new ShapeError(paramHit.complex ? '複素数の変数では微分できません' : '点の変数では微分できません');
+    }
+    if (!node.at && !paramHit && node.v !== 'x' && node.v !== 'y' && node.v !== 't') {
+      throw new CompileError(`d/d${node.v} の ${node.v} は x, y, t か関数の引数にしてください`);
+    }
+
+    const symCache = new Map<number, Compiled | null>();
+    const getSym = (n: number): Compiled | null => {
+      if (symCache.has(n)) return symCache.get(n)!;
+      if (n === 0) {
+        symCache.set(0, baseBody);
+        return baseBody;
+      }
+      if (n > MAX_SYM_ORDER) {
+        symCache.set(n, null);
+        return null;
+      }
+      let cur: Node = foldConstants(node.body);
+      for (let i = 0; i < n; i++) {
+        const next = symbolicDeriv(cur, node.v, this.fns, this.vars);
+        if (!next) {
+          symCache.set(n, null);
+          return null;
+        }
+        cur = foldConstants(next);
+      }
+      const compiled = this.compile(cur, node.at ? withParam(params, node.v) : params);
+      symCache.set(n, compiled);
+      return compiled;
+    };
+
+    const finiteDiff = (n: number, v: number, evalAt: (u: number) => number): number => {
+      if (n === 0) return evalAt(v);
+      if (n > MAX_NUM_ORDER) return NaN;
+      const h = Math.pow(EPS, 1 / (n + 2)) * Math.max(1, Math.abs(v));
+      let sum = 0;
+      let b = 1;
+      for (let k = 0; k <= n; k++) {
+        if (k > 0) b = (b * (n - k + 1)) / k;
+        sum += ((n - k) % 2 === 0 ? 1 : -1) * b * evalAt(v + (k - n * 0.5) * h);
+      }
+      return sum / Math.pow(h, n);
+    };
+
+    const evalComp = (comp: number, x: number, y: number, p: number[]): number => {
+      const rawN = orderFn(x, y, p);
+      if (!Number.isFinite(rawN) || rawN < 0 || Math.abs(rawN - Math.round(rawN)) > 1e-9) return NaN;
+      const n = Math.round(rawN);
+      const sym = getSym(n);
+      if (sym) {
+        if (atFn) {
+          const off = paramsSize(params);
+          const buf = p.slice(0, off);
+          buf[off] = atFn(x, y, p);
+          return sym.fns[comp](x, y, buf);
+        }
+        return sym.fns[comp](x, y, p);
+      }
+      const f = baseBody.fns[comp];
+      if (atFn) {
+        const off = paramsSize(params);
+        const buf = p.slice(0, off);
+        return finiteDiff(n, atFn(x, y, p), (u) => {
+          buf[off] = u;
+          return f(x, y, buf);
+        });
+      }
+      if (paramHit) {
+        const i = paramHit.offset;
+        const buf = p.slice();
+        return finiteDiff(n, p[i], (u) => {
+          buf[i] = u;
+          return f(x, y, buf);
+        });
+      }
+      if (node.v === 'x') return finiteDiff(n, x, (u) => f(u, y, p));
+      if (node.v === 'y') return finiteDiff(n, y, (u) => f(x, u, p));
+      const savedT = clock.t;
+      try {
+        return finiteDiff(n, savedT, (u) => {
+          clock.t = u;
+          return f(x, y, p);
+        });
+      } finally {
+        clock.t = savedT;
+      }
+    };
+
+    const fns = baseBody.fns.map((_, comp): Evaluator => (x, y, p) => evalComp(comp, x, y, p));
+    if (baseBody.pair) {
+      return fromPair((x, y, p) => [fns[0](x, y, p), fns[1](x, y, p)], baseBody.cost * 8 + 16);
+    }
+    return { fns, cost: baseBody.cost * 4 + 8 };
   }
 
   private compileCond(c: Cond, params: Param[]): { fn: (x: number, y: number, a: number[]) => boolean; cost: number } {
@@ -1981,7 +2089,7 @@ function mapChildren(n: Node, f: (c: Node) => Node): Node {
     case 'integral':
       return { ...n, lo: f(n.lo), hi: f(n.hi), body: f(n.body) };
     case 'deriv':
-      return { ...n, body: f(n.body), at: n.at ? f(n.at) : null };
+      return { ...n, body: f(n.body), at: n.at ? f(n.at) : null, ...(n.order ? { order: f(n.order) } : {}) };
   }
 }
 

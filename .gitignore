@@ -2,3 +2,8 @@ node_modules
 dist
 public/mathlive-fonts
 *.local
+verify-*.photon.json
+bench-heavy.photon.json
+cube-scanline.photon.json
+scripts/bench.ts
+scripts/bench.vitest.config.ts

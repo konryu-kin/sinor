@@ -33,8 +33,8 @@ export type Node =
   | { k: 'bigop'; op: 'sum' | 'prod'; v: string; lo: Node; hi: Node; body: Node }
   // ∫_{lo}^{hi} body dv（数値積分）
   | { k: 'integral'; v: string; lo: Node; hi: Node; body: Node }
-  // d/dv body（数値微分）。at があれば「v = at の位置での微分」で、v は body の中だけの変数（f'(x) に使う）
-  | { k: 'deriv'; v: string; body: Node; at: Node | null };
+  // d/dv body（数値微分）。at があれば「v = at の位置での微分」で、v は body の中だけの変数。order があれば n 階微分
+  | { k: 'deriv'; v: string; body: Node; at: Node | null; order?: Node };
 
 // for k = [1...5] の右辺
 export interface ListSpec {
@@ -111,8 +111,13 @@ export function children(n: Node): Node[] {
     case 'bigop':
     case 'integral':
       return [n.lo, n.hi, n.body];
-    case 'deriv':
-      return n.at ? [n.at, n.body] : [n.body];
+    case 'deriv': {
+      const out: Node[] = [];
+      if (n.order) out.push(n.order);
+      if (n.at) out.push(n.at);
+      out.push(n.body);
+      return out;
+    }
   }
 }
 
@@ -172,6 +177,7 @@ export function substitute(n: Node, map: Map<string, Node>, shadow: string[] = [
         v: to && to.k === 'var' ? to.name : n.v,
         at: n.at ? s(n.at) : null,
         body: substitute(n.body, map, n.at ? [...shadow, n.v] : shadow),
+        ...(n.order ? { order: s(n.order) } : {}),
       };
     }
   }

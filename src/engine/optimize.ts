@@ -275,6 +275,26 @@ export function expandDerivs(node: Node, fns: Map<string, FnDef>, vars: Map<stri
     case 'deriv': {
       const body = expandDerivs(node.body, fns, vars);
       const at = node.at ? expandDerivs(node.at, fns, vars) : null;
+      const order = node.order ? foldConstants(expandDerivs(node.order, fns, vars)) : undefined;
+      if (order) {
+        if (order.k === 'num' && Number.isInteger(order.v) && order.v >= 0 && order.v <= 100) {
+          let cur: Node = body;
+          let ok = true;
+          for (let i = 0; i < order.v; i++) {
+            const next = symbolicDeriv(cur, node.v, fns, vars);
+            if (!next) {
+              ok = false;
+              break;
+            }
+            cur = foldConstants(next);
+          }
+          if (ok) {
+            const replaced = at ? substitute(cur, new Map([[node.v, at]])) : cur;
+            return foldConstants(replaced);
+          }
+        }
+        return { k: 'deriv', v: node.v, body, at, order };
+      }
       const sym = symbolicDeriv(body, node.v, fns, vars);
       if (sym) {
         const replaced = at ? substitute(sym, new Map([[node.v, at]])) : sym;

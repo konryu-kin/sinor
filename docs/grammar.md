@@ -333,8 +333,7 @@ y = x         for x^2 < 1                  条件による定義域の制限
 | `\prod_{k=1}^{n} k` | `prod` | 総乗 |
 | `\int_{0}^{1} x^2 \, dx` | `int` → 下限 → Tab → 上限 → Tab → 本体 → `dx` | 定積分（数値積分） |
 | `\frac{d}{dx} \sin x` | `/` で分数を作り、上に `d`、下に `dx` | 微分（数値微分） |
-| `\frac{d^2}{dx^2} x^3` | | 2階微分（4階まで） |
-| `f'(x)`、`f''(x)` | `'` | 関数の微分（第1引数で微分） |
+| `\frac{d^2}{dx^2} x^3`、`\frac{d^n}{dx^n} \sin x` | | 高階微分（定数整数 `0〜100` 階は記号微分で展開し GPU でも高速動作。変数 `n` や `sum`/`for` の可変階数も対応） |
 | `\binom{n}{k}` | `binom` | 二項係数 |
 | `\lfloor x \rfloor`、`\lceil x \rceil` | | 床関数・天井関数 |
 | `a \bmod b` | | 余り（`mod(a, b)` と同じ） |
@@ -356,7 +355,7 @@ y = x         for x^2 < 1                  条件による定義域の制限
 
 - `d/dx` の変数は x, y, t か、関数の引数です（`g(s) = \frac{d}{ds} s^3`）。
 - 中心差分 (f(v+h) − f(v−h)) / 2h で計算します（h は v の大きさの 1万分の1 程度）。2階以上は誤差が大きくなります。
-- `f'(x)` は f を第1引数で微分します。`f'(2)` は「f を微分して 2 を入れた値」です。
+- 微分は `\frac{d}{dx}` などのライプニッツ記法で書きます（`'` / `\prime` は微分ではなく、変数名・関数名の一部 `x'`、`x''`、`p'_1`、`f'(x)` として使えます）。
 
 **陰関数・不等式の中では**（9章の区間演算）
 
@@ -618,7 +617,7 @@ power      = postfix [ "^" script ] ;
 postfix    = primary { "!" | "." ("x" | "y" | "z" | "w") } ;
 script     = "{" expr "}" | postfix ;
 primary    = number
-           | identifier [ "_" subscript ] { "'" } [ "(" args ")" ]   (* f'(x) は微分 *)
+           | identifier { "'" } [ "_" subscript ] { "'" } [ "(" args ")" ]   (* x', x'', x'_1, f'(x) *)
            | "(" expr ")"
            | "(" expr "," expr { "," expr } ")"                      (* 点・組 *)
            | "\{" branch { "," branch } [ "," expr ] "\}"            (* 条件分岐 *)
