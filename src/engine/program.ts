@@ -522,9 +522,20 @@ export function buildProgram(sourceFiles: SourceFile[], activeName: string, opti
     exportCandidates: [],
   };
   const reserved = program.space ? RESERVED_3D : RESERVED;
+  const mediaNames = new Set<string>();
+  if (options.samplers) {
+    for (const s of options.samplers.values()) mediaNames.add(s.name);
+  }
+  if (options.pendingMedia) {
+    for (const name of options.pendingMedia) mediaNames.add(name);
+  }
   const byName = new Map(files.map((f) => [f.name, f]));
   const active = byName.get(activeName);
   if (!active) return program;
+  const renderTabNames = new Set<string>();
+  for (const tabName of active.renderImports ?? []) {
+    if (tabName !== PRELUDE && byName.has(tabName)) renderTabNames.add(tabName);
+  }
 
   // 1. ローマン体の複数文字の名前を全ファイルから集める（補完候補に使う）
   const words = new Set<string>();
@@ -596,7 +607,17 @@ export function buildProgram(sourceFiles: SourceFile[], activeName: string, opti
           continue;
         }
         try {
-          const handled = collectDefinition(p, fns, vars, subEntries, knownSubs, fnsHere, reserved);
+          const handled = collectDefinition(
+            p,
+            fns,
+            vars,
+            subEntries,
+            knownSubs,
+            fnsHere,
+            reserved,
+            mediaNames,
+            isActive ? renderTabNames : undefined,
+          );
           if (!handled && isActive) others.push(p);
         } catch (e) {
           if (reportErrors && isActive) {
@@ -1292,6 +1313,19 @@ function bindArgPattern(pat: Node, val: Node, map: Map<string, Node>) {
 }
 
 // 定義の行（または1式枠内の複数定義グループ）なら fns / vars に登録して true を返す
+function assertNotExternalName(
+  name: string,
+  mediaNames?: ReadonlySet<string>,
+  renderTabNames?: ReadonlySet<string>,
+): void {
+  if (mediaNames?.has(name)) {
+    throw new CompileError(`"${name}" はメディアの関数名と重なるため定義できません`);
+  }
+  if (renderTabNames?.has(name)) {
+    throw new CompileError(`"${name}" は出力インポートしたタブ名と重なるため定義できません`);
+  }
+}
+
 function collectDefinition(
   p: Parsed,
   fns: Map<string, FnDef & { file: string }>,
@@ -1300,10 +1334,12 @@ function collectDefinition(
   knownSubs: SubEntry[],
   fnsHere: Set<string>,
   reserved: Set<string>,
+  mediaNames?: ReadonlySet<string>,
+  renderTabNames?: ReadonlySet<string>,
 ): boolean {
   if (p.row.interpret === 'equation') return false;
   if (p.group) {
-    collectDefinitionGroup(p.group, p.row, p.file, fns, vars, subEntries, knownSubs, fnsHere, reserved);
+    collectDefinitionGroup(p.group, p.row, p.file, fns, vars, subEntries, knownSubs, fnsHere, reserved, mediaNames, renderTabNames);
     return true;
   }
   const { row, file } = p;
@@ -1319,6 +1355,7 @@ function collectDefinition(
     stmt = applyWhere(stmt);
     const rhs = stmt.items[stmt.items.length - 1];
     const registerVar = (name: string, body: Node, subInfo?: { base: string; pattern: string[] }) => {
+      assertNotExternalName(name, mediaNames, renderTabNames);
       const prev = vars.get(name) ?? fns.get(name);
       if (prev && prev.file === file) throw new DuplicateDefError(`"${name}" は既に定義されています`);
       fns.delete(name);
@@ -1376,6 +1413,7 @@ function collectDefinition(
   let rhs = rawRhs;
 
   if (lhs.k === 'var' && !reserved.has(lhs.name)) {
+    assertNotExternalName(lhs.name, mediaNames, renderTabNames);
     const prev = vars.get(lhs.name) ?? fns.get(lhs.name);
     if (prev && prev.file === file) throw new DuplicateDefError(`"${lhs.name}" は既に定義されています`);
     fns.delete(lhs.name);
@@ -1399,6 +1437,7 @@ function collectDefinition(
 
   // 添字の引数も括弧の引数もない（例: f_1 = 1、v_{\mathrm{max}} = 7）→ 普通の変数として定義
   if (subParams.length === 0 && argParams.length === 0 && !stmt.rhsList) {
+    assertNotExternalName(canonical, mediaNames, renderTabNames);
     const prev = vars.get(canonical) ?? fns.get(canonical);
     if (prev && prev.file === file) throw new DuplicateDefError(`"${canonical}" は既に定義されています`);
     fns.delete(canonical);
@@ -1407,6 +1446,7 @@ function collectDefinition(
     return true;
   }
 
+  assertNotExternalName(canonical, mediaNames, renderTabNames);
   const key = fnKey(canonical, subParams.length);
   const prev = fns.get(key);
   if (prev && prev.file === file && fnsHere.has(key)) {
@@ -1450,6 +1490,8 @@ function collectDefinitionGroup(
   knownSubs: SubEntry[],
   fnsHere: Set<string>,
   reserved: Set<string>,
+  mediaNames?: ReadonlySet<string>,
+  renderTabNames?: ReadonlySet<string>,
 ) {
   type Item = {
     lhs: Extract<Node, { k: 'apply' }>;
@@ -1501,6 +1543,7 @@ function collectDefinitionGroup(
 
   const subCount = pattern.filter((p) => p === null).length;
   const canonical = canonicalName(base, pattern);
+  assertNotExternalName(canonical, mediaNames, renderTabNames);
   const key = fnKey(canonical, subCount);
   const prev = fns.get(key);
   if (prev && prev.file === file && fnsHere.has(key)) {
