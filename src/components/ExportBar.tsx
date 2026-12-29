@@ -1,7 +1,7 @@
 // 式リストの末尾に置く export バー。
 // 数式で定義した変数を、カメラ位置・注視点・画角・表示範囲などの外部パラメータへ対応付ける。
 
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type CSSProperties } from 'react';
 import { parseExportVarName, type ExportBinding, type ExportTarget } from '../engine/program';
 import { CompactMathField } from './MathInput';
 
@@ -68,7 +68,9 @@ export function ExportBar(p: Props) {
   useEffect(() => {
     if (!open) return;
     const onDown = (e: PointerEvent) => {
-      if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) setOpen(false);
+      const target = e.target as Element | null;
+      if (target?.closest?.('.ML__keyboard')) return;
+      if (wrapRef.current && !wrapRef.current.contains(target as Node)) setOpen(false);
     };
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') setOpen(false);
@@ -189,7 +191,13 @@ export function ExportBar(p: Props) {
                   aria-label="export を追加"
                   style={
                     menuPos
-                      ? { position: 'fixed', top: 'auto', bottom: menuPos.bottom, left: menuPos.left, width: 260 }
+                      ? ({
+                          position: 'fixed',
+                          top: 'auto',
+                          '--export-menu-bottom': `${menuPos.bottom}px`,
+                          left: menuPos.left,
+                          width: 'min(260px, calc(100vw - 16px))',
+                        } as CSSProperties)
                       : undefined
                   }
                 >
@@ -227,7 +235,7 @@ export function ExportBar(p: Props) {
                       words={p.words}
                       focusTick={focusTick}
                       onChange={setVarInput}
-                      onEnter={() => commit(varInput)}
+                      onEnter={(_shift, value) => commit(value)}
                       onEscape={() => setOpen(false)}
                     />
                     <button

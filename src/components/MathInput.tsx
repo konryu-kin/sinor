@@ -1231,7 +1231,7 @@ export function CompactMathField(props: {
   focusTick?: number;
   disabled?: boolean;
   onChange: (latex: string) => void;
-  onEnter?: (shiftKey: boolean) => void;
+  onEnter?: (shiftKey: boolean, value: string) => void;
   onEscape?: () => void;
 }) {
   const host = useRef<HTMLDivElement>(null);
@@ -1331,7 +1331,8 @@ export function CompactMathField(props: {
         if (e.key === 'Enter' && mf.mode !== 'latex') {
           e.preventDefault();
           e.stopPropagation();
-          latest.current.onEnter?.(e.shiftKey);
+          if (mf.value !== latest.current.value) latest.current.onChange(mf.value);
+          latest.current.onEnter?.(e.shiftKey, mf.value);
         } else if (e.key === 'Escape' && mf.mode !== 'latex') {
           e.preventDefault();
           e.stopPropagation();

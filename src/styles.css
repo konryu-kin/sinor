@@ -3551,11 +3551,19 @@ html[data-pseudo-fs='true'] .status-bar {
 
 .export-menu {
   top: auto;
+  bottom: max(var(--export-menu-bottom, 0px), calc(var(--vk-height, 0px) + 8px));
+  max-height: calc(100dvh - var(--vk-height, 0px) - 24px);
+  overflow-y: auto;
   z-index: 50;
   padding: 10px;
   display: flex;
   flex-direction: column;
   gap: 8px;
+}
+
+html[data-vk-mobile='true'][data-vk-open='true'] .export-menu {
+  bottom: max(var(--export-menu-bottom, 0px), calc(var(--vk-height, 0px) + 36px));
+  max-height: calc(100dvh - var(--vk-height, 0px) - 48px);
 }
 
 .export-menu-head {
