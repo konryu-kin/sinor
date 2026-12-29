@@ -237,8 +237,9 @@ input {
   overflow-y: auto;
   background: var(--bg);
   padding-top: 8px;
-  /* スタイルのメニューを開いたときのために、最後の行の下に余白をとる */
-  padding-bottom: 240px;
+  /* スタイルのメニューや仮想キーボードと重ならないよう、最後の行の下に余白をとる */
+  padding-bottom: max(240px, calc(var(--vk-height, 0px) + 48px));
+  scroll-padding-bottom: calc(var(--vk-height, 0px) + 28px);
 }
 
 .expr-row {
@@ -3647,6 +3648,11 @@ body.resizing-y * {
 .export-menu .export-var-submit:disabled {
   opacity: 0.4;
   cursor: default;
+}
+
+/* MathLive 仮想キーボード（本体のスタイルは layer.style で注入） */
+math-virtual-keyboard::part(action) {
+  font-family: var(--sans);
 }
 
 .graph-export-hint {

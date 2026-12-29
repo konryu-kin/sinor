@@ -141,8 +141,51 @@ function expandTexArgs(src: string): string {
   return out;
 }
 
+// MathLive が誤って生成する二重 \operatorname{\operatorname{…}} や \mathrm{=}（記号のローマン体ラップ）を剥がす
+function unwrapBrokenRoman(src: string): string {
+  if (!/\\(?:operatorname|mathrm|text|textrm)\{/.test(src)) return src;
+  let out = '';
+  let i = 0;
+  while (i < src.length) {
+    const m = /^\\(operatorname|mathrm|text|textrm)\{/.exec(src.slice(i));
+    if (m) {
+      const startInner = i + m[0].length;
+      let j = startInner;
+      let depth = 1;
+      while (j < src.length && depth > 0) {
+        if (src[j] === '\\' && j + 1 < src.length) {
+          j += 2;
+          continue;
+        }
+        if (src[j] === '{') depth++;
+        else if (src[j] === '}') depth--;
+        j++;
+      }
+      if (depth === 0) {
+        const inner = src.slice(startInner, j - 1);
+        const unwrapped = unwrapBrokenRoman(inner);
+        // 純粋な英数字（と空白）だけなら名前として保持し、括弧・演算子・入れ子コマンドを含むなら外側を剥がす
+        if (/^[a-zA-Z0-9\s]+$/.test(unwrapped) && unwrapped.trim().length > 0) {
+          out += `\\${m[1]}{${unwrapped}}`;
+        } else {
+          out += unwrapped;
+        }
+        i = j;
+        continue;
+      }
+    }
+    if (src[i] === '\\' && i + 1 < src.length) {
+      out += src.slice(i, i + 2);
+      i += 2;
+      continue;
+    }
+    out += src[i++];
+  }
+  return out;
+}
+
 export function tokenize(raw: string): Token[] {
-  const src = expandTexArgs(raw);
+  const src = expandTexArgs(unwrapBrokenRoman(raw));
   const out: Token[] = [];
   let i = 0;
   // \left / \right の直後の区切り文字を特別扱いするためのフラグ
@@ -243,7 +286,38 @@ export function tokenize(raw: string): Token[] {
       continue;
     }
 
-    if ((c === '<' || c === '>') && src[i + 1] === '=') {
+    if (c === '≥') {
+      push({ t: 'sym', v: '>=' });
+      i++;
+      continue;
+    }
+    if (c === '≤') {
+      push({ t: 'sym', v: '<=' });
+      i++;
+      continue;
+    }
+    if (c === '≠') {
+      push({ t: 'sym', v: '!=' });
+      i++;
+      continue;
+    }
+    if (c === '−') {
+      push({ t: 'sym', v: '-' });
+      i++;
+      continue;
+    }
+    if (c === '×' || c === '·') {
+      push({ t: 'sym', v: '*' });
+      i++;
+      continue;
+    }
+    if (c === '÷') {
+      push({ t: 'sym', v: '/' });
+      i++;
+      continue;
+    }
+
+    if ((c === '<' || c === '>' || c === '!') && src[i + 1] === '=') {
       push({ t: 'sym', v: c + '=' });
       i += 2;
       continue;
@@ -258,6 +332,18 @@ export function tokenize(raw: string): Token[] {
     throw new LatexError(`使えない文字です: "${c}"`);
   }
 
-  out.push({ t: 'eof' });
-  return out;
+  // >\; = や < = のように空白コマンドを挟んで入った >= / <= を 1 トークンにまとめる（5! = 120 のため ! はまとめない）
+  const merged: Token[] = [];
+  for (let k = 0; k < out.length; k++) {
+    const cur = out[k];
+    const nxt = out[k + 1];
+    if (cur.t === 'sym' && (cur.v === '<' || cur.v === '>') && nxt?.t === 'sym' && nxt.v === '=') {
+      merged.push({ t: 'sym', v: cur.v + '=' });
+      k++;
+    } else {
+      merged.push(cur);
+    }
+  }
+  merged.push({ t: 'eof' });
+  return merged;
 }

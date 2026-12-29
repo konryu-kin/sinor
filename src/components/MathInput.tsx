@@ -3,6 +3,7 @@
 
 import { MathfieldElement } from 'mathlive';
 import { useEffect, useRef, useState } from 'react';
+import { ensureVisibleAboveKeyboard, installPhotonVirtualKeyboard } from './virtualKeyboard';
 
 interface Props {
   value: string;
@@ -153,6 +154,33 @@ function autoSubscriptMode(mf: MathfieldElement): 'new' | 'append' | null {
 //   1回目: 文章モードにする（打った文字は立体のまま、定義済みの名前への自動変換も起きない）
 //   2回目: 数式に戻り、1回目からあいだに打った文字をローマン体の名前 \operatorname{…} にする
 //   文字を選んでいるとき: 選んだ文字をローマン体に、ローマン体の名前ならイタリックの文字に戻す
+// MathLive が \mathrm / \operatorname 挿入後に保持する書式（\mathrm{=} の原因）をリセットする
+function resetStyle(mf: MathfieldElement) {
+  const internal = (mf as unknown as { _mathfield?: { defaultStyle?: Record<string, unknown> } })._mathfield;
+  if (internal) internal.defaultStyle = {};
+}
+
+// カーソルが \operatorname{…} の中にあるか
+function inOperatorname(before: string): boolean {
+  const stack: ('op' | 'other')[] = [];
+  for (let i = 0; i < before.length; i++) {
+    const c = before[i];
+    if (c === '\\') {
+      const m = /^\\operatorname\{/.exec(before.slice(i));
+      if (m) {
+        stack.push('op');
+        i += m[0].length - 1;
+        continue;
+      }
+      i++;
+      continue;
+    }
+    if (c === '{') stack.push('other');
+    else if (c === '}') stack.pop();
+  }
+  return stack.includes('op');
+}
+
 function onQuote(mf: MathfieldElement) {
   if (!mf.selectionIsCollapsed) {
     let [start, end] = mf.selection.ranges[0];
@@ -173,10 +201,15 @@ function onQuote(mf: MathfieldElement) {
   const end = mf.position;
   let start = end;
   while (start > 0 && TEXT_WORD.exec(mf.getValue(start - 1, end, 'latex'))?.[1].length === end - start + 1) start--;
-  if (start === end) return;
+  if (start === end) {
+    resetStyle(mf);
+    return;
+  }
   const word = TEXT_WORD.exec(mf.getValue(start, end, 'latex'))![1];
   mf.selection = { ranges: [[start, end]] };
   mf.insert(`\\operatorname{${word}}`, { insertionMode: 'replaceSelection', selectionMode: 'after' });
+  // 後続の (x, y) や = が \mathrm / \operatorname に吸い込まれないよう書式をリセットする
+  resetStyle(mf);
 }
 
 // 選択範囲の四角（.ML__selection）を、全部を囲む1つの四角にまとめる
@@ -536,12 +569,15 @@ function exitRomanAtEnd(mf: MathfieldElement): boolean {
   }
   if (!rawMatch || !word) return false;
 
+  // \operatorname{…} の内側に入れ子で包まないようにする
   let end = pos;
   while (end < mf.lastOffset && mf.getValue(0, end + 1, 'latex') === before) end++;
   const start = findRangeStart(mf, end, rawMatch);
   if (start < 0) return false;
   mf.selection = { ranges: [[start, end]] };
-  mf.insert(`\\operatorname{${word}}`, { insertionMode: 'replaceSelection', selectionMode: 'after' });
+  const replacement = inOperatorname(before) ? word : `\\operatorname{${word}}`;
+  mf.insert(replacement, { insertionMode: 'replaceSelection', selectionMode: 'after' });
+  resetStyle(mf);
   return true;
 }
 
@@ -572,6 +608,7 @@ function applyAcChoice(mf: MathfieldElement, target: AcTarget, choice: string): 
     if (mf.mode === 'text') mf.executeCommand(['switchMode', 'math']);
     mf.selection = { ranges: [[start, end]] };
     mf.insert(formatAcInsert(choice), { insertionMode: 'replaceSelection', selectionMode: 'after' });
+    resetStyle(mf);
     return;
   }
 
@@ -615,9 +652,19 @@ function MathLine(props: LineProps) {
   };
 
   useEffect(() => {
+    installPhotonVirtualKeyboard();
     const mf = new MathfieldElement();
     mf.value = latest.current.value;
     mf.mathVirtualKeyboardPolicy = 'manual';
+    // MathLive 標準の右クリックメニュー（未対応コマンド入り）を無効化する
+    mf.addEventListener(
+      'contextmenu',
+      (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+      },
+      { capture: true },
+    );
     const refreshAc = () => {
       const target = trailingCompletion(mf);
       if (target) {
@@ -639,7 +686,10 @@ function MathLine(props: LineProps) {
       refreshAc();
       latest.current.onChange(mf.value);
     });
-    mf.addEventListener('focus', () => latest.current.onFocus());
+    mf.addEventListener('focus', () => {
+      latest.current.onFocus();
+      window.requestAnimationFrame(() => ensureVisibleAboveKeyboard(mf));
+    });
     mf.addEventListener('blur', () => setAc(null));
     // MathLive 内で上下に移動できる場所（分数の分子/分母、指数・添字、積分の区間、cases など）が
     // もうないときだけ move-out が発火するので、そのタイミングで隣の段・行へ移る
@@ -770,6 +820,7 @@ function MathLine(props: LineProps) {
       if (!mf.readOnly) onQuote(mf);
     };
     host.current!.appendChild(mf);
+    mf.menuItems = [];
     field.current = mf;
     // MathLive は選択範囲を記号ごとの高さの違う四角で塗るので、ぎざぎざに見える。
     // 描き直されるたびに、それらをまとめた1つの四角にする
@@ -884,10 +935,22 @@ export function CompactMathField(props: {
   };
 
   useEffect(() => {
+    installPhotonVirtualKeyboard();
     const mf = new MathfieldElement();
     mf.value = latest.current.value;
     mf.mathVirtualKeyboardPolicy = 'manual';
+    mf.addEventListener(
+      'contextmenu',
+      (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+      },
+      { capture: true },
+    );
     mf.setAttribute('aria-label', latest.current.ariaLabel);
+    mf.addEventListener('focus', () => {
+      window.requestAnimationFrame(() => ensureVisibleAboveKeyboard(mf));
+    });
     const quote = () => {
       if (!mf.readOnly) onQuote(mf);
     };
@@ -999,6 +1062,7 @@ export function CompactMathField(props: {
       { capture: true },
     );
     host.current!.appendChild(mf);
+    mf.menuItems = [];
     field.current = mf;
     return () => {
       lastTick.current = 0;

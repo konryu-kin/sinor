@@ -1211,4 +1211,24 @@ describe('合成モード (blend)', () => {
       expect(plot.gpuShader).not.toContain('lineCov = max(lineCov, line1');
     }
   });
+
+  it('入れ子の \\operatorname / \\mathrm{=} と空白混じりの >= <= および != を正しく解釈する', () => {
+    const nested = '\\operatorname{\\operatorname{\\mathrm{asdf}}(x,y)}\\mathrm{=}0+\\begin{cases}x & x>0\\\\ y & x<0\\end{cases}';
+    expect(value(nested, '\\operatorname{asdf}(3,1)')).toBe(3);
+    expect(value(nested, '\\operatorname{asdf}(-2,5)')).toBe(5);
+
+    expect(value('\\begin{cases}1 & 2>=2\\\\ 0 & \\operatorname{otherwise}\\end{cases}')).toBe(1);
+    expect(value('\\begin{cases}1 & 2>\\;=2\\\\ 0 & \\operatorname{otherwise}\\end{cases}')).toBe(1);
+    expect(value('\\begin{cases}1 & 1<=1\\\\ 0 & \\operatorname{otherwise}\\end{cases}')).toBe(1);
+    expect(value('\\begin{cases}1 & 1<\\;=1\\\\ 0 & \\operatorname{otherwise}\\end{cases}')).toBe(1);
+    expect(value('\\begin{cases}1 & 1!=2\\\\ 0 & \\operatorname{otherwise}\\end{cases}')).toBe(1);
+    expect(value('\\begin{cases}1 & 2!=2\\\\ 0 & \\operatorname{otherwise}\\end{cases}')).toBe(0);
+    // 5! = 120 の階乗＋等号を != に誤結合しない
+    expect(build('5! = 120').results.get('0')?.status).not.toBe('error');
+    // Unicode 比較・演算記号もそのまま解釈する
+    expect(value('\\begin{cases}1 & 3≥2\\\\ 0 & \\operatorname{otherwise}\\end{cases}')).toBe(1);
+    expect(value('\\begin{cases}1 & 2≤2\\\\ 0 & \\operatorname{otherwise}\\end{cases}')).toBe(1);
+    expect(value('\\begin{cases}1 & 2≠3\\\\ 0 & \\operatorname{otherwise}\\end{cases}')).toBe(1);
+    expect(value('6×7−2')).toBe(40);
+  });
 });
