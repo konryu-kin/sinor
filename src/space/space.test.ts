@@ -209,9 +209,9 @@ describe('3次元の幾何', () => {
     expect(p.plots.map((q) => (q.kind === 'surface' ? q.axis : q.kind))).toEqual(['x', 'y']);
     const { scene } = buildScene(p, { range: 5, t: 0, resolution: 8, clip: false });
     expect(scene.surfaces.length).toBe(2);
-    // clip: false だと span=2.5 の広いグリッドでサンプルされる（axis='x' は fn(NaN, y, [z])）
-    const unclipped = surfaceMesh((_x, y, a) => y + a[0], 1, 4, 'x', 2.5);
-    expect(Math.max(...Array.from(unclipped.positions))).toBeGreaterThan(2);
+    // clip: false だと span=10 の広いグリッドでサンプルされる（axis='x' は fn(NaN, y, [z])）
+    const unclipped = surfaceMesh((_x, y, a) => y + a[0], 1, 4, 'x', 10);
+    expect(Math.max(...Array.from(unclipped.positions))).toBeGreaterThan(9);
   });
 
   it('2変数媒介変数曲面 (x, y, z) for u, v', () => {

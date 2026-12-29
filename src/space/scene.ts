@@ -97,7 +97,8 @@ export function buildScene(program: Program, o: SceneOptions): { scene: Scene; e
     pointClouds: [],
   };
   const errors = new Map<string, string>();
-  const span = o.clip === false ? 2.5 : 1;
+  const span = o.clip === false ? 10 : 1;
+  const surfRes = o.resolution ?? (o.clip === false ? 200 : 120);
   for (const plot of program.plots) {
     const { material } = plot.style;
     const baseSt = evalPlotStyle(plot, NaN, NaN, [NaN]);
@@ -105,7 +106,7 @@ export function buildScene(program: Program, o: SceneOptions): { scene: Scene; e
       switch (plot.kind) {
         case 'surface':
           scene.surfaces.push({
-            mesh: surfaceMesh(plot.fn, o.range, o.resolution ?? 120, plot.axis ?? 'z', span),
+            mesh: surfaceMesh(plot.fn, o.range, surfRes, plot.axis ?? 'z', span),
             color: baseSt.rgb,
             opacity: baseSt.opacity,
             material,
