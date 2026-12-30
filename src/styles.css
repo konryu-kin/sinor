@@ -7,10 +7,10 @@
   --text: #5c6166;
   --strong: #3d4146;
   --muted: #6b6e73;
-  --accent: #fa8d3e;
+  --accent: #ffc72d;
   /* アクセントの色で書く文字（白地で読める濃さ） */
-  --accent-text: #b85d1a;
-  --on-accent: #ffffff;
+  --accent-text: #9a6b00;
+  --on-accent: #2c2a24;
   --keyword: #e8833a;
   --ok: #2e9e7c;
   --error: #e65050;
@@ -30,8 +30,8 @@
     --text: #cccac2;
     --strong: #e6e1cf;
     --muted: #8a9199;
-    --accent: #ffcc66;
-    --accent-text: #ffcc66;
+    --accent: #ffc72d;
+    --accent-text: #ffc72d;
     --on-accent: #1f2430;
     --keyword: #ffad66;
     --ok: #87d96c;
@@ -1154,7 +1154,7 @@ math-field:focus-within::part(virtual-keyboard-toggle) {
   border: none;
   border-radius: 50%;
   background: var(--accent);
-  color: var(--on-accent);
+  color: #ffffff;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -1398,7 +1398,7 @@ math-field:focus-within::part(virtual-keyboard-toggle) {
 
 .gs-check-item input[type='checkbox']:checked {
   border-color: var(--accent);
-  background: var(--accent) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M2.5 6.3 L5 8.8 L9.5 3.4' fill='none' stroke='%23ffffff' stroke-width='1.9' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / 11px 11px no-repeat;
+  background: var(--accent) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M2.5 6.3 L5 8.8 L9.5 3.4' fill='none' stroke='%232c2a24' stroke-width='1.9' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / 11px 11px no-repeat;
 }
 
 .gs-check-item input[type='checkbox']:focus-visible {
@@ -4333,7 +4333,7 @@ body > .ML__keyboard .MLK__variant-panel {
   .sheet-play.playing {
     background: var(--accent);
     border-color: var(--accent);
-    color: var(--on-accent);
+    color: #ffffff;
   }
 
   .sheet-t {
