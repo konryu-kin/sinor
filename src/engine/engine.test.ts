@@ -1239,6 +1239,7 @@ describe('合成モード (blend)', () => {
       expect(plot.kind).toBe('implicit');
       if (plot.kind === 'implicit') {
         expect(plot.gpuShader).toContain('float p_im0(float x, float y)');
+        expect(plot.gpuShader).toContain('float stepPx0 = halfW + 0.75;');
         expect(plot.gpuShader).toContain('if (!okLine0) line0 = 0.0;');
         expect(plot.gpuShader).not.toContain('explode0');
         expect(plot.gpuShader).toContain('1.0 - smoothstep(max(0.0, halfW - 0.65), halfW + 0.65, d)');

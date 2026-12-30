@@ -889,7 +889,7 @@ ${body}
         lines.push(`  if (line${i} > 0.0 && okGr${i} && v${i} != 0.0) {`);
         lines.push(`    vec2 gvec${i} = vec2(dFdx(g${i}), dFdy(g${i}));`);
         lines.push(`    vec2 dir${i} = (v${i} >= 0.0 ? -1.0 : 1.0) * (gvec${i} / gr${i});`);
-        lines.push(`    float stepPx${i} = min(halfW + 0.75, max(1.0, 2.0 * abs(v${i}) / gr${i} + 0.5));`);
+        lines.push(`    float stepPx${i} = halfW + 0.75;`);
         lines.push(`    vec2 p${i} = vec2(x, y);`);
         lines.push(`    vec2 q${i} = p${i} + dir${i} * (stepPx${i} / u_scale);`);
         lines.push(`    vec2 m${i} = 0.5 * (p${i} + q${i});`);
@@ -902,6 +902,11 @@ ${body}
         lines.push(`        okLine${i} = !pole${i};`);
         lines.push(`      } else if (vq${i} == 0.0 || (abs(vm${i}) < abs(v${i}) && abs(vm${i}) < abs(vq${i}))) {`);
         lines.push(`        okLine${i} = true;`);
+        lines.push(`      } else if (abs(vm${i}) > abs(v${i}) && abs(vq${i}) > abs(vm${i})) {`);
+        lines.push(`        float t2_${i} = min(0.5 * stepPx${i}, max(0.25, abs(v${i}) / gr${i}));`);
+        lines.push(`        vec2 m2_${i} = p${i} + dir${i} * (t2_${i} / u_scale);`);
+        lines.push(`        float v2_${i} = ${checkFn}(m2_${i}.x, m2_${i}.y);`);
+        lines.push(`        if (!isnan(v2_${i}) && !isinf(v2_${i}) && (v2_${i} * v${i} <= 0.0 || abs(v2_${i}) < abs(v${i}))) okLine${i} = true;`);
         lines.push(`      }`);
         lines.push(`    }`);
         lines.push(`    if (!okLine${i}) line${i} = 0.0;`);
