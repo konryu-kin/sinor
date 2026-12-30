@@ -181,6 +181,20 @@ function inOperatorname(before: string): boolean {
   return stack.includes('op');
 }
 
+// ダッシュ「'」（変数名用）を確実に上付き prime として入れる。
+// 直前が既に ^{\prime} / ^\prime のときは同じ上付きに追加し、二重上付きを避ける（x' → x''）。
+function insertPhotonPrime(mf: MathfieldElement): void {
+  const pos = mf.position;
+  const before = mf.getValue(0, pos, 'latex');
+  if (/(?:\^\\prime|\^\{(?:\\prime|\s)*\})$/.test(before) && pos > 0) {
+    mf.executeCommand('moveToPreviousChar');
+    mf.insert('\\prime', { selectionMode: 'after' });
+    mf.executeCommand('moveToNextChar');
+  } else {
+    mf.insert('^{\\prime}', { selectionMode: 'after' });
+  }
+}
+
 function onQuote(mf: MathfieldElement) {
   if (!mf.selectionIsCollapsed) {
     let [start, end] = mf.selection.ranges[0];
@@ -1117,11 +1131,17 @@ function MathLine(props: LineProps) {
           e.preventDefault();
           e.stopPropagation();
           quote();
+        } else if (e.key === "'" && !e.ctrlKey && !e.metaKey && !e.altKey && !e.isComposing && mf.mode === 'math' && !mf.readOnly) {
+          e.preventDefault();
+          e.stopPropagation();
+          insertPhotonPrime(mf);
+          setAc(null);
+          latest.current.onChange(mf.value);
         }
       },
       { capture: true },
     );
-    // keydown を経ずに文字が入るとき（日本語入力の「”」など）も横取りする
+    // keydown を経ずに文字が入るとき（日本語入力の「”」や「’」など）も横取りする
     mf.addEventListener(
       'beforeinput',
       (e) => {
@@ -1129,6 +1149,17 @@ function MathLine(props: LineProps) {
           e.preventDefault();
           e.stopPropagation();
           quote();
+        } else if (
+          e.inputType === 'insertText' &&
+          (e.data === "'" || e.data === '’' || e.data === '′') &&
+          mf.mode === 'math' &&
+          !mf.readOnly
+        ) {
+          e.preventDefault();
+          e.stopPropagation();
+          insertPhotonPrime(mf);
+          setAc(null);
+          latest.current.onChange(mf.value);
         }
       },
       { capture: true },
@@ -1370,6 +1401,12 @@ export function CompactMathField(props: {
           e.preventDefault();
           e.stopPropagation();
           quote();
+        } else if (e.key === "'" && !e.ctrlKey && !e.metaKey && !e.altKey && !e.isComposing && mf.mode === 'math' && !mf.readOnly) {
+          e.preventDefault();
+          e.stopPropagation();
+          insertPhotonPrime(mf);
+          setAc(null);
+          latest.current.onChange(mf.value);
         } else if (
           /^[0-9]$/.test(e.key) &&
           !e.ctrlKey &&
@@ -1407,6 +1444,17 @@ export function CompactMathField(props: {
           e.preventDefault();
           e.stopPropagation();
           quote();
+        } else if (
+          e.inputType === 'insertText' &&
+          (e.data === "'" || e.data === '’' || e.data === '′') &&
+          mf.mode === 'math' &&
+          !mf.readOnly
+        ) {
+          e.preventDefault();
+          e.stopPropagation();
+          insertPhotonPrime(mf);
+          setAc(null);
+          latest.current.onChange(mf.value);
         }
       },
       { capture: true },

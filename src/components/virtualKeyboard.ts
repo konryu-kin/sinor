@@ -94,6 +94,12 @@ const quoteKey: Key = {
   command: ['performWithFeedback', 'photon-quote'],
 };
 
+const primeKey: Key = {
+  label: "'",
+  tooltip: 'ダッシュ（変数名用）',
+  command: ['performWithFeedback', 'photon-prime'],
+};
+
 const sep: Key = { class: 'separator w5' };
 
 const kwKey = (word: string, insert: string, width: 1.0 | 1.5 | 2.0 = 1.0, tooltip?: string): Key => ({
@@ -134,7 +140,7 @@ const makePcLayer = (id: string, upper: boolean) => {
         disabledKey('$'),
         disabledKey('%'),
         disabledKey('&'),
-        { latex: "'", tooltip: 'ダッシュ（変数名用）' },
+        primeKey,
         { latex: '(' },
         { latex: ')' },
         disabledKey('0'),
@@ -360,7 +366,7 @@ const makeMobileAbcLayer = (id: string, upper: boolean) => {
       [
         shiftKey,
         ...charRow(ch('zxcvbnm')),
-        upper ? { key: '!', label: '!' } : { latex: "'", tooltip: 'ダッシュ（変数名用）' },
+        upper ? { key: '!', label: '!' } : primeKey,
         upper ? { label: '_', insert: '_{#?}', tooltip: '添字' } : quoteKey,
       ],
       [
@@ -686,6 +692,7 @@ export function installPhotonVirtualKeyboard(): void {
       head === 'photon-newline' ||
       head === 'photon-space' ||
       head === 'photon-quote' ||
+      head === 'photon-prime' ||
       head === 'photon-tab' ||
       head === 'photon-frac'
     ) {
@@ -694,6 +701,7 @@ export function installPhotonVirtualKeyboard(): void {
       else if (head === 'photon-newline') dispatchKey(mf, 'Enter', true);
       else if (head === 'photon-space') dispatchKey(mf, ' ', false);
       else if (head === 'photon-quote') dispatchKey(mf, '"', false);
+      else if (head === 'photon-prime') dispatchKey(mf, "'", false);
       else if (head === 'photon-frac') {
         if (!dispatchKey(mf, '/', false)) mf.executeCommand(['insert', '\\frac{#@}{#?}']);
       } else if (head === 'photon-tab') {
