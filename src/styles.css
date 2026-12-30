@@ -2645,6 +2645,12 @@ body.resizing-y * {
   filter: drop-shadow(0 0 1.5px rgba(0, 0, 0, 0.55));
 }
 
+.expr-badge.color-varies .badge-ineq-disc {
+  background: linear-gradient(135deg, rgba(255, 255, 255, 0.85) 50%, rgba(255, 255, 255, 0.16) 50%);
+  box-shadow: inset 0 0 0 1.6px #fff;
+  filter: drop-shadow(0 0 1.5px rgba(0, 0, 0, 0.55));
+}
+
 .badge-orb {
   width: 17px;
   height: 17px;
