@@ -1231,4 +1231,19 @@ describe('合成モード (blend)', () => {
     expect(value('\\begin{cases}1 & 2≠3\\\\ 0 & \\operatorname{otherwise}\\end{cases}')).toBe(1);
     expect(value('6×7−2')).toBe(40);
   });
+
+  it('陰関数 GPU シェーダーで極・急上昇もやを防ぐ符号反転確認と順方向の smoothstep を使う', () => {
+    for (const tex of ['\\frac{1}{xy}=1', '\\left|xy\\right|+\\frac{\\left|(x,y)\\right|^{45}}{4}=1', 'x^2+y^2=1']) {
+      const p = build(tex);
+      const plot = p.plots[0];
+      expect(plot.kind).toBe('implicit');
+      if (plot.kind === 'implicit') {
+        expect(plot.gpuShader).toContain('float p_im0(float x, float y)');
+        expect(plot.gpuShader).toContain('if (!okLine0) line0 = 0.0;');
+        expect(plot.gpuShader).not.toContain('explode0');
+        expect(plot.gpuShader).toContain('1.0 - smoothstep(max(0.0, halfW - 0.65), halfW + 0.65, d)');
+        expect(plot.gpuShader).not.toContain('smoothstep(halfW + 0.65, max(0.0, halfW - 0.65)');
+      }
+    }
+  });
 });

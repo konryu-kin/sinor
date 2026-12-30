@@ -817,6 +817,17 @@ ${body}
     }
     const exprs = roots.map((n) => this.scalar(n, []));
     this.cseVars.clear();
+    // 境界線候補ピクセル上で実際に符号反転・極小が起きているか再評価する補助関数
+    // （1/(xy)=1 の軸の極、tan(x)=y の漸近線、|xy|+|(x,y)|^45/4=1 のような急上昇で出るもやをまとめて弾く）
+    const checkFns: (string | null)[] = conds.map((c, i) => {
+      const needLine = (c.rel === '=' && eps === 0) || (c.rel === '>=' && !c.isDomain);
+      if (!needLine) return null;
+      const body = this.scalar(optNodes[i], []);
+      const vBody = c.rel === '=' ? body : `${body} + ${lit(eps)}`;
+      const fnName = `p_im${i}`;
+      this.defs.push(`float ${fnName}(float x, float y) { return ${vBody}; }`);
+      return fnName;
+    });
     let widthExpr = lit(style.width);
     if (!style.lineHidden && styleExpr?.widthNode) {
       widthExpr = `clamp(${this.scalar(optimizeAst(styleExpr.widthNode, this.c.fns, this.c.vars), [])}, 0.0, 200.0)`;
@@ -841,14 +852,14 @@ ${body}
       lines.push(`  float sg${i} = isnan(v${i}) ? 0.0 : (v${i} >= 0.0 ? 1.0 : -1.0);`);
       lines.push(`  bool cross${i} = (abs(dFdx(sg${i})) + abs(dFdy(sg${i}))) > 0.0;`);
       lines.push(`  bool okGr${i} = !isnan(gr${i}) && !isinf(gr${i}) && gr${i} > 1e-12;`);
-      lines.push(`  bool explode${i} = !cross${i} && gr${i} > 12.0 * max(1e-6, abs(v${i}));`);
       lines.push(`  float fill${i} = 0.0;`);
       lines.push(`  float line${i} = 0.0;`);
       lines.push(`  if (!isnan(g${i})) {`);
       if (rel === '=' && eps === 0) {
-        lines.push(`    if (!isinf(g${i}) && okGr${i} && !explode${i}) {`);
+        lines.push(`    if (!isinf(g${i}) && okGr${i}) {`);
         lines.push(`      float d = abs(v${i}) / gr${i};`);
-        lines.push(`      line${i} = smoothstep(halfW + 0.65, max(0.0, halfW - 0.65), d);`);
+        // GLSL ES 3.00 では edge0 >= edge1 の smoothstep は未定義動作になるため、1.0 - smoothstep(lo, hi, d) で書く
+        lines.push(`      line${i} = 1.0 - smoothstep(max(0.0, halfW - 0.65), halfW + 0.65, d);`);
         lines.push(`    } else if (v${i} == 0.0) { line${i} = 1.0; }`);
         lines.push(`    fill${i} = 1.0;`);
       } else if (rel === '=') {
@@ -864,15 +875,40 @@ ${body}
         // '>'（厳密不等式）と for 条件（定義域マスク）は境界線を引かない
         if (rel === '>=' && !conds[i].isDomain) {
           lines.push(`      if (cross${i}) {`);
-          lines.push(`        if (okGr${i}) { line${i} = smoothstep(halfW + 0.65, max(0.0, halfW - 0.65), abs(v${i}) / gr${i}); }`);
+          lines.push(`        if (okGr${i}) { line${i} = 1.0 - smoothstep(max(0.0, halfW - 0.65), halfW + 0.65, abs(v${i}) / gr${i}); }`);
           lines.push(`        else if (v${i} >= 0.0) { line${i} = 1.0; }`);
           lines.push(`      } else if (halfW > 1.25 && okGr${i} && gr${i} <= abs(v${i})) {`);
-          lines.push(`        line${i} = smoothstep(halfW + 0.65, max(0.0, halfW - 0.65), abs(v${i}) / gr${i});`);
+          lines.push(`        line${i} = 1.0 - smoothstep(max(0.0, halfW - 0.65), halfW + 0.65, abs(v${i}) / gr${i});`);
           lines.push(`      } else if (v${i} == 0.0) { line${i} = 1.0; }`);
         }
         lines.push(`    }`);
       }
       lines.push(`  }`);
+      const checkFn = checkFns[i];
+      if (checkFn) {
+        // 勾配方向（|v| が小さくなる側）へ進んだ終点 q と中点 m を再評価し、
+        // 実際に符号反転（かつ極発散ではない）または接する極小がなければ線を描かない
+        lines.push(`  if (line${i} > 0.0 && okGr${i} && v${i} != 0.0) {`);
+        lines.push(`    vec2 gvec${i} = vec2(dFdx(g${i}), dFdy(g${i}));`);
+        lines.push(`    vec2 dir${i} = (v${i} >= 0.0 ? -1.0 : 1.0) * (gvec${i} / gr${i});`);
+        lines.push(`    float stepPx${i} = min(halfW + 0.75, max(1.0, 2.0 * abs(v${i}) / gr${i} + 0.5));`);
+        lines.push(`    vec2 p${i} = vec2(x, y);`);
+        lines.push(`    vec2 q${i} = p${i} + dir${i} * (stepPx${i} / u_scale);`);
+        lines.push(`    vec2 m${i} = 0.5 * (p${i} + q${i});`);
+        lines.push(`    float vq${i} = ${checkFn}(q${i}.x, q${i}.y);`);
+        lines.push(`    float vm${i} = ${checkFn}(m${i}.x, m${i}.y);`);
+        lines.push(`    bool okLine${i} = false;`);
+        lines.push(`    if (!isnan(vq${i}) && !isinf(vq${i}) && !isnan(vm${i}) && !isinf(vm${i})) {`);
+        lines.push(`      if (v${i} * vq${i} < 0.0) {`);
+        lines.push(`        bool pole${i} = (vm${i} * v${i} >= 0.0 && abs(vm${i}) > 1.5 * abs(v${i})) || (vm${i} * vq${i} >= 0.0 && abs(vm${i}) > 1.5 * abs(vq${i}));`);
+        lines.push(`        okLine${i} = !pole${i};`);
+        lines.push(`      } else if (vq${i} == 0.0 || (abs(vm${i}) < abs(v${i}) && abs(vm${i}) < abs(vq${i}))) {`);
+        lines.push(`        okLine${i} = true;`);
+        lines.push(`      }`);
+        lines.push(`    }`);
+        lines.push(`    if (!okLine${i}) line${i} = 0.0;`);
+        lines.push(`  }`);
+      }
     });
 
     // 全条件の論理積（塗り）と、他条件を満たす範囲での境界線（線）を合成する
