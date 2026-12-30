@@ -874,12 +874,10 @@ ${body}
         lines.push(`      fill${i} = (cross${i} && okGr${i}) ? smoothstep(-0.65, 0.65, v${i} / gr${i}) : (${rel === '>' ? `v${i} > 0.0` : `v${i} >= 0.0`} ? 1.0 : 0.0);`);
         // '>'（厳密不等式）と for 条件（定義域マスク）は境界線を引かない
         if (rel === '>=' && !conds[i].isDomain) {
-          lines.push(`      if (cross${i}) {`);
-          lines.push(`        if (okGr${i}) { line${i} = 1.0 - smoothstep(max(0.0, halfW - 0.65), halfW + 0.65, abs(v${i}) / gr${i}); }`);
-          lines.push(`        else if (v${i} >= 0.0) { line${i} = 1.0; }`);
-          lines.push(`      } else if (halfW > 1.25 && okGr${i} && gr${i} <= abs(v${i})) {`);
-          lines.push(`        line${i} = 1.0 - smoothstep(max(0.0, halfW - 0.65), halfW + 0.65, abs(v${i}) / gr${i});`);
-          lines.push(`      } else if (v${i} == 0.0) { line${i} = 1.0; }`);
+          // 2×2 クアッドの境界をまたぐ場合（cross が false かつ |v| < gr）でも線が途切れないよう、
+          // 距離計算は全ピクセルで共通に行い、偽の線は下の checkFn で弾く
+          lines.push(`      if (okGr${i}) { line${i} = 1.0 - smoothstep(max(0.0, halfW - 0.65), halfW + 0.65, abs(v${i}) / gr${i}); }`);
+          lines.push(`      else if (v${i} == 0.0 || (cross${i} && v${i} >= 0.0)) { line${i} = 1.0; }`);
         }
         lines.push(`    }`);
       }

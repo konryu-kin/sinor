@@ -1245,5 +1245,13 @@ describe('合成モード (blend)', () => {
         expect(plot.gpuShader).not.toContain('smoothstep(halfW + 0.65, max(0.0, halfW - 0.65)');
       }
     }
+
+    const pIneq = build('x^2+y^2\\le 3');
+    const plotIneq = pIneq.plots[0];
+    expect(plotIneq.kind).toBe('implicit');
+    if (plotIneq.kind === 'implicit') {
+      expect(plotIneq.gpuShader).not.toContain('gr0 <= abs(v0)');
+      expect(plotIneq.gpuShader).toContain('if (!okLine0) line0 = 0.0;');
+    }
   });
 });
