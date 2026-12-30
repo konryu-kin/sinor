@@ -43,12 +43,14 @@ self.onmessage = (e: MessageEvent<ToWorker>) => {
     try {
       const prog = m.source ? buildProgram(m.source.files, m.source.active, { ...m.source.options, samplers }) : program;
       if (!prog) throw new Error('プログラムがまだ届いていません');
+      const dpr = m.dpr && m.dpr > 0 ? m.dpr : 1;
       const c = new OffscreenCanvas(m.w, m.h);
       const cctx = c.getContext('2d', { willReadFrequently: true })!;
+      cctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       clock.t = m.opts.t;
-      render(cctx, m.w, m.h, m.view, prog, {
+      render(cctx, m.w / dpr, m.h / dpr, { ...m.view, scale: m.view.scale / dpr }, prog, {
         ...m.opts,
-        dpr: 1,
+        dpr,
         render3dDep: (dep, dw, dh, t, dark) => render3dTabDep(dep, dw, dh, m.view3d, t, dark),
       });
       const img = cctx.getImageData(0, 0, m.w, m.h);

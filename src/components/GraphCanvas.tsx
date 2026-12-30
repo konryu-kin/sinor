@@ -101,14 +101,16 @@ export function GraphCanvas(props: Props) {
       return new Promise<ImageData>((resolve, reject) => {
         try {
           const prog = req.source ? buildProgram(req.source.files, req.source.active, req.source.options) : programRef.current;
+          const dpr = req.dpr && req.dpr > 0 ? req.dpr : 1;
           const c = document.createElement('canvas');
           c.width = req.w;
           c.height = req.h;
           const ctx = c.getContext('2d', { willReadFrequently: true })!;
+          ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
           clock.t = req.opts.t;
-          render(ctx, req.w, req.h, req.view, prog, {
+          render(ctx, req.w / dpr, req.h / dpr, { ...req.view, scale: req.view.scale / dpr }, prog, {
             ...req.opts,
-            dpr: 1,
+            dpr,
             render3dDep: (dep, dw, dh, rt, rdark) => render3dTabDep(dep, dw, dh, view3d, rt, rdark),
           });
           resolve(ctx.getImageData(0, 0, req.w, req.h));

@@ -41,6 +41,8 @@ export interface SnapshotMessage {
   view3d?: View3D;
   w: number;
   h: number;
+  // 画面と同じ見た目の線幅・点サイズ・文字サイズを保つ倍率（省略時は 1）
+  dpr?: number;
   opts: Omit<RenderOptions, 'dpr' | 'render3dDep'>;
   source?: ProgramSource;
 }
