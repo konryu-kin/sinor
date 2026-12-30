@@ -139,7 +139,7 @@ describe('複素数の不等式と GPU', () => {
       '\\begin{cases}1&\\left|z_{50}\\left(x+iy\\right)\\right|\\le2\\\\0&\\operatorname{otherwise}\\end{cases}',
     );
     expect(m.shaderError).toBeNull();
-    expect(m.shader).toMatch(/vec2 f\d+\(float x, float y/);
+    expect(m.shader).toMatch(/vec2 p_f\d+\(float x, float y/);
   });
 });
 

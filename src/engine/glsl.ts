@@ -395,7 +395,8 @@ ${body}
 
   private name(prefix: string, key: string): string {
     const k = prefix + key;
-    if (!this.names.has(k)) this.names.set(k, `${prefix}${this.names.size}`);
+    // main() 内のローカル変数（v0, v1, g0 等）と衝突して関数呼び出しがシャドウイングされるのを防ぐため p_ 接頭辞を付ける
+    if (!this.names.has(k)) this.names.set(k, `p_${prefix}${this.names.size}`);
     return this.names.get(k)!;
   }
 

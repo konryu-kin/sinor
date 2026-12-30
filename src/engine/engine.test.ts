@@ -1255,4 +1255,34 @@ describe('合成モード (blend)', () => {
       expect(plotIneq.gpuShader).toContain('if (!okLine0) line0 = 0.0;');
     }
   });
+
+  it('不等式の colorExpr で変数を使っても main() 内の v0/v1 と関数名が衝突しない', () => {
+    const prog = buildProgram(
+      [
+        {
+          name: 'main',
+          rows: [
+            {
+              id: 'r1',
+              latex: '\\frac{4}{5} \\le x^2 + y^2 \\le 1',
+              color: '#9b59b6',
+              style: { colorExpr: 'C', colorSpace: 'hsv' },
+            },
+            {
+              id: 'r2',
+              latex: 'C=\\left(0.08+\\frac{x+y}{100},0.6,1\\right)',
+              color: '#000',
+            },
+          ],
+        },
+      ],
+      'main',
+    );
+    const plot = prog.plots[0];
+    expect(plot.kind).toBe('implicit');
+    if (plot.kind === 'implicit') {
+      expect(plot.gpuShader).toContain('p_v0(x, y)');
+      expect(plot.gpuShader).not.toMatch(/(?<!p_)v0\(x, y\)/);
+    }
+  });
 });
