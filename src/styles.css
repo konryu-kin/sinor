@@ -2591,6 +2591,9 @@ body.resizing-y * {
 
 .expr-badge.interactive:hover {
   transform: scale(1.05);
+}
+
+.expr-badge.interactive:not(.color-varies):not(.multi):not(.alpha):not(.gray):not(.light-color):hover {
   background: color-mix(in srgb, var(--c, var(--border)) 22%, transparent);
 }
 
