@@ -17,6 +17,8 @@ interface Props {
   canvasSize: { w: number; h: number };
   step: number;
   onStepChange: (step: number) => void;
+  curveSteps?: number;
+  onCurveStepsChange?: (steps: number) => void;
   maxDepth: number;
   onMaxDepthChange: (depth: number) => void;
   // 許容誤差の指数（10^tolExp）。null は 0
@@ -178,6 +180,21 @@ export function MetaPanel(p: Props) {
               <option value={4}>4 px（軽量）</option>
             </select>
           </label>
+          {p.onCurveStepsChange && (
+            <label title="2D / 3D 媒介変数曲線（for a ≤ s ≤ b）の分割精度。長い範囲や急な曲線（ローレンツ系など）がカクつくときに上げてください">
+              媒介変数の精度
+              <select
+                value={p.curveSteps ?? 1500}
+                onChange={(e) => p.onCurveStepsChange!(Number(e.target.value))}
+              >
+                <option value={500}>軽量（500）</option>
+                <option value={1500}>標準（1,500）</option>
+                <option value={4000}>精細（4,000）</option>
+                <option value={10000}>超精細（10,000）</option>
+                <option value={20000}>最高（20,000）</option>
+              </select>
+            </label>
+          )}
           <label title="画面の色モード。CMYK にすると、インクで刷ったときに出せる色に制限して表示します（式の色のデータは RGB のまま）。画像の書き出しも PNG（RGB）/ TIFF（CMYK）が切り替わります">
             色モード
             <select

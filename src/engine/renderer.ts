@@ -687,6 +687,8 @@ export type RenderMode = 'cpu' | 'gpu';
 export interface RenderOptions {
   // 何ピクセルごとに式を評価するか（小さいほど精細で重い）
   step: number;
+  // 媒介変数曲線の分割精度（省略時は標準 1500）
+  curveSteps?: number;
   // 画面全体がダークモードか（背景が「自動」のときに使う）
   dark: boolean;
   mode: RenderMode;
@@ -1120,6 +1122,13 @@ export function render(
     const img = ctx.getImageData(0, 0, cw, ch);
     proofImage(img.data);
     ctx.putImageData(img, 0, 0);
+  }
+
+  for (const [rowId, solver] of program.odeSolvers) {
+    const tDiv = solver.divergedAt ?? solver.bwdDivergedAt;
+    if (tDiv !== null && !stats.warnings.has(rowId)) {
+      stats.warnings.set(rowId, `ODE が t ≈ ${parseFloat(tDiv.toPrecision(4))} で発散・未定義に到達しました`);
+    }
   }
 
   stats.calls = counters.calls;
@@ -1963,7 +1972,7 @@ function drawParametricBatchGpu(
   for (let i = start; i < end; i++) {
     const pl = plots[i];
     guard(pl.rowId, pl.runtime, () => {
-      const n = sampleParametricSegments(w, h, view, pl, opts.step, emitSeg);
+      const n = sampleParametricSegments(w, h, view, pl, opts.step, emitSeg, opts.curveSteps);
       addCost(stats, pl.rowId, n, n * Math.max(1, pl.cost), false);
     });
   }
@@ -1998,6 +2007,7 @@ function sampleParametricSegments(
   plot: ParametricPlot,
   step: number,
   onSeg: (x0: number, y0: number, x1: number, y1: number, u: number) => void,
+  curveSteps?: number,
 ): number {
   const fx = plot.fns[0];
   const fy = plot.fns[1];
@@ -2010,7 +2020,10 @@ function sampleParametricSegments(
   const jumpMax = Math.max(w, h);
   const tol = Math.max(step, 0.5) * 0.45;
   const minSeg = Math.max(step, 1);
-  const maxDepth = step > 1.5 ? 4 : 6;
+  const targetSteps = curveSteps ?? 1500;
+  const maxDepth = curveSteps !== undefined
+    ? (targetSteps >= 10000 ? 7 : targetSteps >= 1000 ? 6 : 4)
+    : (step > 1.5 ? 4 : 6);
   let evals = 0;
 
   let sx = NaN;
@@ -2100,7 +2113,7 @@ function sampleParametricSegments(
     }
   };
 
-  const n0 = 64;
+  const n0 = curveSteps !== undefined ? Math.min(2048, Math.max(16, Math.round(targetSteps / 24))) : 64;
   sample(tMin);
   let pt = tMin, px = sx, py = sy, pok = sok;
   emitPt(px, py, pok, tMin);
@@ -2138,7 +2151,7 @@ function drawParametric(
       ctx.lineTo(x1, y1);
       lastX = x1;
       lastY = y1;
-    });
+    }, opts?.curveSteps);
     ctx.stroke();
     endLine(ctx);
     return evals;

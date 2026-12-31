@@ -92,6 +92,7 @@ export function App() {
   const [tMaxExpr, setTMaxExpr] = useState<string | undefined>(initial.tMaxExpr);
   const [tEnd, setTEnd] = useState<TimeEndMode>(initial.tEnd);
   const [limits, setLimits] = useState<ComputeLimits>(() => initial.limits ?? {});
+  const [curveSteps, setCurveSteps] = useState<number>(() => initial.curveSteps ?? 1500);
   const [media, setMedia] = useState<MediaAsset[]>(() => initial.media ?? []);
   const [mediaEntries, setMediaEntries] = useState<DecodedMediaEntry[]>([]);
   const [loadingMediaIds, setLoadingMediaIds] = useState<Set<string>>(
@@ -313,11 +314,11 @@ export function App() {
   // 少し間をおいて自動保存
   useEffect(() => {
     const id = setTimeout(
-      () => saveProject({ format: 'sinor', version: 2, name, files, active, view, history, graph, tMax, ...(tMaxExpr ? { tMaxExpr } : {}), tEnd, ...(media.length > 0 ? { media } : {}), ...(hasCustomLimits ? { limits } : {}) }),
+      () => saveProject({ format: 'sinor', version: 2, name, files, active, view, history, graph, tMax, ...(tMaxExpr ? { tMaxExpr } : {}), tEnd, ...(media.length > 0 ? { media } : {}), ...(hasCustomLimits ? { limits } : {}), ...(curveSteps !== 1500 ? { curveSteps } : {}) }),
       300,
     );
     return () => clearTimeout(id);
-  }, [name, files, active, view, history, graph, tMax, tMaxExpr, tEnd, media, hasCustomLimits, limits]);
+  }, [name, files, active, view, history, graph, tMax, tMaxExpr, tEnd, media, hasCustomLimits, limits, curveSteps]);
 
   // 視点移動が落ち着いたら現在のタブに視点を保存（出力インポート時にタブ固有の視点で固定描画するため）
   useEffect(() => {
@@ -1056,7 +1057,7 @@ export function App() {
 
   const saveFile = () => {
     downloadProject(
-      { format: 'sinor', version: 2, name, files, active, view, history, graph, tMax, ...(tMaxExpr ? { tMaxExpr } : {}), tEnd, ...(media.length > 0 ? { media } : {}), ...(hasCustomLimits ? { limits } : {}) },
+      { format: 'sinor', version: 2, name, files, active, view, history, graph, tMax, ...(tMaxExpr ? { tMaxExpr } : {}), tEnd, ...(media.length > 0 ? { media } : {}), ...(hasCustomLimits ? { limits } : {}), ...(curveSteps !== 1500 ? { curveSteps } : {}) },
       mediaBlobsRef.current,
     );
     markSaved(currentSig);
@@ -1069,12 +1070,15 @@ export function App() {
       setFiles(p.files);
       setActive(p.active);
       setView(p.view);
+      const activeLoaded = p.files.find((x) => x.name === p.active);
+      setView3d(activeLoaded?.view3d ?? DEFAULT_VIEW_3D);
       setHistory(p.history);
       setGraph(p.graph);
       setTMax(p.tMax);
       setTMaxExpr(p.tMaxExpr);
       setTEnd(p.tEnd);
       setLimits(p.limits ?? {});
+      setCurveSteps(p.curveSteps ?? 1500);
       setMedia(p.media ?? []);
       setLoadingMediaIds(new Set((p.media ?? []).map((m) => m.id)));
       setTime(0);
@@ -1120,6 +1124,7 @@ export function App() {
     setTMaxExpr(undefined);
     setTEnd(DEFAULT_T_END);
     setLimits({});
+    setCurveSteps(1500);
     setMedia([]);
     setMediaEntries([]);
     mediaBlobsRef.current.clear();
@@ -1274,6 +1279,8 @@ export function App() {
       canvasSize={canvasSize}
       step={step}
       onStepChange={setStep}
+      curveSteps={curveSteps}
+      onCurveStepsChange={setCurveSteps}
       maxDepth={maxDepth}
       onMaxDepthChange={setMaxDepth}
       tolExp={tolExp}
@@ -1316,6 +1323,7 @@ export function App() {
             program={program}
             source={source}
             t={t}
+            curveSteps={curveSteps}
             view={view3d}
             dark={dark}
             onViewChange={setView3d}
@@ -1333,6 +1341,7 @@ export function App() {
             source={source}
             mediaEntries={mediaEntries}
             step={step}
+            curveSteps={curveSteps}
             dark={dark}
             mode="gpu"
             t={t}

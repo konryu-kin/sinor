@@ -40,12 +40,14 @@ interface Props {
   onSize?: (size: { w: number; h: number }) => void;
   // 3D の描画時間（ms）をステータスバー・メタ情報へ通知する
   onDrawMs?: (ms: number) => void;
+  // 媒介変数曲線の分割精度（省略時は標準 1500）
+  curveSteps?: number;
 }
 
 const LIGHT: Theme & { text: string } = { background: rgb('#fcfcfc'), frame: rgb('#6b6e73'), text: '#5c6166' };
 const DARK: Theme & { text: string } = { background: rgb('#242936'), frame: rgb('#8a9199'), text: '#cccac2' };
 
-export function SpaceCanvas({ program, source, t, view, dark, onViewChange, onErrors, snapshotRef, onSize, onDrawMs }: Props) {
+export function SpaceCanvas({ program, source, t, view, dark, onViewChange, onErrors, snapshotRef, onSize, onDrawMs, curveSteps }: Props) {
   const glRef = useRef<HTMLCanvasElement>(null);
   const labelRef = useRef<HTMLCanvasElement>(null);
   const renderer = useRef<SpaceRenderer | null>(null);
@@ -183,7 +185,7 @@ export function SpaceCanvas({ program, source, t, view, dark, onViewChange, onEr
         const snapRange = snapOv?.range ?? view.range;
         const snapSurfRes = Math.max(view.surfaceRes ?? (view.clip === false ? 200 : 120), 180);
         const snapStepScale = Math.max(view.rayQuality ?? 1, 1.5);
-        const { scene } = buildScene(program, { range: snapRange, t: snapT, clip: view.clip, resolution: snapSurfRes });
+        const { scene } = buildScene(program, { range: snapRange, t: snapT, clip: view.clip, resolution: snapSurfRes, curveSteps });
         snapRenderer.setScene(scene);
         const snapTheme = opts.dark ? DARK : LIGHT;
         snapRenderer.draw(
@@ -239,7 +241,7 @@ export function SpaceCanvas({ program, source, t, view, dark, onViewChange, onEr
       let finalScene = scene;
       let finalErrors = errors;
       if (builtT !== tRef.current && program.animated) {
-        const latest = buildScene(program, { range: effRange, t: tRef.current, clip: view.clip, resolution: activeSurfRes });
+        const latest = buildScene(program, { range: effRange, t: tRef.current, clip: view.clip, resolution: activeSurfRes, curveSteps });
         finalScene = latest.scene;
         finalErrors = latest.errors;
       }
@@ -271,7 +273,7 @@ export function SpaceCanvas({ program, source, t, view, dark, onViewChange, onEr
         raf2 = window.requestAnimationFrame(() => {
           if (cancelled || renderer.current !== r) return;
           const builtT = tRef.current;
-          const { scene, errors } = buildScene(program, { range: effRange, t: builtT, clip: view.clip, resolution: activeSurfRes });
+          const { scene, errors } = buildScene(program, { range: effRange, t: builtT, clip: view.clip, resolution: activeSurfRes, curveSteps });
           const step = () => {
             if (cancelled || renderer.current !== r) return;
             if (r.compileNextPendingShader(scene)) {
@@ -301,7 +303,7 @@ export function SpaceCanvas({ program, source, t, view, dark, onViewChange, onEr
     if (worker && source && hasDomainSurface && (baseSurfRes >= 100 || resIncreased) && !interactingRef.current) {
       const quickRes = Math.min(activeSurfRes, 48);
       const builtT = tRef.current;
-      const { scene, errors } = buildScene(program, { range: effRange, t: builtT, clip: view.clip, resolution: quickRes });
+      const { scene, errors } = buildScene(program, { range: effRange, t: builtT, clip: view.clip, resolution: quickRes, curveSteps });
       lastSceneRef.current = scene;
       r.setScene(scene);
       applyBuildErrors(errors);
@@ -358,13 +360,13 @@ export function SpaceCanvas({ program, source, t, view, dark, onViewChange, onEr
       };
     }
 
-    const { scene, errors } = buildScene(program, { range: effRange, t: tRef.current, clip: view.clip, resolution: activeSurfRes });
+    const { scene, errors } = buildScene(program, { range: effRange, t: tRef.current, clip: view.clip, resolution: activeSurfRes, curveSteps });
     lastSceneRef.current = scene;
     r.setScene(scene);
     applyBuildErrors(errors);
     setComputing(false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [program, source, view.clip, buildRange, activeSurfRes]);
+  }, [program, source, view.clip, buildRange, activeSurfRes, curveSteps]);
 
   // 再生・シークで t だけが変わったときの図形更新（シェーダーコンパイル中は割り込まない）
   useEffect(() => {
@@ -372,7 +374,7 @@ export function SpaceCanvas({ program, source, t, view, dark, onViewChange, onEr
     prevTRef.current = t;
     const r = renderer.current;
     if (!r || compilingRef.current) return;
-    const { scene, errors } = buildScene(program, { range: effRange, t, clip: view.clip, resolution: activeSurfRes });
+    const { scene, errors } = buildScene(program, { range: effRange, t, clip: view.clip, resolution: activeSurfRes, curveSteps });
     lastSceneRef.current = scene;
     r.setScene(scene);
     applyBuildErrors(errors);

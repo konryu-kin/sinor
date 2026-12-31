@@ -15,6 +15,7 @@ import {
   RecursionError,
   ShapeError,
   displayName,
+  slots,
   type Compiled,
   type Evaluator,
   type FnDef,
@@ -36,6 +37,8 @@ import {
 } from './glsl';
 import { compileFast } from './jsgen';
 import { specializeHigherOrder } from './higherOrder';
+import { isMatrixShape, shapeDims, shapeFromDims } from './matrix';
+import { OdeSolver, rewriteOdeStateCalls, type OdeSystemSpec, type OdeVarSpec } from './ode';
 import { resolveStyle, type BlendMode, type RowStyle, type Style } from './style';
 import { definedWords, parseRowStatements, ParseError } from './parser';
 import { createExternalSampler, type ExternalSampler, type SamplerBuffer } from './samplers';
@@ -510,6 +513,8 @@ export interface Program {
   exportErrors: Map<ExportTarget, string>;
   // export 欄の候補に出す定義済み変数名（表示用）
   exportCandidates: string[];
+  // 1 階 ODE のソルバー（発散時刻の警告表示・FRP 連携用）
+  odeSolvers: Map<string, OdeSolver>;
 }
 
 const RESERVED = new Set(['x', 'y', 't', ...Object.keys(CONSTANTS)]);
@@ -518,6 +523,7 @@ const RESERVED_3D = new Set([...RESERVED, 'z']);
 const SUB_RESERVED = new Set(['x', 'y', 'z', 't', ...Object.keys(CONSTANTS)]);
 let activeLimits: Required<ComputeLimits> = { ...DEFAULT_COMPUTE_LIMITS };
 let activeSpecializeExpr: ((n: Node, localNames?: Iterable<string>) => Node) | null = null;
+let activeSubEntries: SubEntry[] = [];
 
 type ExprStatement = Extract<Statement, { kind: 'expr' }>;
 
@@ -565,6 +571,7 @@ export function buildProgram(sourceFiles: SourceFile[], activeName: string, opti
   exportSpaces: new Map(),
     exportErrors: new Map(),
     exportCandidates: [],
+    odeSolvers: new Map(),
   };
   const reserved = program.space ? RESERVED_3D : RESERVED;
   const mediaNames = new Set<string>();
@@ -589,6 +596,7 @@ export function buildProgram(sourceFiles: SourceFile[], activeName: string, opti
 
   const prevLimits = activeLimits;
   const prevSpec = activeSpecializeExpr;
+  const prevSubs = activeSubEntries;
   activeLimits = sanitizeComputeLimits(options.limits);
   try {
   // 2. パース。各ファイルの imports をたどって、読み込むファイルの順番（優先度の低い順）を決める
@@ -634,6 +642,7 @@ export function buildProgram(sourceFiles: SourceFile[], activeName: string, opti
     const vars = new Map<string, VarDef & { file: string }>();
     const subEntries: SubEntry[] = [];
     const others: Parsed[] = [];
+    const odeSystems: (OdeSystemSpec & { file: string })[] = [];
     let zeroPowZeroNode: { node: Node; rowId: string; isActive: boolean } | null = null;
     for (const name of order) {
       const isActive = name === activeName;
@@ -664,6 +673,7 @@ export function buildProgram(sourceFiles: SourceFile[], activeName: string, opti
             knownSubs,
             fnsHere,
             reserved,
+            odeSystems,
             mediaNames,
             isActive ? renderTabNames : undefined,
           );
@@ -679,7 +689,7 @@ export function buildProgram(sourceFiles: SourceFile[], activeName: string, opti
         }
       }
     }
-    return { fns, vars, subEntries, others, zeroPowZeroNode };
+    return { fns, vars, subEntries, others, odeSystems, zeroPowZeroNode };
   };
 
   let knownSubs: SubEntry[] = [];
@@ -691,7 +701,8 @@ export function buildProgram(sourceFiles: SourceFile[], activeName: string, opti
     if (sig === prevSig) break;
     prevSig = sig;
   }
-  const { fns, vars, subEntries, others, zeroPowZeroNode } = runCollect(knownSubs, true);
+  const { fns, vars, subEntries, others, odeSystems, zeroPowZeroNode } = runCollect(knownSubs, true);
+  activeSubEntries = subEntries;
 
   // 出力インポートされた別タブ（tab(x, y) -> (r, g, b, a)）とメディア等の外部サンプラーを関数として登録する
   const renderStack = options._renderStack ?? new Set<string>([activeName]);
@@ -809,6 +820,13 @@ export function buildProgram(sourceFiles: SourceFile[], activeName: string, opti
         ),
       };
     }
+    for (const sys of odeSystems) {
+      for (const v of sys.vars) {
+        v.rhs = resolve(v.rhs);
+        v.t0Node = resolve(v.t0Node);
+        v.initNode = resolve(v.initNode);
+      }
+    }
   }
 
   // 高階関数（関数を引数に取る関数）を呼び出しごとに単相化する（CPU / 区間演算 / GPU GLSL 共通対応）
@@ -837,6 +855,150 @@ export function buildProgram(sourceFiles: SourceFile[], activeName: string, opti
   }
 
   const compiler = new Compiler(fns, vars, options.maxDepth ?? DEFAULT_MAX_DEPTH, program.tolerance, zeroPowZero);
+  const isActiveRow = new Set(active.rows.map((r) => r.id));
+
+  // 1 階 ODE システムをコンパイルして OdeSolver を各状態関数に紐付ける
+  for (const sys of odeSystems) {
+    try {
+      const stateNames = new Set(sys.vars.map((v) => v.name));
+      // 1. 初期時刻 t_0 の評価（連立系は全員同じ t_0）
+      let t0 = NaN;
+      for (const v of sys.vars) {
+        const t0Node = hof.specializeExpr(v.t0Node);
+        const t0Deps = compiler.dependencies(t0Node);
+        if (t0Deps.size > 0) throw new CompileError('ODE の初期時刻には定数を書いてください');
+        const val = compiler.compileScalar(t0Node, [], 'ODE の初期時刻').fn(NaN, NaN, []);
+        if (!Number.isFinite(val)) throw new CompileError('ODE の初期時刻が有限な実数になっていません');
+        if (Number.isNaN(t0)) t0 = val;
+        else if (Math.abs(val - t0) > 1e-12) throw new CompileError('連立 ODE の初期時刻はすべて同じ値にしてください');
+      }
+
+      // 2. 初期値 y_0 と各状態変数の shape を決定（実数初期値でも右辺が複素数なら COMPLEX に昇格する）
+      const initCompiled = sys.vars.map((v) => {
+        const initNode = hof.specializeExpr(v.initNode);
+        const initDeps = compiler.dependencies(initNode);
+        if (initDeps.size > 0) throw new CompileError(`ODE の初期値 ${v.name}(${fmt(t0)}) に x, y, z, t は使えません`);
+        const c = compiler.compile(initNode, []);
+        const shape = c.pair
+          ? COMPLEX
+          : c.mat
+            ? shapeFromDims(c.mat[0], c.mat[1])
+            : c.fns.length;
+        return { spec: v, compiled: c, shape };
+      });
+      const rewrittenRhs = sys.vars.map((v) => hof.specializeExpr(rewriteOdeStateCalls(v.rhs, stateNames, 't')));
+
+      // 初期値が実数(1)でも右辺が複素数（例: dw/dt = i w, w(0) = 1）なら COMPLEX に昇格
+      const shapes = initCompiled.map((ic) => ic.shape);
+      for (let pass = 0; pass < shapes.length; pass++) {
+        let promoted = false;
+        let off = 0;
+        const probeParams: Param[] = [
+          { name: 't', offset: 0, dim: 1 },
+          ...initCompiled.map((ic, idx): Param => {
+            const s = shapes[idx];
+            const d = slots(s);
+            const p: Param =
+              s === COMPLEX
+                ? { name: ic.spec.name, offset: 1 + off, dim: 2, complex: true }
+                : isMatrixShape(s)
+                  ? { name: ic.spec.name, offset: 1 + off, dim: d, mat: shapeDims(s)! }
+                  : { name: ic.spec.name, offset: 1 + off, dim: d };
+            off += d;
+            return p;
+          }),
+        ];
+        for (let idx = 0; idx < shapes.length; idx++) {
+          if (shapes[idx] === 1 && compiler.shape(rewrittenRhs[idx], probeParams) === COMPLEX) {
+            shapes[idx] = COMPLEX;
+            promoted = true;
+          }
+        }
+        if (!promoted) break;
+      }
+
+      const varInfos: { spec: OdeVarSpec; shape: number; offset: number; dim: number }[] = [];
+      const y0List: number[] = [];
+      let offset = 0;
+      for (let idx = 0; idx < initCompiled.length; idx++) {
+        const ic = initCompiled[idx];
+        const shape = shapes[idx];
+        const dim = slots(shape);
+        if (shape === COMPLEX) {
+          if (ic.compiled.pair) {
+            const [re, im] = ic.compiled.pair(NaN, NaN, []);
+            y0List.push(re, im);
+          } else {
+            y0List.push(ic.compiled.fns[0](NaN, NaN, []), 0);
+          }
+        } else {
+          for (const f of ic.compiled.fns) y0List.push(f(NaN, NaN, []));
+        }
+        varInfos.push({ spec: ic.spec, shape, offset, dim });
+        offset += dim;
+      }
+
+      // 3. 右辺のコンパイル（独立変数 t が引数 0、続いて各状態変数のスロット）
+      const rhsParams: Param[] = [
+        { name: 't', offset: 0, dim: 1 },
+        ...varInfos.map((vi): Param =>
+          vi.shape === COMPLEX
+            ? { name: vi.spec.name, offset: 1 + vi.offset, dim: 2, complex: true }
+            : isMatrixShape(vi.shape)
+              ? { name: vi.spec.name, offset: 1 + vi.offset, dim: vi.dim, mat: shapeDims(vi.shape)! }
+              : { name: vi.spec.name, offset: 1 + vi.offset, dim: vi.dim },
+        ),
+      ];
+      const rhsParamNames = ['t', ...varInfos.map((vi) => vi.spec.name)];
+      const rhsFns: Evaluator[] = [];
+      for (let idx = 0; idx < varInfos.length; idx++) {
+        const vi = varInfos[idx];
+        const rewritten = rewrittenRhs[idx];
+        const rhsDeps = compiler.dependencies(rewritten, rhsParamNames);
+        if (rhsDeps.has('x') || rhsDeps.has('y') || rhsDeps.has('z')) {
+          throw new CompileError('1階 ODE の右辺に座標変数 x, y, z は使えません');
+        }
+        const rhsShape = compiler.shape(rewritten, rhsParams);
+        if (rhsShape !== null && rhsShape !== vi.shape && !(vi.shape === COMPLEX && rhsShape === 1)) {
+          throw new ShapeError(`d${vi.spec.name}/dt の右辺と初期値 ${vi.spec.name}(${fmt(t0)}) の形が合いません`);
+        }
+        const compiledRhs = compiler.compile(rewritten, rhsParams);
+        if (vi.shape === COMPLEX) {
+          const pairFn = compiledRhs.pair ?? ((x: number, y: number, a: number[]) => [compiledRhs.fns[0](x, y, a), 0] as [number, number]);
+          rhsFns.push(
+            (x, y, a) => pairFn(x, y, a)[0],
+            (x, y, a) => pairFn(x, y, a)[1],
+          );
+        } else {
+          const fast = compileFast(compiler, rewritten, rhsParams);
+          const fnsList = fast ?? compiledRhs.fns;
+          if (fnsList.length !== vi.dim) {
+            throw new ShapeError(`d${vi.spec.name}/dt の右辺と初期値 ${vi.spec.name}(${fmt(t0)}) の次元が合いません`);
+          }
+          rhsFns.push(...fnsList);
+        }
+      }
+
+      const solver = new OdeSolver(t0, Float64Array.from(y0List), rhsFns, { usesLiveInput: false });
+      program.odeSolvers.set(sys.rowId, solver);
+      for (const vi of varInfos) {
+        const def = fns.get(fnKey(vi.spec.name, 0));
+        if (def) {
+          def.ode = { solver, offset: vi.offset, returnShape: vi.shape, usesLiveInput: false };
+        }
+      }
+      if (isActiveRow.has(sys.rowId)) {
+        const names = varInfos.map((vi) => `${vi.spec.name}(t)`).join(', ');
+        const prefix = varInfos.length > 1 ? '連立 1階 ODE' : '1階 ODE';
+        results.set(sys.rowId, { status: 'definition', message: `${prefix}: ${names}（初期値 t = ${fmt(t0)}）` });
+      }
+    } catch (e) {
+      for (const v of sys.vars) fns.delete(fnKey(v.name, 0));
+      if (isActiveRow.has(sys.rowId)) {
+        results.set(sys.rowId, { status: 'error', message: errorMessage(e) });
+      }
+    }
+  }
 
   // export 候補の変数名を集め、紐付けられた export ターゲットを評価関数にコンパイルする
   const candidateNames = new Set<string>();
@@ -895,8 +1057,8 @@ export function buildProgram(sourceFiles: SourceFile[], activeName: string, opti
   }
 
   // 定義そのものにエラーがないか確かめる（表示中のファイルの行だけ報告する）
-  const isActiveRow = new Set(active.rows.map((r) => r.id));
   for (const def of fns.values()) {
+    if (def.ode) continue;
     if (hof.generatedKeys.has(def.key)) continue;
     const rowIds = [...(def.general ? [def.general.rowId] : []), ...def.cases.map((c) => c.rowId)];
     if (!rowIds.some((id) => isActiveRow.has(id))) continue;
@@ -1093,6 +1255,7 @@ export function buildProgram(sourceFiles: SourceFile[], activeName: string, opti
   } finally {
     activeLimits = prevLimits;
     activeSpecializeExpr = prevSpec;
+    activeSubEntries = prevSubs;
   }
 }
 
@@ -1430,12 +1593,13 @@ function collectDefinition(
   knownSubs: SubEntry[],
   fnsHere: Set<string>,
   reserved: Set<string>,
+  odeSystems: (OdeSystemSpec & { file: string })[],
   mediaNames?: ReadonlySet<string>,
   renderTabNames?: ReadonlySet<string>,
 ): boolean {
   if (p.row.interpret === 'equation') return false;
   if (p.group) {
-    collectDefinitionGroup(p.group, p.row, p.file, fns, vars, subEntries, knownSubs, fnsHere, reserved, mediaNames, renderTabNames);
+    collectDefinitionGroup(p.group, p.row, p.file, fns, vars, subEntries, knownSubs, fnsHere, reserved, odeSystems, mediaNames, renderTabNames);
     return true;
   }
   const { row, file } = p;
@@ -1587,7 +1751,7 @@ function collectDefinition(
   return true;
 }
 
-// 1つの式枠内に改行で並んだ複数の定義（数列・関数列のベースケース＋一般項）をまとめて登録する
+// 1つの式枠内に改行で並んだ複数の定義（1階 ODE または数列・関数列のベースケース＋一般項）をまとめて登録する
 function collectDefinitionGroup(
   group: ExprStatement[],
   row: Row,
@@ -1598,9 +1762,14 @@ function collectDefinitionGroup(
   knownSubs: SubEntry[],
   fnsHere: Set<string>,
   reserved: Set<string>,
+  odeSystems: (OdeSystemSpec & { file: string })[],
   mediaNames?: ReadonlySet<string>,
   renderTabNames?: ReadonlySet<string>,
 ) {
+  if (group.some((st) => st.items[0]?.k === 'deriv')) {
+    collectOdeGroup(group, row, file, fns, vars, fnsHere, reserved, odeSystems, mediaNames, renderTabNames);
+    return;
+  }
   type Item = {
     lhs: Extract<Node, { k: 'apply' }>;
     rhs: Node;
@@ -1695,6 +1864,108 @@ function collectDefinitionGroup(
     const params = [...keyVals.map((_, i) => `#${i}`), ...it.argParams];
     def.cases.push({ key: keyVals, params, body: it.rhs, rowId: row.id });
   }
+}
+
+// 1 階 ODE の式枠（例: dS/dt = ... と S(0) = ...、または連立 du/dt = v, dv/dt = -u, u(0) = 1, v(0) = 0）を収集する
+function collectOdeGroup(
+  group: ExprStatement[],
+  row: Row,
+  file: string,
+  fns: Map<string, FnDef & { file: string }>,
+  vars: Map<string, VarDef & { file: string }>,
+  fnsHere: Set<string>,
+  reserved: Set<string>,
+  odeSystems: (OdeSystemSpec & { file: string })[],
+  mediaNames?: ReadonlySet<string>,
+  renderTabNames?: ReadonlySet<string>,
+) {
+  const rules = new Map<string, Node>();
+  const inits = new Map<string, { t0Node: Node; initNode: Node }>();
+  const order: string[] = [];
+  const remember = (name: string) => {
+    if (!order.includes(name)) order.push(name);
+  };
+
+  for (const rawStmt of group) {
+    if (rawStmt.clauses.some((cl) => cl.kind === 'for')) throw new CompileError('ODE の定義には for を使えません');
+    if (rawStmt.ops.length !== 1 || rawStmt.ops[0] !== '=') {
+      throw new CompileError('1階 ODE は「dS/dt = …」と「S(0) = …」の等式で書いてください');
+    }
+    const stmt = applyWhere(rawStmt);
+    if (stmt.rhsList) throw new CompileError('ODE の右辺にカンマ列は書けません');
+    const [lhs, rhs] = stmt.items;
+
+    if (lhs.k === 'deriv') {
+      if (lhs.order || lhs.body.k === 'deriv') {
+        throw new CompileError('ODE は 1 階のみ対応です（2 階以上は (位置, 速度) の連立 1 階に書き直してください）');
+      }
+      if (lhs.v !== 't') {
+        throw new CompileError('1階 ODE の独立変数は t にしてください（例: dS/dt = …）');
+      }
+      let name: string | null = null;
+      if (lhs.body.k === 'var') name = lhs.body.name;
+      else if (
+        lhs.body.k === 'apply' &&
+        !lhs.body.sub &&
+        lhs.body.args &&
+        lhs.body.args.length === 1 &&
+        lhs.body.args[0].k === 'var' &&
+        lhs.body.args[0].name === 't'
+      ) {
+        name = lhs.body.name;
+      }
+      if (!name) throw new CompileError('ODE の左辺は dS/dt または d/dt S の形にしてください');
+      if (reserved.has(name)) {
+        throw new CompileError(`ODE の状態変数に "${name}" は使えません（S, P, u, v, w, θ などを使ってください）`);
+      }
+      if (rules.has(name)) throw new CompileError(`d${name}/dt が重複して定義されています`);
+      rules.set(name, rhs);
+      remember(name);
+      continue;
+    }
+
+    if (lhs.k === 'apply' && !lhs.sub && lhs.args && lhs.args.length === 1) {
+      const name = lhs.name;
+      if (reserved.has(name)) {
+        throw new CompileError(`ODE の状態変数に "${name}" は使えません（S, P, u, v, w, θ などを使ってください）`);
+      }
+      if (inits.has(name)) throw new CompileError(`${name} の初期値が重複して定義されています`);
+      inits.set(name, { t0Node: lhs.args[0], initNode: rhs });
+      remember(name);
+      continue;
+    }
+
+    throw new CompileError('1階 ODE は「dS/dt = …」と「S(0) = …」の組で書いてください');
+  }
+
+  for (const name of order) {
+    if (!rules.has(name)) throw new CompileError(`ODE の変化のルール d${name}/dt = … が書かれていません`);
+    if (!inits.has(name)) throw new CompileError(`ODE の初期値 ${name}(0) = … が書かれていません`);
+  }
+
+  const odeVars: OdeVarSpec[] = [];
+  for (const name of order) {
+    assertNotExternalName(name, mediaNames, renderTabNames);
+    const key = fnKey(name, 0);
+    const prev = fns.get(key) ?? vars.get(name);
+    if (prev && prev.file === file && (fnsHere.has(key) || vars.has(name))) {
+      throw new DuplicateDefError(`"${name}" は既に定義されています`);
+    }
+    vars.delete(name);
+    fns.set(key, {
+      key,
+      name,
+      subCount: 0,
+      argCount: 1,
+      general: null,
+      cases: [],
+      file,
+    });
+    fnsHere.add(key);
+    const init = inits.get(name)!;
+    odeVars.push({ name, rhs: rules.get(name)!, t0Node: init.t0Node, initNode: init.initNode, rowId: row.id });
+  }
+  odeSystems.push({ rowId: row.id, file, vars: odeVars });
 }
 
 // 式の中の添字つき呼び出し（apply）を、定義の添字パターンに合わせて正規化する
@@ -2620,6 +2891,7 @@ function compileStyleExprs(
       throw new CompileError(`${label}の数式は単一の式で書いてください`);
     }
     let node = stmts[0].items[0];
+    if (activeSubEntries.length > 0) node = resolveSubscripts(node, activeSubEntries);
     if (env && env.size > 0) node = substitute(node, env);
     if (activeSpecializeExpr) node = activeSpecializeExpr(node, baseNames);
     const deps = c.dependencies(node, baseNames);
@@ -3274,6 +3546,7 @@ function addField(
       const stmts = parseRowStatements(opacityExprRaw);
       if (stmts.length === 1 && stmts[0].items.length === 1) {
         let on = stmts[0].items[0];
+        if (activeSubEntries.length > 0) on = resolveSubscripts(on, activeSubEntries);
         if (env && env.size > 0) on = substitute(on, env);
         opacityAnimated = c.dependencies(on, []).has('t');
       }

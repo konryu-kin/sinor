@@ -17,6 +17,7 @@ import { cadd, cdiv, cmul, COMPLEX_COST, COMPLEX_FNS, COMPLEX_TO_REAL, cpow, csu
 import * as iv from './interval';
 import type { Iv } from './interval';
 import { isMatrixShape, ivMatDet, ivMatInv, matDet, matInv, matMul, matPow, matTrace, shapeDims, shapeFromDims } from './matrix';
+import type { OdeBinding } from './ode';
 import type { ExternalSampler } from './samplers';
 
 export type Evaluator = (x: number, y: number, a: number[]) => number;
@@ -142,6 +143,8 @@ export interface FnDef {
   subNames?: string[];
   // 外部サンプラー（別タブ出力・画像・音声・動画）
   external?: ExternalSampler;
+  // 1 階 ODE の解関数（S(t)）
+  ode?: OdeBinding;
 }
 
 export interface VarDef {
@@ -362,7 +365,7 @@ export class Compiler {
 
   // 関数が引数だけで値が決まる（x, y, t に依存しない）か
   private isPure(def: FnDef): boolean {
-    if (def.external) return false;
+    if (def.external || def.ode) return false;
     const bodies = [...(def.general ? [def.general] : []), ...def.cases];
     return bodies.every((b) => this.dependencies(b.body, b.params).size === 0);
   }
@@ -536,6 +539,10 @@ export class Compiler {
       this.shapeCache.set(sig, def.external.returnDim);
       return def.external.returnDim;
     }
+    if (def.ode) {
+      this.shapeCache.set(sig, def.ode.returnShape);
+      return def.ode.returnShape;
+    }
     const inner = new Set([...stack, sig]);
     const bodies = [...(def.general ? [def.general] : []), ...def.cases];
     const dims = bodies
@@ -659,6 +666,42 @@ export class Compiler {
         recursive: false,
         complex: false,
       };
+      this.entries.set(sig, e);
+      return e;
+    }
+    if (def.ode) {
+      if (argDims.length !== 1 || argDims[0] !== 1) {
+        throw new ShapeError(`${displayName(def)} の引数（時刻）には実数を渡してください`);
+      }
+      const { solver, offset, returnShape } = def.ode;
+      const complex = returnShape === COMPLEX;
+      const mat = isMatrixShape(returnShape) ? shapeDims(returnShape)! : undefined;
+      const dim = slots(returnShape);
+      const e: Entry<Evaluator> = complex
+        ? {
+            impls: [
+              (_x, _y, a) => solver.evalComp(offset, a[0]),
+              (_x, _y, a) => solver.evalComp(offset + 1, a[0]),
+            ],
+            pair: (_x, _y, a) => {
+              const st = solver.evalAt(a[0]);
+              return st ? [st[offset], st[offset + 1]] : [NaN, NaN];
+            },
+            dim: 2,
+            cost: 6,
+            compiling: false,
+            recursive: false,
+            complex: true,
+          }
+        : {
+            impls: Array.from({ length: dim }, (_, comp): Evaluator => (_x, _y, a) => solver.evalComp(offset + comp, a[0])),
+            dim,
+            cost: 6,
+            compiling: false,
+            recursive: false,
+            complex: false,
+            ...(mat ? { mat } : {}),
+          };
       this.entries.set(sig, e);
       return e;
     }
@@ -1703,6 +1746,33 @@ export class Compiler {
         recursive: false,
         complex: false,
       };
+      this.ivEntries.set(sig, e);
+      return e;
+    }
+    if (def.ode) {
+      const { returnShape } = def.ode;
+      const complex = returnShape === COMPLEX;
+      const mat = isMatrixShape(returnShape) ? shapeDims(returnShape)! : undefined;
+      const dim = slots(returnShape);
+      const e: Entry<IvEvaluator> = complex
+        ? {
+            impls: [() => iv.UNKNOWN, () => iv.UNKNOWN],
+            pair: () => [iv.UNKNOWN, iv.UNKNOWN],
+            dim: 2,
+            cost: 6,
+            compiling: false,
+            recursive: false,
+            complex: true,
+          }
+        : {
+            impls: Array.from({ length: dim }, (): IvEvaluator => () => iv.UNKNOWN),
+            dim,
+            cost: 6,
+            compiling: false,
+            recursive: false,
+            complex: false,
+            ...(mat ? { mat } : {}),
+          };
       this.ivEntries.set(sig, e);
       return e;
     }

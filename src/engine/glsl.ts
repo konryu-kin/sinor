@@ -506,6 +506,7 @@ ${body}
       this.done.add(sig);
       return { fnames, complex: false };
     }
+    if (def.ode) throw new GlslUnsupported('ODE 関数は GPU では計算できません');
     if (this.emitting.has(sig)) throw new GlslUnsupported('再帰する関数は GPU では計算できません');
     // z_n(c) = f(z_{n-1}(c)) の形の漸化式は、再帰ではなくループの関数にすれば GPU でも計算できる
     const rec = findRecurrence(def);

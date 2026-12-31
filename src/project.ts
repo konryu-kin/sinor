@@ -53,6 +53,8 @@ export interface Project {
   media?: MediaAsset[];
   // 上級者向けの計算上限オーバーライド（既定値のときは省略）
   limits?: ComputeLimits;
+  // 媒介変数曲線の分割精度（既定 1500 のときは省略）
+  curveSteps?: number;
 }
 
 const STORAGE_KEY = 'sinor:project';
@@ -459,6 +461,9 @@ export function parseProject(text: string, fileName?: string): Project {
   if (rawLimits.maxCurveInstances !== DEFAULT_COMPUTE_LIMITS.maxCurveInstances) customLimits.maxCurveInstances = rawLimits.maxCurveInstances;
   if (rawLimits.maxListLength !== DEFAULT_COMPUTE_LIMITS.maxListLength) customLimits.maxListLength = rawLimits.maxListLength;
   const hasCustomLimits = Object.keys(customLimits).length > 0;
+  const rawCurveSteps = typeof data.curveSteps === 'number' && Number.isFinite(data.curveSteps)
+    ? Math.round(Math.min(50000, Math.max(200, data.curveSteps)))
+    : 1500;
   return {
     format: 'sinor',
     version: 2,
@@ -473,6 +478,7 @@ export function parseProject(text: string, fileName?: string): Project {
     tEnd,
     ...(media.length > 0 ? { media } : {}),
     ...(hasCustomLimits ? { limits: customLimits } : {}),
+    ...(rawCurveSteps !== 1500 ? { curveSteps: rawCurveSteps } : {}),
   };
 }
 

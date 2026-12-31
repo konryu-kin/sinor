@@ -191,6 +191,7 @@ class JsGenerator {
     const sig = `${key}|${argDims.join(',')}`;
     const def = this.c.fns.get(key)!;
     if (def.external) throw new JsUnsupported('外部サンプラー');
+    if (def.ode) throw new JsUnsupported('ODE 関数');
     const shape = this.c.fnShape(key, argDims);
     if (shape === null) throw new JsUnsupported('形が決まらない関数');
     const complex = shape === COMPLEX;

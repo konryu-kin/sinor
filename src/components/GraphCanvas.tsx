@@ -19,6 +19,7 @@ interface Props {
   // デコード済みメディア（Worker へ同期する）
   mediaEntries?: DecodedMediaEntry[];
   step: number;
+  curveSteps?: number;
   dark: boolean;
   mode: RenderMode;
   t: number;
@@ -52,7 +53,7 @@ interface Frame {
 }
 
 export function GraphCanvas(props: Props) {
-  const { view, view3d, onViewChange, program, source, mediaEntries, step, dark, mode, t, graph, canvasRef, snapshotRef, onStats, onHoverCoord, lockScale } = props;
+  const { view, view3d, onViewChange, program, source, mediaEntries, step, curveSteps, dark, mode, t, graph, canvasRef, snapshotRef, onStats, onHoverCoord, lockScale } = props;
   const wrap = useRef<HTMLDivElement>(null);
   const canvas = canvasRef;
   const [size, setSize] = useState({ w: 0, h: 0 });
@@ -283,7 +284,7 @@ export function GraphCanvas(props: Props) {
       w: size.w,
       h: size.h,
       dpr: window.devicePixelRatio || 1,
-      opts: { step, dark, mode, t: frameT, graph },
+      opts: { step, ...(curveSteps !== undefined ? { curveSteps } : {}), dark, mode, t: frameT, graph },
     };
     // 前の画像をすぐ今の表示範囲に合わせて貼っておく（ドラッグ中も止まって見えないように）。
     // まだ画像がなければ、格子と軸だけをこのスレッドで先に描く（式の計算はしないのですぐ終わる）
@@ -292,7 +293,7 @@ export function GraphCanvas(props: Props) {
     if (busy.current) pending.current = msg;
     else send(msg);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [useWorker, size, view, view3d, program, step, dark, mode, frameT, graph]);
+  }, [useWorker, size, view, view3d, program, step, curveSteps, dark, mode, frameT, graph]);
 
   // ---- メインスレッドで描く（Worker が使えないとき） ----
 
@@ -310,6 +311,7 @@ export function GraphCanvas(props: Props) {
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       const stats = render(ctx, size.w, size.h, view, program, {
         step,
+        ...(curveSteps !== undefined ? { curveSteps } : {}),
         dark,
         mode,
         dpr,
@@ -320,7 +322,7 @@ export function GraphCanvas(props: Props) {
       onStatsRef.current({ ...stats, thread: 'main' }, size);
     });
     return () => cancelAnimationFrame(id);
-  }, [useWorker, size, view, view3d, program, step, dark, mode, frameT, graph, canvas]);
+  }, [useWorker, size, view, view3d, program, step, curveSteps, dark, mode, frameT, graph, canvas]);
 
   // ---- 操作 ----
 

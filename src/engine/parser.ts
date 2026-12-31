@@ -1087,7 +1087,18 @@ class Parser {
     this.next();
     if (!isD()) return fail();
     const n1 = order();
-    if (n1 === null || !this.isSym('}')) return fail();
+    if (n1 === null) return fail();
+    let inlineBody: Node | null = null;
+    if (!this.isSym('}')) {
+      // \frac{dS}{dt} / \frac{\differentialD S}{\differentialD t} / \frac{dS(t)}{dt} の形（1階微分）
+      if (!(n1.k === 'num' && n1.v === 1)) return fail();
+      try {
+        inlineBody = this.postfix();
+      } catch {
+        return fail();
+      }
+      if (!this.isSym('}')) return fail();
+    }
     this.next();
     if (!this.isSym('{')) return fail();
     this.next();
@@ -1097,6 +1108,9 @@ class Parser {
     const n2 = order();
     if (n2 === null || !sameNode(n1, n2) || !this.isSym('}')) return fail();
     this.next();
+    if (inlineBody) {
+      return { k: 'deriv', v: d.v, body: inlineBody, at: null };
+    }
     if (this.peek().t === 'eof') throw new ParseError('d/dx の後ろに微分する式を書いてください');
     let node = this.term();
     if (n1.k === 'num' && Number.isInteger(n1.v) && n1.v >= 1 && n1.v <= 4) {
