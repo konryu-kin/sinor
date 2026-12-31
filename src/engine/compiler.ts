@@ -414,6 +414,11 @@ export class Compiler {
         return this.shape(node.body, withParam(params, node.v), stack);
       case 'deriv':
         return this.shape(node.body, node.at ? withParam(params, node.v) : params, stack);
+      case 'lambda':
+      case 'compose':
+        throw new CompileError('関数値そのものは数値として評価できません（引数をつけて呼び出してください）');
+      case 'callExpr':
+        return this.shape(node.callee, params, stack);
     }
   }
 
@@ -1160,6 +1165,10 @@ export class Compiler {
 
       case 'deriv':
         return this.compileDeriv(node, params);
+      case 'lambda':
+      case 'compose':
+      case 'callExpr':
+        throw new CompileError('関数値そのものは数値として評価できません（引数をつけて呼び出してください）');
     }
     throw new CompileError('内部エラー: 未知のノード');
   }
@@ -1953,6 +1962,10 @@ export class Compiler {
           if (s === COMPLEX) return fromIvPair(() => [iv.UNKNOWN, iv.UNKNOWN]);
           return Array.from({ length: s }, () => () => iv.UNKNOWN);
         }
+      case 'lambda':
+      case 'compose':
+      case 'callExpr':
+        return [() => iv.UNKNOWN];
     }
     return [() => iv.UNKNOWN];
   }
@@ -2090,6 +2103,12 @@ function mapChildren(n: Node, f: (c: Node) => Node): Node {
       return { ...n, lo: f(n.lo), hi: f(n.hi), body: f(n.body) };
     case 'deriv':
       return { ...n, body: f(n.body), at: n.at ? f(n.at) : null, ...(n.order ? { order: f(n.order) } : {}) };
+    case 'lambda':
+      return { ...n, body: f(n.body) };
+    case 'compose':
+      return { ...n, f: f(n.f), g: f(n.g) };
+    case 'callExpr':
+      return { ...n, callee: f(n.callee), args: n.args.map(f) };
   }
 }
 

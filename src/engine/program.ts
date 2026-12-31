@@ -35,6 +35,7 @@ import {
   type GlslStyleExpr,
 } from './glsl';
 import { compileFast } from './jsgen';
+import { specializeHigherOrder } from './higherOrder';
 import { resolveStyle, type BlendMode, type RowStyle, type Style } from './style';
 import { definedWords, parseRowStatements, ParseError } from './parser';
 import { createExternalSampler, type ExternalSampler, type SamplerBuffer } from './samplers';
@@ -510,6 +511,7 @@ const RESERVED_3D = new Set([...RESERVED, 'z']);
 // 添字の引数として無効にする名前（x, y, z, t と数学定数）
 const SUB_RESERVED = new Set(['x', 'y', 'z', 't', ...Object.keys(CONSTANTS)]);
 let activeLimits: Required<ComputeLimits> = { ...DEFAULT_COMPUTE_LIMITS };
+let activeSpecializeExpr: ((n: Node, localNames?: Iterable<string>) => Node) | null = null;
 
 type ExprStatement = Extract<Statement, { kind: 'expr' }>;
 
@@ -580,6 +582,7 @@ export function buildProgram(sourceFiles: SourceFile[], activeName: string, opti
   program.words = [...words];
 
   const prevLimits = activeLimits;
+  const prevSpec = activeSpecializeExpr;
   activeLimits = sanitizeComputeLimits(options.limits);
   try {
   // 2. パース。各ファイルの imports をたどって、読み込むファイルの順番（優先度の低い順）を決める
@@ -802,6 +805,16 @@ export function buildProgram(sourceFiles: SourceFile[], activeName: string, opti
     }
   }
 
+  // 高階関数（関数を引数に取る関数）を呼び出しごとに単相化する（CPU / 区間演算 / GPU GLSL 共通対応）
+  const hofErrorRows = new Set<string>();
+  const hof = specializeHigherOrder(fns, vars, others, (rowId, err) => {
+    hofErrorRows.add(rowId);
+    if (active.rows.some((r) => r.id === rowId)) {
+      results.set(rowId, { status: 'error', message: errorMessage(err) });
+    }
+  });
+  activeSpecializeExpr = hof.specializeExpr;
+
   let zeroPowZero = NaN;
   if (zeroPowZeroNode) {
     const tmp = new Compiler(fns, vars, options.maxDepth ?? DEFAULT_MAX_DEPTH, program.tolerance, NaN);
@@ -878,8 +891,21 @@ export function buildProgram(sourceFiles: SourceFile[], activeName: string, opti
   // 定義そのものにエラーがないか確かめる（表示中のファイルの行だけ報告する）
   const isActiveRow = new Set(active.rows.map((r) => r.id));
   for (const def of fns.values()) {
+    if (hof.generatedKeys.has(def.key)) continue;
     const rowIds = [...(def.general ? [def.general.rowId] : []), ...def.cases.map((c) => c.rowId)];
     if (!rowIds.some((id) => isActiveRow.has(id))) continue;
+    if (hof.hofMasks.has(def.key) || hof.fnReturnKeys.has(def.key)) {
+      const mask = hof.hofMasks.get(def.key);
+      const sampleParams = def.general?.params.slice(def.subCount) ?? def.cases[0]?.params.slice(def.subCount) ?? [];
+      const sig = sampleParams.map((p, i) => (mask?.[i] ? `${p}` : p)).join(', ');
+      const kindLabel = hof.fnReturnKeys.has(def.key) && !mask?.some(Boolean) ? '関数返し' : '高階関数';
+      for (const id of rowIds) {
+        if (!results.has(id)) {
+          results.set(id, { status: 'definition', message: `${kindLabel} ${def.name}(${sig})` });
+        }
+      }
+      continue;
+    }
     try {
       // 引数がすべて数のときで試す。点を受け取る関数は、数では形が合わないことがあるが
       // それは呼び出す側で決まるので、ここでは形の誤り（ShapeError）は報告しない
@@ -928,7 +954,15 @@ export function buildProgram(sourceFiles: SourceFile[], activeName: string, opti
   const rowsById = new Map(active.rows.map((r) => [r.id, r]));
   const varRowDone = new Set<string>();
   for (const def of vars.values()) {
-    if (!isActiveRow.has(def.rowId)) continue;
+    if (!isActiveRow.has(def.rowId) || hofErrorRows.has(def.rowId)) continue;
+    // 関数値（h = g, h = \sin, h = f \circ g, h = x \mapsto ..., h = shift(g, 1)）は数値評価せず定義として扱う
+    if (hof.fnVarNames.has(def.name)) {
+      if (!varRowDone.has(def.rowId)) {
+        varRowDone.add(def.rowId);
+        results.set(def.rowId, { status: 'definition', message: `関数 ${def.name}` });
+      }
+      continue;
+    }
     try {
       const deps = compiler.dependencies(def.body);
       const compiled = compiler.compile(def.body, []);
@@ -971,6 +1005,7 @@ export function buildProgram(sourceFiles: SourceFile[], activeName: string, opti
 
   // 4. 描画する行を分類してコンパイルする
   for (const p of others) {
+    if (hofErrorRows.has(p.row.id)) continue;
     try {
       const fastFor = tryCompileParameterizedFor(p.stmt, p.row, compiler, program);
       if (fastFor) {
@@ -1044,6 +1079,7 @@ export function buildProgram(sourceFiles: SourceFile[], activeName: string, opti
   return program;
   } finally {
     activeLimits = prevLimits;
+    activeSpecializeExpr = prevSpec;
   }
 }
 
@@ -1440,6 +1476,18 @@ function collectDefinition(
   }
 
   if (stmt.ops.length !== 1) return false;
+  // 多段括弧の定義（例: shift(f, a)(x) = f(x - a)）を shift(f, a) = x \mapsto f(x - a) に脱糖する
+  let uncurriedLhs = stmt.items[0];
+  let uncurriedRhs = stmt.items[1];
+  while (uncurriedLhs.k === 'callExpr') {
+    const cArgs = uncurriedLhs.args;
+    if (!cArgs.every((a) => a.k === 'var')) break;
+    uncurriedRhs = { k: 'lambda', params: cArgs.map((a) => (a as { k: 'var'; name: string }).name), body: uncurriedRhs };
+    uncurriedLhs = uncurriedLhs.callee;
+  }
+  if (uncurriedLhs !== stmt.items[0]) {
+    stmt = { ...stmt, items: [uncurriedLhs, uncurriedRhs] };
+  }
   const rawLhs = stmt.items[0];
   const canDef =
     (rawLhs.k === 'var' && !reserved.has(rawLhs.name)) ||
@@ -1676,6 +1724,12 @@ function resolveSubscripts(n: Node, entries: SubEntry[]): Node {
       return { ...n, lo: r(n.lo), hi: r(n.hi), body: r(n.body) };
     case 'deriv':
       return { ...n, body: r(n.body), at: n.at ? r(n.at) : null, ...(n.order ? { order: r(n.order) } : {}) };
+    case 'lambda':
+      return { ...n, body: r(n.body) };
+    case 'compose':
+      return { ...n, f: r(n.f), g: r(n.g) };
+    case 'callExpr':
+      return { ...n, callee: r(n.callee), args: n.args.map(r) };
   }
 }
 
@@ -2545,6 +2599,7 @@ function compileStyleExprs(
     }
     let node = stmts[0].items[0];
     if (env && env.size > 0) node = substitute(node, env);
+    if (activeSpecializeExpr) node = activeSpecializeExpr(node, baseNames);
     const deps = c.dependencies(node, baseNames);
     if (deps.has('t')) program.animated = true;
     return { node, deps };

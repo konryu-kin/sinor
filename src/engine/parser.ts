@@ -461,6 +461,22 @@ class Parser {
   }
 
   private expr(): Node {
+    const left = this.addExpr();
+    if (this.isSym('mapsto')) {
+      const params: string[] = [];
+      if (left.k === 'var') params.push(left.name);
+      else if (left.k === 'tuple' && left.items.every((it) => it.k === 'var')) {
+        for (const it of left.items) params.push((it as { k: 'var'; name: string }).name);
+      } else {
+        throw new ParseError('\\mapsto の左辺は変数名（例: x や (x, y)）にしてください');
+      }
+      this.next();
+      return { k: 'lambda', params, body: this.expr() };
+    }
+    return left;
+  }
+
+  private addExpr(): Node {
     let left = this.term();
     while (this.isSym('+') || this.isSym('-')) {
       const op = (this.next() as { v: '+' | '-' }).v;
@@ -499,7 +515,17 @@ class Parser {
       this.next();
       return this.unary();
     }
-    return this.power();
+    return this.composeExpr();
+  }
+
+  // f \circ g（右結合。g を先に適用してから f を適用）
+  private composeExpr(): Node {
+    const left = this.power();
+    if (this.isSym('circ')) {
+      this.next();
+      return { k: 'compose', f: left, g: this.composeExpr() };
+    }
+    return left;
   }
 
   private power(): Node {
@@ -517,6 +543,18 @@ class Parser {
       if (this.isSym('!')) {
         this.next();
         node = { k: 'call', name: 'factorial', args: [node] };
+      } else if (
+        this.isSym('(') &&
+        (node.k === 'lambda' ||
+          node.k === 'compose' ||
+          node.k === 'callExpr' ||
+          (node.k === 'apply' && node.args !== null))
+      ) {
+        // shift(f, 1)(x)・(f \circ g)(x)・(x \mapsto x^2)(3) のような多段呼び出し
+        // （数値式だった場合はコンパイル時に暗黙の掛け算へ戻す）
+        this.next();
+        const args = this.argList(')');
+        node = { k: 'callExpr', callee: node, args };
       } else {
         return node;
       }
@@ -1199,6 +1237,18 @@ class Parser {
     if (this.isSym('(')) {
       this.next();
       args = this.argList(')');
+    } else if (
+      !base &&
+      !exponent &&
+      (this.isSym(',') ||
+        this.isSym(')') ||
+        this.isSym('circ') ||
+        this.isSym('mapsto') ||
+        this.peek().t === 'eof' ||
+        this.isKw())
+    ) {
+      // 高階関数の引数・合成・関数リストとして組み込み関数名をそのまま渡す（例: twice(\sin, x), \sin \circ \cos, for f = \sin, \cos）
+      return { k: 'var', name };
     } else {
       // 括弧なし: sin 2x → sin(2x)、sin x cos x → sin(x) cos(x)
       args = [this.bareOperand()];

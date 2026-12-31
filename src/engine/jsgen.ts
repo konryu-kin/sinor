@@ -443,6 +443,10 @@ class JsGenerator {
       case 'integral':
       case 'deriv':
         throw new JsUnsupported('積分・微分');
+      case 'lambda':
+      case 'compose':
+      case 'callExpr':
+        throw new JsUnsupported('未展開の関数値');
     }
     throw new JsUnsupported('未対応の式');
   }

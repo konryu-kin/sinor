@@ -94,6 +94,10 @@ export function foldConstants(node: Node): Node {
       return { ...node, lo: foldConstants(node.lo), hi: foldConstants(node.hi), body: foldConstants(node.body) };
     case 'deriv':
       return { ...node, body: foldConstants(node.body), at: node.at ? foldConstants(node.at) : null };
+    case 'lambda':
+    case 'compose':
+    case 'callExpr':
+      return node;
   }
 }
 
@@ -272,6 +276,10 @@ export function expandDerivs(node: Node, fns: Map<string, FnDef>, vars: Map<stri
       return { ...node, lo: expandDerivs(node.lo, fns, vars), hi: expandDerivs(node.hi, fns, vars), body: expandDerivs(node.body, fns, vars) };
     case 'integral':
       return { ...node, lo: expandDerivs(node.lo, fns, vars), hi: expandDerivs(node.hi, fns, vars), body: expandDerivs(node.body, fns, vars) };
+    case 'lambda':
+    case 'compose':
+    case 'callExpr':
+      return node;
     case 'deriv': {
       const body = expandDerivs(node.body, fns, vars);
       const at = node.at ? expandDerivs(node.at, fns, vars) : null;

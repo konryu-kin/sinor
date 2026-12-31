@@ -34,7 +34,13 @@ export type Node =
   // ∫_{lo}^{hi} body dv（数値積分）
   | { k: 'integral'; v: string; lo: Node; hi: Node; body: Node }
   // d/dv body（数値微分）。at があれば「v = at の位置での微分」で、v は body の中だけの変数。order があれば n 階微分
-  | { k: 'deriv'; v: string; body: Node; at: Node | null; order?: Node };
+  | { k: 'deriv'; v: string; body: Node; at: Node | null; order?: Node }
+  // 無名関数（x \mapsto x^2、(x, y) \mapsto ...）
+  | { k: 'lambda'; params: string[]; body: Node }
+  // 関数の合成（f \circ g）
+  | { k: 'compose'; f: Node; g: Node }
+  // 任意の式への関数適用（shift(f, 1)(x)、(f \circ g)(x)、(x \mapsto x^2)(3)）。関数でなければ暗黙の掛け算に戻す
+  | { k: 'callExpr'; callee: Node; args: Node[] };
 
 // for k = [1...5] の右辺
 export interface ListSpec {
@@ -118,6 +124,12 @@ export function children(n: Node): Node[] {
       out.push(n.body);
       return out;
     }
+    case 'lambda':
+      return [n.body];
+    case 'compose':
+      return [n.f, n.g];
+    case 'callExpr':
+      return [n.callee, ...n.args];
   }
 }
 
@@ -180,6 +192,12 @@ export function substitute(n: Node, map: Map<string, Node>, shadow: string[] = [
         ...(n.order ? { order: s(n.order) } : {}),
       };
     }
+    case 'lambda':
+      return { ...n, body: substitute(n.body, map, [...shadow, ...n.params]) };
+    case 'compose':
+      return { ...n, f: s(n.f), g: s(n.g) };
+    case 'callExpr':
+      return { ...n, callee: s(n.callee), args: n.args.map(s) };
   }
 }
 

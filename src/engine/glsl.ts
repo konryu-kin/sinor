@@ -704,6 +704,10 @@ ${body}
         return this.loopHelper(node, params);
       case 'deriv':
         return this.derivHelper(node, params);
+      case 'lambda':
+      case 'compose':
+      case 'callExpr':
+        throw new GlslUnsupported('未展開の関数値');
     }
     throw new GlslUnsupported('内部エラー: 未知のノード');
   }

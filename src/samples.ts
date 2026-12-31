@@ -123,10 +123,26 @@ const ITEMS: Item[] = [
   { expr: 'y=\\operatorname{sech}\\left(x\\right)' },
   { expr: '\\operatorname{atan}_{2}\\left(1,\\sqrt{3}\\right)' },
 
-  { folder: '13. 画面の UI と書き出し' },
-  { note: '【式リスト】左アイコンのクリックで表示切替、右クリックまたは長押しでスタイルパネル（色・太さ・不透明度・線/塗りの個別切替・合成モード）が開きます。式やフォルダーは Ctrl+C / Ctrl+X / Ctrl+V でスタイルごとコピー・移動できます。' },
-  { note: '【ファイルとプロジェクト】上部のバーから「新規」「書き出し（.sinor.json）」「読み込む」ができます（編集内容はブラウザに自動保存されます）。タブの ＋ から新しいファイルや組み込みファイル（サンプル・標準ライブラリ）を開けます。' },
-  { note: '【表示とメタ情報】グラフ左上の「表示」でグリッド・軸・目盛・背景色を切り替えられます。「メタ情報」では描画方式（GPU / CPU）、色モード（RGB / 印刷用の CMYK）、処理時間、編集履歴のタイムラプスを確認できます。' },
+  { folder: '13. 高階関数' },
+  { note: '関数を引数に取る・関数を返す（\\mapsto や多段括弧）・関数合成（\\circ）・関数リストの for がそのまま書けます。CPU・GPU・スタイル数式のすべてで動作します。' },
+  { expr: '\\operatorname{twice}\\left(f,x\\right)=f\\left(f\\left(x\\right)\\right)' },
+  { expr: 'y=\\operatorname{twice}\\left(\\sin,x\\right)' },
+  { expr: '\\operatorname{shift}\\left(f,a\\right)\\left(x\\right)=f\\left(x-a\\right)' },
+  { expr: 'y=\\operatorname{shift}\\left(\\cos,1\\right)\\left(x\\right)', hidden: true },
+  { expr: 'h=\\sin\\circ\\cos' },
+  { expr: 'y=h\\left(x\\right)', hidden: true },
+  { expr: '\\operatorname{integ}\\left(f,a,b\\right)=\\int_{a}^{b}f\\left(s\\right)\\differentialD s' },
+  { expr: '\\operatorname{integ}\\left(x\\mapsto x^{2},0,3\\right)' },
+  { note: '関数リストの for で複数関数をまとめて描画できます。' },
+  { expr: 'y=f\\left(x\\right)\\operatorname{for}f=\\sin,\\cos,\\tan', hidden: true },
+  { note: '添字つき再帰と組み合わせると、関数の反復適用も書けます。' },
+  { expr: '\\operatorname{iter}_{0}\\left(f,x\\right)=x\n\\operatorname{iter}_{n}\\left(f,x\\right)=\\operatorname{iter}_{n-1}\\left(f,f\\left(x\\right)\\right)' },
+  { expr: 'y=\\operatorname{iter}_{4}\\left(\\cos,x\\right)', hidden: true },
+
+  { folder: '14. 画面の UI と書き出し' },
+  { note: '【式リスト】左アイコンのクリックで表示切替、右クリックまたは長押しでスタイルパネル（色・太さ・不透明度・線/塗りの個別切替・合成モード）が開きます。スタイル数式欄では元の行の for / where 変数や座標が補完の優先候補に出ます。式やフォルダーは Ctrl+C / Ctrl+X / Ctrl+V でスタイルごとコピー・移動できます。' },
+  { note: '【ファイルとプロジェクト】上部のバーから「新規」「書き出し（.sinor.json）」「読み込む」ができます（編集内容はブラウザに自動保存されます）。タブの ＋ から新しいファイルや組み込みファイル（サンプル・標準ライブラリ）を開け、選択中タブの 2D / 3D バッジでモードを切り替えられます。' },
+  { note: '【表示・再生・メタ情報】グラフ左上の「表示」でグリッド・軸・目盛・背景色を切り替えられます。再生バー右端の上限欄には 2π や π/2 のような定数数式を入力できます。「メタ情報」では描画方式（GPU / CPU）、色モード（RGB / 印刷用の CMYK）、処理時間、計算上限の変更（非推奨）、編集履歴のタイムラプスを確認できます。' },
   { note: '【書き出し（画像・動画・タイムラプス）】下部のバーの「書き出し」またはメタ情報から、画面録画ではなく 1 コマずつ指定解像度で描いて保存します。画像（PNG / CMYK TIFF）・動画（音つき MP4 / GIF）・タイムラプスに対応し、出力前にファイルサイズの目安も確認できます。' },
 ];
 
@@ -250,7 +266,7 @@ const ITEMS_3D: Item[] = [
   { expr: 'x^{2}+y^{2}+z^{2}\\le1.2', style: { colorExpr: '\\left(0.95,0.55,0.25\\right)' } },
 
   { folder: '7. 時間 t と export（カメラ・光源・背景）' },
-  { note: '下の「export」欄に、あらかじめオフの状態で各変数を割り当ててあります。クリックでオンにするとカメラ・画角・光源・背景色が数式と連動します（右クリックで変数を編集）。' },
+  { note: '下の「export」欄に、あらかじめオフの状態で各変数を割り当ててあります。クリックでオンにするとカメラ・画角・光源・背景色が数式と連動します（右クリックで変数を編集。背景色は (r, g, b[, a]) / (h, s, v[, a]) を選択でき、第 4 成分で透過にも対応）。' },
   { expr: 'L=\\left(\\cos t,\\sin t,1.2\\right)' },
   { expr: 'C=\\left(12\\cos\\left(0.4t\\right),12\\sin\\left(0.4t\\right),5\\right)' },
   { expr: 'T=\\left(0,0,0\\right)' },
@@ -261,8 +277,8 @@ const ITEMS_3D: Item[] = [
 
   { folder: '8. 3D の操作と表示設定（コメントのみ）' },
   { note: '【視点操作】ドラッグで回転、Shift+ドラッグ（または右ドラッグ）でパン（平行移動）、ホイールで表示範囲ズーム、Alt+ホイールで透視投影の画角を調整できます。右上の 3D 軸ギズモはドラッグで回転、軸の丸をクリックでその向きに切り替えます（再クリックで反対側）。' },
-  { note: '【表示メニュー】グラフ右上の「表示」で、透視 / 平行投影、画角スライダー（10°〜120°）、範囲の制限、ボックス / 軸・目盛り / 曲面グリッドの表示、陰影（AO / シャドウ）を切り替えられます。' },
-  { note: '【export と書き出し】export がオンのままグラフを操作しようとすると、右下に「すべてオフ」ボタンが出ます。3D タブでも PNG / 透過 PNG / 連番 PNG / MP4 / GIF の書き出しに対応しています。' },
+  { note: '【表示メニュー】グラフ右上の「表示」で、透視 / 平行投影、画角スライダー（10°〜120°）、背景色（自動 / 白 / 黒、export 導線つき）、範囲の制限、ボックス / 軸・目盛り / 曲面グリッドの表示、陰影（AO / シャドウ）、背面を描画しない、レイマーチング・曲面解像度、操作中は軽量化する（押下中は維持・離すと復帰）を切り替えられます。「⟲ 原点に戻す」では表示設定を保ったまま向き・注視点・表示範囲だけを戻します。' },
+  { note: '【スタイル・書き出し】3D でも点形状（● / ○ / ■ / ✕）・線種（実線 / 破線 / 点線）・合成モードに対応しています。export がオンのままグラフを操作しようとすると、右下に「すべてオフ」ボタンが出ます。3D タブでも PNG / 透過 PNG / 連番 PNG / MP4 / GIF の書き出しに対応しています。' },
 ];
 
 const SAMPLE_3D_EXPORTS: ExportBinding[] = [
