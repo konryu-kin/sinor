@@ -1,7 +1,7 @@
 // 1行目の前に置く import バー。定義・別タブ出力・メディア（画像/音声/動画）をチップで管理できる。
 
 import { useEffect, useRef, useState } from 'react';
-import type { TabView2D, TabView3D } from '../engine/program';
+import type { LiveInputKind, TabView2D, TabView3D } from '../engine/program';
 import type { SamplerBuffer } from '../engine/samplers';
 import type { DecodedMediaEntry, MediaAsset } from '../media';
 
@@ -9,6 +9,8 @@ interface Props {
   imports: string[];
   // 出力を関数 tab(x, y) として読み込むファイル名
   renderImports?: string[];
+  // 有効な因果的入力信号（例: ['pointer']）
+  liveInputs?: LiveInputKind[];
   // プロジェクトに追加されたメディア（画像・音声・動画）
   media?: MediaAsset[];
   // プレビュー描画用のデコード済みバッファ
@@ -25,6 +27,8 @@ interface Props {
   onRemove: (name: string) => void;
   onAddRender?: (name: string) => void;
   onRemoveRender?: (name: string) => void;
+  onAddLiveInput?: (kind: LiveInputKind) => void;
+  onRemoveLiveInput?: (kind: LiveInputKind) => void;
   onAddMedia?: (file: File) => void;
   onRemoveMedia?: (id: string) => void;
   onRenameMedia?: (id: string) => void;
@@ -36,7 +40,7 @@ function mediaSig(m: MediaAsset): string {
   return `${m.name}(t) / ${m.name}Spec(t,f)`;
 }
 
-function ChipIcon({ kind }: { kind: 'def' | 'render' | 'image' | 'audio' | 'video' }) {
+function ChipIcon({ kind }: { kind: 'def' | 'render' | 'image' | 'audio' | 'video' | 'live' }) {
   switch (kind) {
     case 'def':
       return (
@@ -71,6 +75,12 @@ function ChipIcon({ kind }: { kind: 'def' | 'render' | 'image' | 'audio' | 'vide
         <svg className="import-chip-icon" width="12" height="12" viewBox="0 0 14 14" aria-hidden="true">
           <rect x="1.8" y="2.6" width="10.4" height="8.8" rx="1.5" fill="none" stroke="currentColor" strokeWidth="1.25" />
           <path d="M5.7 5 L9.3 7 L5.7 9 Z" fill="currentColor" />
+        </svg>
+      );
+    case 'live':
+      return (
+        <svg className="import-chip-icon" width="12" height="12" viewBox="0 0 14 14" aria-hidden="true">
+          <path d="M3.2 2.2 L10.8 7.1 L7.4 7.8 L9.1 11.4 L7.7 12.1 L6 8.5 L3.6 10.6 Z" fill="none" stroke="currentColor" strokeWidth="1.2" strokeLinejoin="round" />
         </svg>
       );
   }
@@ -187,8 +197,10 @@ export function ImportBar(p: Props) {
 
   const renderImports = p.renderImports ?? [];
   const renderCandidates = p.renderCandidates ?? [];
+  const liveInputs = p.liveInputs ?? [];
   const media = p.media ?? [];
-  const hasAny = p.imports.length > 0 || renderImports.length > 0 || media.length > 0;
+  const hasAny = p.imports.length > 0 || renderImports.length > 0 || liveInputs.length > 0 || media.length > 0;
+  const canAddPointer = !!p.onAddLiveInput && !liveInputs.includes('pointer');
   const entryById = new Map((p.mediaEntries ?? []).map((e) => [e.id, e.buffer]));
 
   return (
@@ -236,6 +248,25 @@ export function ImportBar(p: Props) {
             </span>
           );
         })}
+        {liveInputs.map((kind) => (
+          <span
+            key={`live:${kind}`}
+            className="import-chip"
+            title="ポインター入力 — pointer(t), pressed(t), clickCount(t), clickTime(n), clickPos(n) が数式で使えます"
+          >
+            <ChipIcon kind="live" />
+            <span>pointer(t)</span>
+            {!p.readOnly && p.onRemoveLiveInput && (
+              <button
+                className="import-chip-del"
+                aria-label="ポインター入力を外す"
+                onClick={() => p.onRemoveLiveInput!(kind)}
+              >
+                ×
+              </button>
+            )}
+          </span>
+        ))}
         {media.map((m) => (
           <span
             key={`media:${m.id}`}
@@ -340,6 +371,20 @@ export function ImportBar(p: Props) {
                     ))}
                   </>
                 )}
+                {canAddPointer && (
+                  <>
+                    <div className="import-menu-head">入力信号</div>
+                    <button
+                      role="menuitem"
+                      onClick={() => {
+                        setOpen(false);
+                        p.onAddLiveInput!('pointer');
+                      }}
+                    >
+                      ポインター入力（pointer）
+                    </button>
+                  </>
+                )}
                 {p.onAddMedia && (
                   <>
                     <div className="import-menu-head">メディアを関数として追加</div>
@@ -354,7 +399,7 @@ export function ImportBar(p: Props) {
                     </button>
                   </>
                 )}
-                {p.candidates.length === 0 && renderCandidates.length === 0 && !p.onAddMedia && (
+                {p.candidates.length === 0 && renderCandidates.length === 0 && !canAddPointer && !p.onAddMedia && (
                   <div className="import-empty">追加できる項目がありません</div>
                 )}
               </div>
@@ -423,6 +468,23 @@ export function ImportBar(p: Props) {
             </div>
           );
         })}
+        {liveInputs.map((kind) => (
+          <div key={`p-live:${kind}`} className="import-preview-row">
+            <div className="import-thumb-slot">
+              <div className="import-thumb-icon">
+                <ChipIcon kind="live" />
+              </div>
+            </div>
+            <div className="import-preview-info">
+              <div className="import-preview-title">
+                <code>pointer(t)</code>, <code>pressed(t)</code>, <code>clickCount(t)</code>, <code>clickTime(n)</code>, <code>clickPos(n)</code>
+              </div>
+              <div className="import-preview-sub">
+                因果的ポインター入力信号（マウス・タッチ・ペン共通。再生中は入力モードになり、未来時刻は NaN）
+              </div>
+            </div>
+          </div>
+        ))}
         {media.map((m) => {
           const buf =
             m.kind === 'audio' ? entryById.get(`media:${m.id}:wave`) : entryById.get(`media:${m.id}`);

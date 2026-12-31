@@ -1,4 +1,4 @@
-// photon3D の幾何: カメラの行列、陽関数・媒介変数曲面、空間曲線の点。
+// sinor3D の幾何: カメラの行列、陽関数・媒介変数曲面、空間曲線の点。
 // 画面に描く座標（シーンの座標）は、数学の座標を表示範囲 range で割ったもの。表示する箱は [-1, 1]³ になる。
 
 import type { Evaluator } from '../engine/program';
@@ -24,6 +24,16 @@ export interface View3D {
   // 陰関数・立体の環境遮蔽 (AO) とソフトシャドウ
   ao?: boolean;
   shadows?: boolean;
+  // 陽関数・媒介変数曲面の背面カリング（既定 false = 両面描画）
+  cullBack?: boolean;
+  // 陰関数・ボリュームのレイマーチングステップ倍率（既定 1）
+  rayQuality?: number;
+  // 陽関数曲面の格子分割数（既定 120）
+  surfaceRes?: number;
+  // ドラッグ・ズーム中に品質を一時的に落とすか（既定 true）
+  adaptiveQuality?: boolean;
+  // 3D グラフの背景色モード（auto は OS テーマに従う）
+  bgMode?: 'auto' | 'light' | 'dark';
 }
 
 // export 欄で数式から上書きされるカメラ・環境パラメータ（数学座標・ラジアン・RGB 0..1）
@@ -33,7 +43,7 @@ export interface CameraOverride {
   fov?: number;
   range?: number;
   lightDir?: Vec3;
-  bgColor?: [number, number, number];
+  bgColor?: [number, number, number] | [number, number, number, number];
 }
 
 export const DEFAULT_VIEW_3D: View3D = {
@@ -48,7 +58,22 @@ export const DEFAULT_VIEW_3D: View3D = {
   showGrid: true,
   ao: true,
   shadows: false,
+  cullBack: false,
+  rayQuality: 1,
+  surfaceRes: 120,
+  adaptiveQuality: true,
 };
+
+// 表示・陰影・品質・背景色・投影・画角の設定は保ったまま、向き・表示範囲・注視点だけ初期値に戻す
+export function resetView3DPose(v: View3D): View3D {
+  return {
+    ...v,
+    yaw: DEFAULT_VIEW_3D.yaw,
+    pitch: DEFAULT_VIEW_3D.pitch,
+    range: DEFAULT_VIEW_3D.range,
+    target: [0, 0, 0],
+  };
+}
 
 // カメラの距離（シーンの座標）と、短い方の辺の視野角。箱（対角の半分 √3）がどの向きでも収まる大きさ
 const CAMERA_DIST = 6.4;
@@ -80,6 +105,11 @@ export function sanitizeView3D(raw: unknown): View3D {
     showGrid: v.showGrid !== false,
     ao: v.ao !== false,
     shadows: Boolean(v.shadows),
+    cullBack: Boolean(v.cullBack),
+    rayQuality: ok(v.rayQuality) ? Math.min(2, Math.max(0.25, v.rayQuality)) : DEFAULT_VIEW_3D.rayQuality,
+    surfaceRes: ok(v.surfaceRes) ? Math.round(Math.min(320, Math.max(24, v.surfaceRes))) : DEFAULT_VIEW_3D.surfaceRes,
+    adaptiveQuality: v.adaptiveQuality !== false,
+    ...(v.bgMode === 'light' || v.bgMode === 'dark' ? { bgMode: v.bgMode } : {}),
   };
 }
 
@@ -167,7 +197,7 @@ export function multiply(a: Mat4, b: Mat4): Mat4 {
 }
 
 // 4×4 列優先行列の逆行列（GPU レイマーチングのレイ生成に使う）
-export function invert4(m: Mat4): Mat4 {
+export function invert4(m: ArrayLike<number>): Mat4 {
   const out = new Float32Array(16);
   const a00 = m[0], a01 = m[1], a02 = m[2], a03 = m[3];
   const a10 = m[4], a11 = m[5], a12 = m[6], a13 = m[7];
@@ -218,10 +248,68 @@ function upOf(view: View3D, override?: CameraOverride): Vec3 | undefined {
   return [-sp * Math.cos(view.yaw), -sp * Math.sin(view.yaw), Math.cos(view.pitch)];
 }
 
+function perspective64(aspect: number, fov = DEFAULT_FOV, near = 0.05, far = 200): number[] {
+  const clampedFov = Math.max(0.05, Math.min(Math.PI - 0.05, fov));
+  const f = Math.min(1, aspect) / Math.tan(clampedFov / 2);
+  const m = new Array<number>(16).fill(0);
+  m[0] = f / aspect;
+  m[5] = f;
+  m[10] = (far + near) / (near - far);
+  m[11] = -1;
+  m[14] = (2 * far * near) / (near - far);
+  return m;
+}
+
+function orthographic64(aspect: number, halfH = 1.95, near = -100, far = 100): number[] {
+  const hh = aspect < 1 ? halfH / Math.max(0.1, aspect) : halfH;
+  const hw = hh * aspect;
+  const m = new Array<number>(16).fill(0);
+  m[0] = 1 / hw;
+  m[5] = 1 / hh;
+  m[10] = -2 / (far - near);
+  m[14] = -(far + near) / (far - near);
+  m[15] = 1;
+  return m;
+}
+
+function multiply64(a: ArrayLike<number>, b: ArrayLike<number>): number[] {
+  const m = new Array<number>(16).fill(0);
+  for (let c = 0; c < 4; c++) {
+    for (let r = 0; r < 4; r++) {
+      let s = 0;
+      for (let k = 0; k < 4; k++) s += a[k * 4 + r] * b[c * 4 + k];
+      m[c * 4 + r] = s;
+    }
+  }
+  return m;
+}
+
+// 大拡大・遠距離パン時の float32 桁落ちを防ぐため、float64 でカメラ相対行列を組み立てる
+export function viewProjection64(view: View3D, aspect: number, override?: CameraOverride): number[] {
+  const proj = view.ortho ? orthographic64(aspect) : perspective64(aspect, override?.fov ?? view.fov ?? DEFAULT_FOV);
+  const tgt = targetOf(view, override);
+  const eye = eyeOf(view, override);
+  const relEye: Vec3 = [eye[0] - tgt[0], eye[1] - tgt[1], eye[2] - tgt[2]];
+  const f = normalize(sub([0, 0, 0], relEye));
+  const upRef: Vec3 = upOf(view, override) ?? (Math.abs(f[2]) > 0.999 ? [0, 1, 0] : [0, 0, 1]);
+  const s = normalize(cross(f, upRef));
+  const u = cross(s, f);
+  // 回転行列は原点相対、平行移動だけ float64 で target 分を差し引く
+  const tx = -(s[0] * relEye[0] + s[1] * relEye[1] + s[2] * relEye[2]) - (s[0] * tgt[0] + s[1] * tgt[1] + s[2] * tgt[2]);
+  const ty = -(u[0] * relEye[0] + u[1] * relEye[1] + u[2] * relEye[2]) - (u[0] * tgt[0] + u[1] * tgt[1] + u[2] * tgt[2]);
+  const tz = f[0] * relEye[0] + f[1] * relEye[1] + f[2] * relEye[2] + (f[0] * tgt[0] + f[1] * tgt[1] + f[2] * tgt[2]);
+  const viewMat = [
+    s[0], u[0], -f[0], 0,
+    s[1], u[1], -f[1], 0,
+    s[2], u[2], -f[2], 0,
+    tx, ty, tz, 1,
+  ];
+  return multiply64(proj, viewMat);
+}
+
 // 視点と投影をまとめた行列
 export function viewProjection(view: View3D, aspect: number, override?: CameraOverride): Mat4 {
-  const proj = view.ortho ? orthographic(aspect) : perspective(aspect, override?.fov ?? view.fov ?? DEFAULT_FOV);
-  return multiply(proj, lookAt(eyeOf(view, override), targetOf(view, override), upOf(view, override)));
+  return new Float32Array(viewProjection64(view, aspect, override));
 }
 
 // カメラの右方向・上方向ベクトル（パン操作用）
@@ -299,41 +387,56 @@ export function surfaceMesh(
         positions[k] = u;
         positions[k + 1] = v;
         positions[k + 2] = w;
-        const nv = normalize([-du, -dv, 1]);
-        normals[k] = nv[0];
-        normals[k + 1] = nv[1];
-        normals[k + 2] = nv[2];
+        const len = Math.hypot(-du, -dv, 1) || 1;
+        normals[k] = -du / len;
+        normals[k + 1] = -dv / len;
+        normals[k + 2] = 1 / len;
       } else if (axis === 'x') {
         positions[k] = w;
         positions[k + 1] = u;
         positions[k + 2] = v;
-        const nv = normalize([1, -du, -dv]);
-        normals[k] = nv[0];
-        normals[k + 1] = nv[1];
-        normals[k + 2] = nv[2];
+        const len = Math.hypot(1, -du, -dv) || 1;
+        normals[k] = 1 / len;
+        normals[k + 1] = -du / len;
+        normals[k + 2] = -dv / len;
       } else {
         positions[k] = u;
         positions[k + 1] = w;
         positions[k + 2] = v;
-        const nv = normalize([-du, 1, -dv]);
-        normals[k] = nv[0];
-        normals[k + 1] = nv[1];
-        normals[k + 2] = nv[2];
+        const len = Math.hypot(-du, 1, -dv) || 1;
+        normals[k] = -du / len;
+        normals[k + 1] = 1 / len;
+        normals[k + 2] = -dv / len;
       }
     }
   }
-  const idx: number[] = [];
+  const indices = new Uint32Array(n * n * 6);
+  let ptr = 0;
   for (let j = 0; j < n; j++) {
     for (let i = 0; i < n; i++) {
       const a = j * m + i;
       const b = a + 1;
       const c = a + m;
       const d = c + 1;
-      if ([a, b, c, d].some((q) => Number.isNaN(val[q]))) continue;
-      idx.push(a, b, d, a, d, c);
+      if (Number.isNaN(val[a]) || Number.isNaN(val[b]) || Number.isNaN(val[c]) || Number.isNaN(val[d])) continue;
+      if (axis === 'y') {
+        indices[ptr++] = a;
+        indices[ptr++] = d;
+        indices[ptr++] = b;
+        indices[ptr++] = a;
+        indices[ptr++] = c;
+        indices[ptr++] = d;
+      } else {
+        indices[ptr++] = a;
+        indices[ptr++] = b;
+        indices[ptr++] = d;
+        indices[ptr++] = a;
+        indices[ptr++] = d;
+        indices[ptr++] = c;
+      }
     }
   }
-  return { positions, normals, indices: new Uint32Array(idx) };
+  return { positions, normals, indices: indices.subarray(0, ptr) };
 }
 
 // 2 変数の媒介変数曲面 (u, v) -> (x, y, z) を nu × nv の格子でメッシュにする
@@ -411,7 +514,8 @@ export function parametricSurfaceMesh(
     }
   }
 
-  const indices: number[] = [];
+  const indices = new Uint32Array(nu * nv * 6);
+  let ptr = 0;
   for (let i = 0; i < nu; i++) {
     for (let j = 0; j < nv; j++) {
       const a = i * mv + j;
@@ -419,11 +523,16 @@ export function parametricSurfaceMesh(
       const c = i * mv + (j + 1);
       const d = (i + 1) * mv + (j + 1);
       if (valid[a] && valid[b] && valid[c] && valid[d]) {
-        indices.push(a, b, d, a, d, c);
+        indices[ptr++] = a;
+        indices[ptr++] = b;
+        indices[ptr++] = d;
+        indices[ptr++] = a;
+        indices[ptr++] = d;
+        indices[ptr++] = c;
       }
     }
   }
-  return { positions, normals, indices: new Uint32Array(indices) };
+  return { positions, normals, indices: indices.subarray(0, ptr) };
 }
 
 function slope(prev: number, cur: number, next: number, h: number): number {

@@ -11,7 +11,7 @@ function cval(...latex: string[]): ComplexValue {
   const r = result(...latex);
   if (r.status !== 'value') throw new Error(JSON.stringify(r));
   const v = r.values[0];
-  if (typeof v !== 'object' || Array.isArray(v)) throw new Error('複素数ではありません: ' + JSON.stringify(v));
+  if (typeof v !== 'object' || Array.isArray(v) || 'rows' in v) throw new Error('複素数ではありません: ' + JSON.stringify(v));
   return v;
 }
 function rval(...latex: string[]): number {
@@ -139,7 +139,7 @@ describe('複素数の不等式と GPU', () => {
       '\\begin{cases}1&\\left|z_{50}\\left(x+iy\\right)\\right|\\le2\\\\0&\\operatorname{otherwise}\\end{cases}',
     );
     expect(m.shaderError).toBeNull();
-    expect(m.shader).toMatch(/vec2 f\d+\(float x, float y/);
+    expect(m.shader).toMatch(/vec2 p_f\d+\(float x, float y/);
   });
 });
 

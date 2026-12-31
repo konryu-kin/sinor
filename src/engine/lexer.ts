@@ -48,6 +48,10 @@ const CMD_TO_SYM: Record<string, string> = {
   rfloor: 'rfloor',
   lceil: 'lceil',
   rceil: 'rceil',
+  mapsto: 'mapsto',
+  longmapsto: 'mapsto',
+  circ: 'circ',
+  top: 'top',
 };
 
 // 読み飛ばすだけのコマンド（空白や大きさ指定）
@@ -313,6 +317,21 @@ export function tokenize(raw: string): Token[] {
     }
     if (c === '÷') {
       push({ t: 'sym', v: '/' });
+      i++;
+      continue;
+    }
+    if (c === '↦') {
+      push({ t: 'sym', v: 'mapsto' });
+      i++;
+      continue;
+    }
+    if (c === '∘') {
+      push({ t: 'sym', v: 'circ' });
+      i++;
+      continue;
+    }
+    if (c === '⊤') {
+      push({ t: 'sym', v: 'top' });
       i++;
       continue;
     }

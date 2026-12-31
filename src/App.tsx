@@ -13,11 +13,12 @@ import { StatusBar } from './components/StatusBar';
 import { Splitter } from './components/Splitter';
 import { Timelapse } from './components/Timelapse';
 import { ToneEngine } from './engine/audio';
-import { DEFAULT_VIEW_3D, type View3D } from './space/geometry';
+import { DEFAULT_VIEW_3D, resetView3DPose, type View3D } from './space/geometry';
 import { SpaceCanvas } from './space/SpaceCanvas';
 import { evalCameraOverride } from './space/scene';
 import { clock, DEFAULT_MAX_DEPTH } from './engine/compiler';
-import { buildProgram, folderOf, hsvToRgbTuple, PRELUDE, rgbTupleToHex, type ExportBinding, type ExportTarget, type Row, type SourceFile } from './engine/program';
+import { LiveInputTape } from './engine/liveInput';
+import { buildProgram, folderOf, hsvToRgbTuple, PRELUDE, rgbTupleToHex, type ComputeLimits, type ExportBinding, type ExportTarget, type LiveInputKind, type Row, type SourceFile } from './engine/program';
 import { DEFAULT_VIEW, type RenderStats, type View } from './engine/renderer';
 import { DEFAULT_GRAPH_STYLE, type GraphStyle, type RowStyle } from './engine/style';
 import type { SnapshotFn } from './renderProtocol';
@@ -76,6 +77,8 @@ export function App() {
   const [ms3d, setMs3d] = useState<number | null>(null);
   // export がオンの状態でキャンバスを操作しようとしたときにグラフ右下へ出す案内
   const [exportLockHint, setExportLockHint] = useState(false);
+  const [exportFocus, setExportFocus] = useState<{ target: ExportTarget; seq: number } | null>(null);
+  const exportFocusSeq = useRef(0);
   const exportHintTimer = useRef<number | null>(null);
   const [history, setHistory] = useState<Snapshot[]>(initial.history);
   const [graph, setGraph] = useState<GraphStyle>(initial.graph);
@@ -85,9 +88,20 @@ export function App() {
   const [tolExp, setTolExp] = useState<number | null>(null);
   const tolerance = tolExp === null ? 0 : Math.pow(10, tolExp);
   const [playing, setPlaying] = useState(false);
+  const playingRef = useRef(playing);
+  playingRef.current = playing;
   const [t, setT] = useState(0);
+  // FRP（因果的入力信号）の録画テープと操作モード
+  const liveTapeRef = useRef<LiveInputTape | null>(null);
+  liveTapeRef.current ??= new LiveInputTape();
+  const [liveVersion, setLiveVersion] = useState(0);
+  const [liveResetSeq, setLiveResetSeq] = useState(0);
+  const [inputMode, setInputMode] = useState<'camera' | 'input'>('camera');
   const [tMax, setTMax] = useState(initial.tMax);
+  const [tMaxExpr, setTMaxExpr] = useState<string | undefined>(initial.tMaxExpr);
   const [tEnd, setTEnd] = useState<TimeEndMode>(initial.tEnd);
+  const [limits, setLimits] = useState<ComputeLimits>(() => initial.limits ?? {});
+  const [curveSteps, setCurveSteps] = useState<number>(() => initial.curveSteps ?? 1500);
   const [media, setMedia] = useState<MediaAsset[]>(() => initial.media ?? []);
   const [mediaEntries, setMediaEntries] = useState<DecodedMediaEntry[]>([]);
   const [loadingMediaIds, setLoadingMediaIds] = useState<Set<string>>(
@@ -252,10 +266,38 @@ export function App() {
   const shownView = snap?.view ?? view;
   const shownRows = shownFiles.find((f) => f.name === shownActive)?.rows ?? [];
 
+  const hasCustomLimits = Object.keys(limits).length > 0;
+  // アクティブタブ自身の view / view3d 保存だけで program が再コンパイル（ODE キャッシュ破棄等）されないようにする
+  // （別タブの view / view3d は出力インポートで参照するためそのまま比較する）
+  const prevProgramFilesRef = useRef<SourceFile[] | null>(null);
+  const programFiles = useMemo(() => {
+    const prev = prevProgramFilesRef.current;
+    if (
+      prev &&
+      prev.length === shownFiles.length &&
+      prev.every((pf, i) => {
+        const nf = shownFiles[i];
+        if (pf === nf) return true;
+        if (pf.name !== shownActive || nf.name !== shownActive) return false;
+        return (
+          pf.rows === nf.rows &&
+          pf.imports === nf.imports &&
+          pf.renderImports === nf.renderImports &&
+          pf.liveInputs === nf.liveInputs &&
+          pf.exports === nf.exports &&
+          pf.dim === nf.dim
+        );
+      })
+    ) {
+      return prev;
+    }
+    prevProgramFilesRef.current = shownFiles;
+    return shownFiles;
+  }, [shownFiles, shownActive]);
   // 式の元データ。描画用の Web Worker にも同じものを送って、Worker 側でもプログラムを組み立てる
   const source = useMemo(
-    () => ({ files: shownFiles, active: shownActive, options: { maxDepth, tolerance, space: activeFile.dim === '3d' } }),
-    [shownFiles, shownActive, maxDepth, tolerance, activeFile.dim],
+    () => ({ files: programFiles, active: shownActive, options: { maxDepth, tolerance, space: activeFile.dim === '3d', ...(hasCustomLimits ? { limits } : {}) } }),
+    [programFiles, shownActive, maxDepth, tolerance, activeFile.dim, hasCustomLimits, limits],
   );
   const mediaSamplers = useMemo(() => (mediaEntries.length > 0 ? entriesToSamplers(mediaEntries) : undefined), [mediaEntries]);
   const pendingMedia = useMemo(() => {
@@ -269,11 +311,12 @@ export function App() {
     return names.size > 0 ? names : undefined;
   }, [media, loadingMediaIds]);
   const program = useMemo(
-    () => buildProgram(source.files, source.active, { ...source.options, samplers: mediaSamplers, pendingMedia }),
-    [source, mediaSamplers, pendingMedia],
+    () => buildProgram(source.files, source.active, { ...source.options, samplers: mediaSamplers, pendingMedia, liveInputTape: liveTapeRef.current! }),
+    [source, mediaSamplers, pendingMedia, liveResetSeq],
   );
   const programRef = useRef(program);
   programRef.current = program;
+  const activeInputMode: 'camera' | 'input' = program.usesLiveInput ? inputMode : 'camera';
 
   // 2D の export 欄（viewCenter / viewScale）が有効なときは表示範囲を上書きする
   const effectiveView = useMemo(() => {
@@ -308,11 +351,11 @@ export function App() {
   // 少し間をおいて自動保存
   useEffect(() => {
     const id = setTimeout(
-      () => saveProject({ format: 'photon', version: 2, name, files, active, view, history, graph, tMax, tEnd, ...(media.length > 0 ? { media } : {}) }),
+      () => saveProject({ format: 'sinor', version: 2, name, files, active, view, history, graph, tMax, ...(tMaxExpr ? { tMaxExpr } : {}), tEnd, ...(media.length > 0 ? { media } : {}), ...(hasCustomLimits ? { limits } : {}), ...(curveSteps !== 1500 ? { curveSteps } : {}) }),
       300,
     );
     return () => clearTimeout(id);
-  }, [name, files, active, view, history, graph, tMax, tEnd, media]);
+  }, [name, files, active, view, history, graph, tMax, tMaxExpr, tEnd, media, hasCustomLimits, limits, curveSteps]);
 
   // 視点移動が落ち着いたら現在のタブに視点を保存（出力インポート時にタブ固有の視点で固定描画するため）
   useEffect(() => {
@@ -351,7 +394,7 @@ export function App() {
 
   // タブの題名にもプロジェクトの名前を出す
   useEffect(() => {
-    document.title = name ? `${name} — photon` : 'photon';
+    document.title = name ? `${name} — sinor` : 'sinor';
   }, [name]);
 
   // 元に戻す / やり直し: 式・ファイル・グラフの設定が変わるたびに履歴に積む
@@ -406,6 +449,9 @@ export function App() {
         if (endMode === 'loop') {
           tt = max > 0 ? tt % max : 0;
         } else if (endMode === 'stop') {
+          if (programRef.current.usesLiveInput && liveTapeRef.current!.advanceTo(max)) {
+            setLiveVersion(liveTapeRef.current!.version);
+          }
           tRef.current = max;
           clock.t = max;
           setT(max);
@@ -415,7 +461,11 @@ export function App() {
         } else {
           tMaxRef.current = tt;
           setTMax(tt);
+          setTMaxExpr(undefined);
         }
+      }
+      if (programRef.current.usesLiveInput && liveTapeRef.current!.advanceTo(tt)) {
+        setLiveVersion(liveTapeRef.current!.version);
       }
       tRef.current = tt;
       clock.t = tt;
@@ -438,6 +488,12 @@ export function App() {
         clock.t = 0;
         setT(0);
       }
+      if (programRef.current.usesLiveInput) {
+        setInputMode('input');
+        if (liveTapeRef.current!.advanceTo(tRef.current)) {
+          setLiveVersion(liveTapeRef.current!.version);
+        }
+      }
       await audio.current!.start();
       setPlaying(true);
     }
@@ -446,25 +502,58 @@ export function App() {
   const setTime = useCallback((v: number) => {
     if (!Number.isFinite(v)) return;
     const clamped = Math.max(0, v);
-    if (clamped > tMaxRef.current) {
+    const eps = Math.max(1e-12, tMaxRef.current * 1e-12);
+    if (clamped > tMaxRef.current + eps) {
       tMaxRef.current = clamped;
       setTMax(clamped);
+      setTMaxExpr(undefined);
+    } else if (clamped > tMaxRef.current) {
+      tRef.current = tMaxRef.current;
+      clock.t = tMaxRef.current;
+      setT(tMaxRef.current);
+      return;
     }
     tRef.current = clamped;
     clock.t = clamped;
     setT(clamped);
   }, []);
-  const setTimeMax = useCallback((v: number) => {
+  const setTimeMax = useCallback((v: number, expr?: string) => {
     if (!Number.isFinite(v) || v <= 0) return;
     tMaxRef.current = v;
     setTMax(v);
+    setTMaxExpr(expr);
     if (tEndRef.current !== 'continue' && tRef.current > v) {
       tRef.current = v;
       clock.t = v;
       setT(v);
     }
   }, []);
-  const resetTime = () => setTime(0);
+  const resetLiveTape = useCallback(() => {
+    liveTapeRef.current!.reset();
+    setLiveVersion(liveTapeRef.current!.version);
+    setLiveResetSeq((n) => n + 1);
+  }, []);
+
+  const handleLivePointer = useCallback((ev: { kind: 'down' | 'move' | 'up'; x: number; y: number; down: boolean }) => {
+    const tape = liveTapeRef.current!;
+    const recording = playingRef.current;
+    const tt = tRef.current;
+    const changed =
+      ev.kind === 'down'
+        ? tape.recordClick(tt, ev.x, ev.y, recording)
+        : tape.recordPointer(tt, ev.x, ev.y, ev.down, recording);
+    // 再生中の pointermove は毎フレームの tick（rAF）にまとめて同期し、再描画スパムを防ぐ
+    if (changed && (ev.kind === 'down' || ev.kind === 'up' || !recording)) {
+      setLiveVersion(tape.version);
+    }
+  }, []);
+
+  const resetTime = () => {
+    setTime(0);
+    if (programRef.current.usesLiveInput || liveTapeRef.current!.tRec > -Infinity) {
+      resetLiveTape();
+    }
+  };
 
   // キーボード: Space で再生 / 停止、← → で t を動かす（Shift で 10 倍）、Home で 0 に戻す。
   // 数式や入力欄を編集中のときは何もしない
@@ -648,7 +737,7 @@ export function App() {
   clipboardOpsRef.current = { copyRow, cutRow, pastePayload };
 
   // 何も選択していない状態の Ctrl+C / Ctrl+X でフォーカス中の行（またはフォルダー全体）をコピー／切り取り、
-  // Ctrl+V でコピーした photon 行・フォルダーを貼り付け（通常のテキスト選択コピー・貼り付けは邪魔しない）
+  // Ctrl+V でコピーした sinor 行・フォルダーを貼り付け（通常のテキスト選択コピー・貼り付けは邪魔しない）
   useEffect(() => {
     const canCopyFocusedRow = (): boolean => {
       if (!focusIdRef.current) return false;
@@ -769,7 +858,7 @@ export function App() {
     setActive(name);
   };
 
-  // photon で使える式をまとめたサンプルのファイルを足して開く（今のファイルはそのまま）
+  // sinor で使える式をまとめたサンプルのファイルを足して開く（今のファイルはそのまま）
   const addSamples = () => {
     let name = 'samples';
     for (let k = 2; files.some((f) => f.name === name); k++) name = `samples${k}`;
@@ -888,6 +977,27 @@ export function App() {
         if (f.name !== activeFile.name || !f.renderImports) return f;
         const next = f.renderImports.filter((imp) => imp !== target);
         return { ...f, renderImports: next.length > 0 ? next : undefined };
+      }),
+    );
+  };
+
+  const addLiveInput = (kind: LiveInputKind) => {
+    setFiles((fs) =>
+      fs.map((f) => {
+        if (f.name !== activeFile.name) return f;
+        const cur = f.liveInputs ?? [];
+        if (cur.includes(kind)) return f;
+        return { ...f, liveInputs: [...cur, kind] };
+      }),
+    );
+  };
+
+  const removeLiveInput = (kind: LiveInputKind) => {
+    setFiles((fs) =>
+      fs.map((f) => {
+        if (f.name !== activeFile.name || !f.liveInputs) return f;
+        const next = f.liveInputs.filter((k) => k !== kind);
+        return { ...f, liveInputs: next.length > 0 ? next : undefined };
       }),
     );
   };
@@ -1042,7 +1152,7 @@ export function App() {
 
   const saveFile = () => {
     downloadProject(
-      { format: 'photon', version: 2, name, files, active, view, history, graph, tMax, tEnd, ...(media.length > 0 ? { media } : {}) },
+      { format: 'sinor', version: 2, name, files, active, view, history, graph, tMax, ...(tMaxExpr ? { tMaxExpr } : {}), tEnd, ...(media.length > 0 ? { media } : {}), ...(hasCustomLimits ? { limits } : {}), ...(curveSteps !== 1500 ? { curveSteps } : {}) },
       mediaBlobsRef.current,
     );
     markSaved(currentSig);
@@ -1055,13 +1165,20 @@ export function App() {
       setFiles(p.files);
       setActive(p.active);
       setView(p.view);
+      const activeLoaded = p.files.find((x) => x.name === p.active);
+      setView3d(activeLoaded?.view3d ?? DEFAULT_VIEW_3D);
       setHistory(p.history);
       setGraph(p.graph);
       setTMax(p.tMax);
+      setTMaxExpr(p.tMaxExpr);
       setTEnd(p.tEnd);
+      setLimits(p.limits ?? {});
+      setCurveSteps(p.curveSteps ?? 1500);
       setMedia(p.media ?? []);
       setLoadingMediaIds(new Set((p.media ?? []).map((m) => m.id)));
       setTime(0);
+      resetLiveTape();
+      setInputMode('camera');
       setShowPrelude(p.active === PRELUDE);
       setTimelapse(null);
       markSaved(projectSig(p.name, p.files, p.graph));
@@ -1101,12 +1218,17 @@ export function App() {
     setHistory([]);
     setGraph(DEFAULT_GRAPH_STYLE);
     setTMax(DEFAULT_T_MAX);
+    setTMaxExpr(undefined);
     setTEnd(DEFAULT_T_END);
+    setLimits({});
+    setCurveSteps(1500);
     setMedia([]);
     setMediaEntries([]);
     mediaBlobsRef.current.clear();
     void clearMediaBlobs();
     setTime(0);
+    resetLiveTape();
+    setInputMode('camera');
     setShowPrelude(false);
     setTimelapse(null);
     setFocusId(firstRow.id);
@@ -1228,6 +1350,7 @@ export function App() {
       playing={playing}
       t={t}
       tMax={tMax}
+      tMaxExpr={tMaxExpr}
       tEnd={tEnd}
       speed={layout.speed}
       tones={program.tones.length}
@@ -1255,10 +1378,14 @@ export function App() {
       canvasSize={canvasSize}
       step={step}
       onStepChange={setStep}
+      curveSteps={curveSteps}
+      onCurveStepsChange={setCurveSteps}
       maxDepth={maxDepth}
       onMaxDepthChange={setMaxDepth}
       tolExp={tolExp}
       onTolExpChange={setTolExp}
+      limits={limits}
+      onLimitsChange={setLimits}
       graph={graph}
       onGraphChange={setGraph}
       onExportImage={() => setExporting('image')}
@@ -1293,7 +1420,9 @@ export function App() {
         {activeFile.dim === '3d' ? (
           <SpaceCanvas
             program={program}
+            source={source}
             t={t}
+            curveSteps={curveSteps}
             view={view3d}
             dark={dark}
             onViewChange={setView3d}
@@ -1301,6 +1430,9 @@ export function App() {
             snapshotRef={snapshotRef}
             onSize={setCanvasSize}
             onDrawMs={setMs3d}
+            inputMode={activeInputMode}
+            onLivePointer={handleLivePointer}
+            liveVersion={liveVersion}
           />
         ) : (
           <GraphCanvas
@@ -1310,7 +1442,13 @@ export function App() {
             program={program}
             source={source}
             mediaEntries={mediaEntries}
+            liveInputTape={liveTapeRef.current!}
+            liveInputVersion={liveVersion}
+            liveInputResetSeq={liveResetSeq}
+            inputMode={activeInputMode}
+            onLivePointer={handleLivePointer}
             step={step}
+            curveSteps={curveSteps}
             dark={dark}
             mode="gpu"
             t={t}
@@ -1333,9 +1471,29 @@ export function App() {
               >
                 {layout.graphOnly ? '⤡ 戻す' : '⤢ 最大化'}
               </button>
-              <button onClick={() => (activeFile.dim === '3d' ? setView3d(DEFAULT_VIEW_3D) : setView(DEFAULT_VIEW))} title="表示範囲を初期状態に戻す">
+              <button onClick={() => (activeFile.dim === '3d' ? setView3d(resetView3DPose) : setView(DEFAULT_VIEW))} title="向き・注視点・表示範囲を初期状態に戻す">
                 ⟲ 原点に戻す
               </button>
+              {program.usesLiveInput && (
+                <div className="input-mode-toggle" role="group" aria-label="操作モード">
+                  <button
+                    type="button"
+                    className={activeInputMode === 'input' ? 'active' : undefined}
+                    onClick={() => setInputMode('input')}
+                    title="キャンバス上の操作を pointer(t) / pressed(t) へ送る（視点は動かない）"
+                  >
+                    入力
+                  </button>
+                  <button
+                    type="button"
+                    className={activeInputMode === 'camera' ? 'active' : undefined}
+                    onClick={() => setInputMode('camera')}
+                    title="ドラッグ・ホイールでカメラ・表示範囲を動かす"
+                  >
+                    カメラ移動
+                  </button>
+                </div>
+              )}
             </div>
             <div className="graph-tools-right">
               {activeFile.dim === '3d' ? (
@@ -1344,6 +1502,11 @@ export function App() {
                   onChange={setView3d}
                   fovLocked={program.exportFns.has('camFov')}
                   overrideFov={evalCameraOverride(program, t)?.fov}
+                  bgLocked={program.exportFns.has('bgColor')}
+                  onOpenExport={(target) => {
+                    if (mobileSheet.isMobile) mobileSheet.selectTab('expr');
+                    setExportFocus({ target, seq: ++exportFocusSeq.current });
+                  }}
                 />
               ) : (
                 <GraphSettings graph={graph} onChange={setGraph} />
@@ -1433,13 +1596,13 @@ export function App() {
               </svg>
               <span className="toolbar-btn-label">新規</span>
             </button>
-            <button className="toolbar-btn" onClick={saveFile} title=".photon.json として書き出す" aria-label="書き出し">
+            <button className="toolbar-btn" onClick={saveFile} title=".sinor.json として書き出す" aria-label="書き出し">
               <svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true">
                 <path d="M8 2.5v7.5M5.3 7.3 8 10l2.7-2.7M3 11.5v2h10v-2" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" />
               </svg>
               <span className="toolbar-btn-label">書き出し</span>
             </button>
-            <button className="toolbar-btn" onClick={requestLoadFile} title=".photon.json を読み込む" aria-label="読み込む">
+            <button className="toolbar-btn" onClick={requestLoadFile} title=".sinor.json を読み込む" aria-label="読み込む">
               <svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true">
                 <path d="M8 10.5V3M5.3 5.7 8 3l2.7 2.7M3 11.5v2h10v-2" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" />
               </svg>
@@ -1474,6 +1637,7 @@ export function App() {
           rows={shownRows}
           results={program.results}
           styleColors={styleColors}
+          styleVars={program.styleVars}
           warnings={warnings}
           focusId={focusId}
           copiedId={snap ? null : copiedRowId}
@@ -1496,6 +1660,7 @@ export function App() {
               <ImportBar
                 imports={activeFile.imports ?? []}
                 renderImports={activeFile.renderImports ?? []}
+                liveInputs={activeFile.liveInputs ?? []}
                 media={media}
                 mediaEntries={mediaEntries}
                 fileMeta={new Map(files.map((f) => [f.name, { dim: f.dim, view: f.view, view3d: f.view3d }]))}
@@ -1511,6 +1676,8 @@ export function App() {
                 onRemove={removeImport}
                 onAddRender={addRenderImport}
                 onRemoveRender={removeRenderImport}
+                onAddLiveInput={addLiveInput}
+                onRemoveLiveInput={removeLiveInput}
                 onAddMedia={addMediaFile}
                 onRemoveMedia={removeMedia}
                 onRenameMedia={renameMedia}
@@ -1530,6 +1697,7 @@ export function App() {
                 onRemove={removeExport}
                 onToggle={toggleExport}
                 onToggleAll={setAllExportsEnabled}
+                focusRequest={exportFocus}
               />
             ) : undefined
           }
@@ -1578,7 +1746,7 @@ export function App() {
             <div className="confirm-body">
               <h3 id="confirm-action-title" className="confirm-title">書き出していない変更があります</h3>
               <p className="confirm-text">
-                現在のプロジェクト（{name || '無題'}）は .photon.json として書き出されていません。
+                現在のプロジェクト（{name || '無題'}）は .sinor.json として書き出されていません。
                 {confirmAction === 'new'
                   ? '新規プロジェクトを作成すると現在の内容は上書きされます。'
                   : '別のファイルを読み込むと現在の内容は上書きされます。'}
@@ -1634,7 +1802,7 @@ export function App() {
           active={activeFile.name}
           program={program}
           options={source.options}
-          fileName={name ? fileBase(name) : 'photon'}
+          fileName={name ? fileBase(name) : 'sinor'}
           onClose={() => setExporting(null)}
         />
       )}
@@ -1666,8 +1834,8 @@ interface Layout {
   speed: number;
 }
 
-const LAYOUT_KEY = 'photon:layout';
-const SAVED_SIG_KEY = 'photon:savedSig';
+const LAYOUT_KEY = 'sinor:layout';
+const SAVED_SIG_KEY = 'sinor:savedSig';
 
 // プロジェクト内容の署名（行 ID は除き、名前・ファイル・グラフ設定から計算）
 function projectSig(name: string, files: SourceFile[], graph: GraphStyle): string {
@@ -1676,6 +1844,8 @@ function projectSig(name: string, files: SourceFile[], graph: GraphStyle): strin
     files: files.map((f) => ({
       name: f.name,
       imports: f.imports ?? [],
+      renderImports: f.renderImports ?? [],
+      liveInputs: f.liveInputs ?? [],
       exports: f.exports ?? [],
       rows: f.rows.map(({ id: _, ...r }) => r),
     })),

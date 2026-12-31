@@ -1,11 +1,47 @@
-import { useState, type CSSProperties } from 'react';
+import { useEffect, useState, type CSSProperties } from 'react';
+import { Compiler } from '../engine/compiler';
+import { parseStatement } from '../engine/parser';
 import type { TimeEndMode } from '../project';
+import { CompactMathField } from './MathInput';
+
+// 再生上限 tMax 欄で定数数式（例: 2pi, 2π, tau, pi/2, sqrt(2), e^2, 1/3）を評価する。
+// 変数（x, y, z, t 等）や非正の値・非有限値は null を返す。
+export function evalConstTimeExpr(raw: string): number | null {
+  const s = raw.trim();
+  if (!s) return null;
+  const plain = Number(s);
+  if (Number.isFinite(plain)) return plain > 0 ? plain : null;
+  const latex = s
+    .replace(/π/g, '\\pi ')
+    .replace(/τ/g, '\\tau ')
+    .replace(/×/g, '\\cdot ')
+    .replace(/÷/g, '/')
+    .replace(/(?<![\\a-zA-Z])pi(?![a-zA-Z])/g, '\\pi ')
+    .replace(/(?<![\\a-zA-Z])tau(?![a-zA-Z])/g, '\\tau ');
+  try {
+    const stmt = parseStatement(latex);
+    if (stmt.kind !== 'expr' || stmt.ops.length !== 0 || stmt.clauses.length !== 0 || stmt.items.length !== 1) {
+      return null;
+    }
+    const c = new Compiler(new Map(), new Map());
+    const deps = c.dependencies(stmt.items[0], []);
+    if (deps.size > 0) return null;
+    const compiled = c.compile(stmt.items[0], []);
+    if (compiled.pair || compiled.fns.length !== 1) return null;
+    const v = compiled.fns[0](NaN, NaN, []);
+    return Number.isFinite(v) && v > 0 ? v : null;
+  } catch {
+    return null;
+  }
+}
 
 interface Props {
   playing: boolean;
   t: number;
   // スライダーの末尾（最大値）
   tMax: number;
+  // 末尾を数式で入力したときの元の表記（例: "2pi"）
+  tMaxExpr?: string;
   // 末尾に達したときの挙動
   tEnd: TimeEndMode;
   // 再生の速さ（1 = 1秒で t が 1 進む）
@@ -17,7 +53,7 @@ interface Props {
   onTogglePlay: () => void;
   onResetTime: () => void;
   onSetTime: (t: number) => void;
-  onSetTimeMax: (tMax: number) => void;
+  onSetTimeMax: (tMax: number, expr?: string) => void;
   onSetTimeEnd: (mode: TimeEndMode) => void;
   onSpeedChange: (speed: number) => void;
   // 再生スタイル・速度のドロップダウンをバー内に並べるか（詳細パネル側に出す場合は false）
@@ -68,10 +104,10 @@ export function PlayBar(p: Props) {
           step="any"
           value={clamped}
           style={{ '--pct': `${pct}%` } as CSSProperties}
-          onChange={(e) => p.onSetTime(Number(e.target.value))}
+          onChange={(e) => p.onSetTime(Math.min(max, Math.max(0, Number(e.target.value))))}
           aria-label="時間 t"
         />
-        <TimeMaxInput value={p.tMax} onSet={p.onSetTimeMax} />
+        <TimeMaxInput value={p.tMax} expr={p.tMaxExpr} onSet={p.onSetTimeMax} />
       </div>
       {showSettings && (
         <>
@@ -160,40 +196,71 @@ function TimeInput({ t, onSet }: { t: number; onSet: (t: number) => void }) {
   );
 }
 
-// スライダー末尾（最大値）の入力欄。正の値だけ受け付ける
-function TimeMaxInput({ value, onSet }: { value: number; onSet: (v: number) => void }) {
-  const [draft, setDraft] = useState<string | null>(null);
-  const commit = () => {
-    if (draft !== null) {
-      const v = Number(draft);
-      if (draft.trim() !== '' && Number.isFinite(v) && v > 0) onSet(v);
+// スライダー末尾（最大値）の数式入力欄。正の定数または定数数式（2\pi, \tau, \frac{\pi}{2}, \sqrt{2} 等）を受け付ける
+function TimeMaxInput({
+  value,
+  expr,
+  onSet,
+}: {
+  value: number;
+  expr?: string;
+  onSet: (v: number, expr?: string) => void;
+}) {
+  const shown = expr ?? String(Math.round(value * 100) / 100);
+  const [draft, setDraft] = useState(shown);
+  const [invalid, setInvalid] = useState(false);
+
+  useEffect(() => {
+    setDraft(shown);
+    setInvalid(false);
+  }, [shown]);
+
+  const commit = (raw: string): boolean => {
+    const trimmed = raw.trim();
+    if (!trimmed) {
+      setDraft(shown);
+      setInvalid(false);
+      return true;
     }
-    setDraft(null);
+    const v = evalConstTimeExpr(trimmed);
+    if (v === null) {
+      setInvalid(true);
+      return false;
+    }
+    const isPlainNum = Number.isFinite(Number(trimmed));
+    onSet(v, isPlainNum ? undefined : trimmed);
+    setInvalid(false);
+    return true;
   };
+
   return (
-    <input
-      type="number"
-      className="play-max"
-      min={0.01}
-      step="any"
-      value={draft ?? String(Math.round(value * 100) / 100)}
-      title="スライダーの末尾（正の数を入力して Enter）"
-      aria-label="時間 t の末尾"
-      onFocus={(e) => {
-        setDraft(String(Math.round(value * 1000) / 1000));
-        e.target.select();
-      }}
-      onChange={(e) => setDraft(e.target.value)}
-      onBlur={commit}
-      onKeyDown={(e) => {
-        if (e.key === 'Enter') {
-          commit();
-          (e.target as HTMLInputElement).blur();
-        } else if (e.key === 'Escape') {
-          setDraft(null);
-          (e.target as HTMLInputElement).blur();
-        }
-      }}
-    />
+    <div
+      className={'play-max-wrap' + (invalid ? ' invalid' : '')}
+      title={`スライダーの末尾（正の定数・数式を入力して Enter、例: 2π, τ, π/2, √2） / 現在値 ≈ ${Math.round(value * 10000) / 10000}`}
+    >
+      <CompactMathField
+        value={draft}
+        placeholder="10"
+        ariaLabel="時間 t の末尾"
+        words={[]}
+        onChange={(v) => {
+          setDraft(v);
+          if (invalid) setInvalid(false);
+        }}
+        onBlur={(v) => {
+          if (!commit(v)) {
+            setDraft(shown);
+            setInvalid(false);
+          }
+        }}
+        onEnter={(_shift, v) => {
+          commit(v);
+        }}
+        onEscape={() => {
+          setDraft(shown);
+          setInvalid(false);
+        }}
+      />
+    </div>
   );
 }

@@ -19,6 +19,8 @@ interface Props {
   results: Map<string, RowResult>;
   // 式リストの行 ID とその色の数式の成分数・評価済みプレビュー色（アイコン色同期用）
   styleColors?: Map<string, StyleColorEntry>;
+  // スタイル数式欄の入力補完で優先表示する変数名（行 ID -> 変数名配列）
+  styleVars?: Map<string, string[]>;
   // 描画中に起きたエラー（深すぎる再帰など）
   warnings: Map<string, string>;
   focusId: string | null;
@@ -513,6 +515,7 @@ export function ExpressionList(props: Props) {
                 style={row.style}
                 visual={visual}
                 words={props.words}
+                priorityWords={props.styleVars?.get(row.id)}
                 colorDim={props.styleColors?.get(row.id)?.dim}
                 displayColor={props.styleColors?.get(row.id)?.hex}
                 colorVaries={props.styleColors?.get(row.id)?.varies}
@@ -820,10 +823,20 @@ function ResultLine({
   }
 }
 
-// 点は (1, 2)、複素数は 3 + 4i の形で表示する
+// 点は (1, 2)、複素数は 3 + 4i、行列は [[1, 2], [3, 4]] の形で表示する
 function formatValue(v: Value): string {
   if (Array.isArray(v)) return `(${v.map(formatNumber).join(', ')})`;
-  if (typeof v === 'object') return formatComplex(v.re, v.im, formatNumber);
+  if (typeof v === 'object') {
+    if ('rows' in v) {
+      const rows: string[] = [];
+      for (let r = 0; r < v.rows; r++) {
+        const row = v.data.slice(r * v.cols, (r + 1) * v.cols).map(formatNumber).join(', ');
+        rows.push(`[${row}]`);
+      }
+      return `[${rows.join(', ')}]`;
+    }
+    return formatComplex(v.re, v.im, formatNumber);
+  }
   return formatNumber(v);
 }
 
@@ -951,6 +964,7 @@ function RowBadge(p: {
       inner = <span className="badge-ineq-disc" />;
       break;
     case 'line':
+    case 'curve3d':
       inner = (
         <svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true">
           {style.dash === 'solid' && (
@@ -980,6 +994,7 @@ function RowBadge(p: {
       );
       break;
     case 'point':
+    case 'point3d':
       inner = (
         <svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true">
           {style.pointShape === 'circle' && <circle cx="10" cy="10" r="4.5" fill="currentColor" />}
@@ -998,28 +1013,6 @@ function RowBadge(p: {
           <rect x="8.8" y="4" width="2.4" height="12" rx="1.2" fill="currentColor" />
           <rect x="13.6" y="6.5" width="2.4" height="7" rx="1.2" fill="currentColor" />
           {hidden && <path d="M 3.5 16.5 L 16.5 3.5" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />}
-        </svg>
-      );
-      break;
-    case 'curve3d':
-      // 空間曲線（2D と統一した滑らかな曲線）
-      inner = (
-        <svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true">
-          <path
-            d="M 2.5 13.5 C 5.5 4.5, 8 4.5, 10 10 S 14.5 15.5, 17.5 6.5"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="2.1"
-            strokeLinecap="round"
-          />
-        </svg>
-      );
-      break;
-    case 'point3d':
-      // 3D の点（2D と統一したシンプルな丸点）
-      inner = (
-        <svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true">
-          <circle cx="10" cy="10" r="4.5" fill="currentColor" />
         </svg>
       );
       break;

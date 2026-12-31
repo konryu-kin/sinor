@@ -80,6 +80,9 @@ export const BUILTINS: Record<string, Builtin> = {
   im: { arity: 1, cost: 0, fn: (x) => (x === x ? 0 : NaN) },
   conj: { arity: 1, cost: 0, fn: (x) => x },
   arg: { arity: 1, cost: 1, fn: (x) => Math.atan2(0, x) },
+  // 行列の行列式・トレース（1×1 スカラーを渡したときの値。行列はコンパイラが別に計算する）
+  det: { arity: 1, cost: 4, fn: (x) => x },
+  tr: { arity: 1, cost: 1, fn: (x) => x },
 };
 
 // 最大公約数（整数でなければ未定義）

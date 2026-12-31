@@ -45,14 +45,16 @@ export type SamplerBuffer =
     };
 
 export interface ExternalSampler {
-  // テクスチャキャッシュ用の一意 ID（例: "tab:scene", "media:photo", "media:song:spec"）
+  // テクスチャキャッシュ用の一意 ID（例: "tab:scene", "media:photo", "media:song:spec", "live:pointer"）
   id: string;
-  // 数式内で使う関数名（例: "scene", "photo", "song", "song_spec"）
+  // 数式内で使う関数名（例: "scene", "photo", "song", "song_spec", "pointer"）
   name: string;
-  kind: SamplerBuffer['kind'];
+  kind: SamplerBuffer['kind'] | 'live';
   argCount: number;
   returnDim: number;
   animated: boolean;
+  // 因果的入力信号（pointer(t) 等）なら true（usesLiveInput の自動判定に使う）
+  liveInput?: boolean;
   getBuffer: () => SamplerBuffer | null;
   // CPU 用: comp 番目の成分を返す（rgba2d/video3d は 0..3 = R,G,B,A、wave1d/spec2d は 0）
   evalComp: (comp: number, args: number[]) => number;

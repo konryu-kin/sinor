@@ -1,9 +1,12 @@
 // プロジェクト（ファイルの一覧・表示範囲・作業履歴）の保存・読み込み。
-// ブラウザの localStorage に自動保存し、.photon.json として書き出し・読み込みもできる。
+// ブラウザの localStorage に自動保存し、.sinor.json として書き出し・読み込みもできる。
 
 import {
+  DEFAULT_COMPUTE_LIMITS,
   PRELUDE,
   ROW_INTERPRETS,
+  sanitizeComputeLimits,
+  type ComputeLimits,
   type ExportBinding,
   type ExportTarget,
   type Row,
@@ -12,7 +15,7 @@ import {
   type SourceFile,
 } from './engine/program';
 import { DEFAULT_VIEW, type View } from './engine/renderer';
-import { DEFAULT_GRAPH_STYLE, sanitizeGraphStyle, sanitizeStyle, type GraphStyle } from './engine/style';
+import { DEFAULT_GRAPH_STYLE, sanitizeGraphStyle, sanitizeStyle, type GraphStyle, type RowStyle } from './engine/style';
 import { buildZip, readZip } from './exporters';
 import { extFromMime, type MediaAsset } from './media';
 import { sanitizeView3D } from './space/geometry';
@@ -32,7 +35,7 @@ export const DEFAULT_T_MAX = 10;
 export const DEFAULT_T_END: TimeEndMode = 'loop';
 
 export interface Project {
-  format: 'photon';
+  format: 'sinor';
   version: 2;
   // プロジェクトの名前。空なら無題（保存・書き出しのファイル名にも使う）
   name: string;
@@ -42,14 +45,19 @@ export interface Project {
   history: Snapshot[];
   // グラフ全体の表示設定（格子・軸・背景）
   graph: GraphStyle;
-  // t スライダーの末尾（最大値）と、末尾に達したときの動き
+  // t スライダーの末尾（最大値）と、末尾を数式で入力したときの表記、末尾に達したときの動き
   tMax: number;
+  tMaxExpr?: string;
   tEnd: TimeEndMode;
-  // アップロードしたメディア（画像・音声・動画）のメタ情報。実体は IndexedDB / .photon.zip に保存
+  // アップロードしたメディア（画像・音声・動画）のメタ情報。実体は IndexedDB / .sinor.zip に保存
   media?: MediaAsset[];
+  // 上級者向けの計算上限オーバーライド（既定値のときは省略）
+  limits?: ComputeLimits;
+  // 媒介変数曲線の分割精度（既定 1500 のときは省略）
+  curveSteps?: number;
 }
 
-const STORAGE_KEY = 'photon:project';
+const STORAGE_KEY = 'sinor:project';
 export const HISTORY_LIMIT = 500;
 const KEYFRAME_INTERVAL = 25;
 
@@ -210,13 +218,20 @@ export const PALETTE = ['#399ee6', '#e8833a', '#2e9e7c', '#a37acc', '#e65050', '
 let nextId = 0;
 export const newId = () => `r${Date.now().toString(36)}${(nextId++).toString(36)}`;
 
-const toRows = (items: (string | [string, boolean, RowInterpret?])[]): Row[] =>
+const toRows = (items: (string | [string, boolean, RowInterpret?, RowStyle?])[]): Row[] =>
   items.map((item, i) => {
-    const [latex, hidden, interpret] = typeof item === 'string' ? [item, false, undefined] : item;
-    return { id: newId(), latex, color: PALETTE[i % PALETTE.length], hidden, ...(interpret ? { interpret } : {}) };
+    const [latex, hidden, interpret, style] = typeof item === 'string' ? [item, false, undefined, undefined] : item;
+    return {
+      id: newId(),
+      latex,
+      color: PALETTE[i % PALETTE.length],
+      hidden,
+      ...(interpret ? { interpret } : {}),
+      ...(style ? { style } : {}),
+    };
   });
 
-// 標準ライブラリ。photon の式で書かれていて、ユーザーが自由に書き換えられる
+// 標準ライブラリ。sinor の式で書かれていて、ユーザーが自由に書き換えられる
 export const PRELUDE_ROWS = (): Row[] =>
   toRows([
     '\\operatorname{atan}_{2}\\left(y,x\\right)=\\arg\\left(x+iy\\right)',
@@ -233,20 +248,24 @@ export const PRELUDE_ROWS = (): Row[] =>
 
 const SAMPLE_ROWS = (): Row[] =>
   toRows([
-    'y=\\sin\\left(x+t\\right)',
-    'x^{2}+y^{2}=16',
-    '\\cos x\\ge1',
-    'y=\\begin{cases}-x&x<0\\\\\\frac{x^{2}}{2}&\\operatorname{otherwise}\\end{cases}',
-    'a_{0}=4\na_{n}=\\frac{a_{n-1}}{2}+1',
-    '\\left(n,a_{n}\\right)\\operatorname{for}n=0,1,\\ldots,6',
-    '\\left(3\\cos t,2\\sin3t\\right)\\operatorname{for}0\\le t\\le2\\pi',
-    ['\\left(\\frac{\\operatorname{atan}_{2}\\left(y,x\\right)}{2\\pi},\\frac{1}{1+0.1\\left(x^{2}+y^{2}\\right)}\\right)', true, 'color-hv'],
-    ['\\left(220+110\\sin\\left(2t\\right),0.2\\right)', true, 'tone'],
+    [
+      '\\frac{4}{5}\\le\\operatorname{Re}\\left(\\left(\\left(x+yi\\right)^{6}\\right)^{\\frac{1}{6}}\\right)\\le1',
+      false,
+      undefined,
+      { colorExpr: 'C', colorSpace: 'hsv', fillOpacity: 1, lineHidden: true },
+    ],
+    [
+      '\\prod_{n=0}^{2}\\left(x,y\\right)\\left(\\cos\\theta,\\sin\\theta\\right)=0\n\\operatorname{for}\\operatorname{fract}\\left(\\frac{1}{\\left|\\left(x,y\\right)\\right|}\\right)\\ge\\frac{1}{2}\n\\operatorname{where}\\theta=\\frac{n}{3}\\tau',
+      false,
+      undefined,
+      { colorExpr: 'C', colorSpace: 'hsv', width: 6 },
+    ],
+    'C=\\left(0.122+\\frac{x+y}{100},0.824,1\\right)',
   ]);
 
 export function newProject(): Project {
   return {
-    format: 'photon',
+    format: 'sinor',
     version: 2,
     name: '',
     files: [
@@ -302,7 +321,7 @@ const HEX_COLOR = /^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/;
 const sanitizeColor = (v: unknown, fallback: string): string =>
   typeof v === 'string' && HEX_COLOR.test(v.trim()) ? v.trim() : fallback;
 
-// 読み込んだ行のデータを、正しい値だけの行にする（photon3D の保存データにも使う）
+// 読み込んだ行のデータを、正しい値だけの行にする（sinor3D の保存データにも使う）
 export const parseRows = (rows: unknown): Row[] =>
   (Array.isArray(rows) ? rows : []).map((r: Partial<Row>, i: number) => {
     const interpret = sanitizeInterpret(r.interpret);
@@ -322,10 +341,10 @@ export const parseRows = (rows: unknown): Row[] =>
     };
   });
 
-// 名前のないファイルを読み込んだときは、ファイル名（untitled.photon (1).json など）から名前を付ける
+// 名前のないファイルを読み込んだときは、ファイル名（untitled.sinor (1).json など）から名前を付ける
 export function parseProject(text: string, fileName?: string): Project {
   const data = JSON.parse(text);
-  if (data?.format !== 'photon') throw new Error('photon のファイルではありません');
+  if (data?.format !== 'sinor') throw new Error('sinor のファイルではありません');
   const v = data.view ?? DEFAULT_VIEW;
   const view = { cx: +v.cx || 0, cy: +v.cy || 0, scale: +v.scale || 50 };
   const name = sanitizeProjectName(typeof data.name === 'string' ? data.name : nameFromFile(fileName ?? ''));
@@ -366,7 +385,13 @@ export function parseProject(text: string, fileName?: string): Project {
       const varName = typeof o.varName === 'string' ? o.varName.trim() : '';
       if (!varName) continue;
       seen.add(target);
-      out.push(o.enabled === false ? { target, varName, enabled: false } : { target, varName });
+      const space = target === 'bgColor' && o.space === 'hsv' ? 'hsv' : undefined;
+      out.push({
+        target,
+        varName,
+        ...(o.enabled === false ? { enabled: false } : {}),
+        ...(space ? { space } : {}),
+      });
     }
     return out;
   };
@@ -377,6 +402,7 @@ export function parseProject(text: string, fileName?: string): Project {
         rows?: unknown;
         imports?: unknown;
         renderImports?: unknown;
+        liveInputs?: unknown;
         exports?: unknown;
         dim?: unknown;
         view?: unknown;
@@ -390,6 +416,9 @@ export function parseProject(text: string, fileName?: string): Project {
       const renderImps = Array.isArray(f.renderImports)
         ? [...new Set(f.renderImports.map((s) => sanitizeName(String(s))).filter((s) => s && s !== PRELUDE))]
         : [];
+      const liveImps = Array.isArray(f.liveInputs)
+        ? ([...new Set(f.liveInputs.filter((s): s is 'pointer' => s === 'pointer'))] as ('pointer')[])
+        : [];
       const exps = sanitizeExports(f.exports);
       const fv = validView(f.view);
       const fv3 = sanitizeView3D(f.view3d);
@@ -398,6 +427,7 @@ export function parseProject(text: string, fileName?: string): Project {
         rows: parseRows(f.rows),
         ...(imps.length > 0 ? { imports: imps } : {}),
         ...(renderImps.length > 0 ? { renderImports: renderImps } : {}),
+        ...(liveImps.length > 0 ? { liveInputs: liveImps } : {}),
         ...(exps.length > 0 ? { exports: exps } : {}),
         ...(f.dim === '3d' ? { dim: '3d' as const } : {}),
         ...(fv ? { view: fv } : {}),
@@ -409,6 +439,10 @@ export function parseProject(text: string, fileName?: string): Project {
   const active = files.some((f) => f.name === data.active) ? data.active : files[0].name;
   const history = decodeHistory(data.history);
   const tMax = typeof data.tMax === 'number' && Number.isFinite(data.tMax) && data.tMax > 0 ? data.tMax : DEFAULT_T_MAX;
+  const tMaxExpr =
+    typeof data.tMaxExpr === 'string' && data.tMaxExpr.trim() !== '' && data.tMaxExpr.length <= 256
+      ? data.tMaxExpr.trim()
+      : undefined;
   const tEnd: TimeEndMode =
     data.tEnd === 'loop' || data.tEnd === 'stop' || data.tEnd === 'continue' ? data.tEnd : DEFAULT_T_END;
   const media: MediaAsset[] = Array.isArray(data.media)
@@ -426,8 +460,17 @@ export function parseProject(text: string, fileName?: string): Project {
           ...(typeof m.duration === 'number' ? { duration: m.duration } : {}),
         }))
     : [];
+  const rawLimits = sanitizeComputeLimits(data.limits);
+  const customLimits: ComputeLimits = {};
+  if (rawLimits.maxInstances !== DEFAULT_COMPUTE_LIMITS.maxInstances) customLimits.maxInstances = rawLimits.maxInstances;
+  if (rawLimits.maxCurveInstances !== DEFAULT_COMPUTE_LIMITS.maxCurveInstances) customLimits.maxCurveInstances = rawLimits.maxCurveInstances;
+  if (rawLimits.maxListLength !== DEFAULT_COMPUTE_LIMITS.maxListLength) customLimits.maxListLength = rawLimits.maxListLength;
+  const hasCustomLimits = Object.keys(customLimits).length > 0;
+  const rawCurveSteps = typeof data.curveSteps === 'number' && Number.isFinite(data.curveSteps)
+    ? Math.round(Math.min(50000, Math.max(200, data.curveSteps)))
+    : 1500;
   return {
-    format: 'photon',
+    format: 'sinor',
     version: 2,
     name,
     files,
@@ -436,8 +479,11 @@ export function parseProject(text: string, fileName?: string): Project {
     history,
     graph: sanitizeGraphStyle(data.graph),
     tMax,
+    ...(tMaxExpr ? { tMaxExpr } : {}),
     tEnd,
     ...(media.length > 0 ? { media } : {}),
+    ...(hasCustomLimits ? { limits: customLimits } : {}),
+    ...(rawCurveSteps !== 1500 ? { curveSteps: rawCurveSteps } : {}),
   };
 }
 
@@ -447,9 +493,9 @@ export const sanitizeName = (s: string) => s.replace(/[^a-zA-Z0-9]/g, '');
 // プロジェクトの名前は日本語も空白も使える。改行などの制御文字だけ除き、長すぎる分は切る
 export const sanitizeProjectName = (s: string) => s.replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 80);
 
-// 「untitled.photon (1).json」→「untitled」。名前のないファイルは空（無題）にする
+// 「untitled.sinor (1).json」→「untitled」。名前のないファイルは空（無題）にする
 export function nameFromFile(fileName: string): string {
-  const base = fileName.replace(/\.json$/i, '').replace(/\s*\(\d+\)$/, '').replace(/\.photon$/i, '').replace(/\s*\(\d+\)$/, '');
+  const base = fileName.replace(/\.json$/i, '').replace(/\s*\(\d+\)$/, '').replace(/\.sinor$/i, '').replace(/\s*\(\d+\)$/, '');
   return base === 'untitled' ? '' : base;
 }
 
@@ -520,13 +566,13 @@ export function downloadProject(p: Project, mediaBlobs?: Map<string, Uint8Array>
       if (!data) continue;
       entries.push({ name: `media/${a.id}.${extFromMime(a.mime, a.fileName)}`, data });
     }
-    download(buildZip(entries), `${fileBase(p.name)}.photon.zip`);
+    download(buildZip(entries), `${fileBase(p.name)}.sinor.zip`);
     return;
   }
-  download(new Blob([json], { type: 'application/json' }), `${fileBase(p.name)}.photon.json`);
+  download(new Blob([json], { type: 'application/json' }), `${fileBase(p.name)}.sinor.json`);
 }
 
-// .photon.json と .photon.zip の両方を読み込む
+// .sinor.json と .sinor.zip の両方を読み込む
 export async function readProjectFile(file: File): Promise<{ project: Project; blobs: Map<string, Uint8Array> }> {
   const bytes = new Uint8Array(await file.arrayBuffer());
   const isZip =
@@ -537,7 +583,7 @@ export async function readProjectFile(file: File): Promise<{ project: Project; b
     const pjBytes = entries.get('project.json');
     if (!pjBytes) throw new Error('ZIP 内に project.json が見つかりません');
     const text = new TextDecoder('utf-8').decode(pjBytes);
-    const project = parseProject(text, file.name.replace(/\.photon\.zip$/i, '.photon.json'));
+    const project = parseProject(text, file.name.replace(/\.sinor\.zip$/i, '.sinor.json'));
     const blobs = new Map<string, Uint8Array>();
     for (const a of project.media ?? []) {
       const exact = entries.get(`media/${a.id}.${extFromMime(a.mime, a.fileName)}`);
@@ -561,7 +607,7 @@ export async function readProjectFile(file: File): Promise<{ project: Project; b
 // 行やフォルダーをスタイル・解釈ごとクリップボードへ書き出す／読み戻す
 export function serializeClipboardRows(rows: Row[]): string {
   return JSON.stringify({
-    format: 'photon-rows',
+    format: 'sinor-rows',
     version: 1,
     rows: rows.map(({ id: _, ...rest }) => compactRow(rest)),
   });
@@ -572,7 +618,7 @@ export function parseClipboardRows(text: string): Row[] | null {
   if (!trimmed.startsWith('{')) return null;
   try {
     const data = JSON.parse(trimmed);
-    if (data?.format !== 'photon-rows' || !Array.isArray(data.rows) || data.rows.length === 0) return null;
+    if (data?.format !== 'sinor-rows' || !Array.isArray(data.rows) || data.rows.length === 0) return null;
     return parseRows(data.rows);
   } catch {
     return null;

@@ -8,7 +8,8 @@
 import { fnKey, type Cond, type Node } from './ast';
 import { CONSTANTS } from './builtins';
 import { COMPLEX, CompileError, findParam, findRecurrence, layout, paramsSize, PREV, slots, type Compiler, type Param, type Recurrence } from './compiler';
-import { extractCse, optimizeAst } from './optimize';
+import { isMatrixShape, shapeDims } from './matrix';
+import { extractCse, foldConstants, optimizeAst } from './optimize';
 import type { ColorSpace, ImplicitRel } from './program';
 import type { BlendMode, Style } from './style';
 
@@ -126,6 +127,9 @@ vec3 p_domain(vec2 z) {
   float a = min(l, 1.0 - l);
   return l - a * clamp(min(k - 3.0, 9.0 - k), -1.0, 1.0);
 }
+mat2 p_inv2(mat2 m) { float d = determinant(m); return d == 0.0 || isnan(d) ? mat2(P_NAN) : inverse(m); }
+mat3 p_inv3(mat3 m) { float d = determinant(m); return d == 0.0 || isnan(d) ? mat3(P_NAN) : inverse(m); }
+mat4 p_inv4(mat4 m) { float d = determinant(m); return d == 0.0 || isnan(d) ? mat4(P_NAN) : inverse(m); }
 `;
 
 // 複素数を受け取る関数（vec2 → vec2）
@@ -143,9 +147,34 @@ const COMPLEX_GLSL: Record<string, (a: string) => string> = {
   conj: (a) => `(${a} * vec2(1.0, -1.0))`,
 };
 
-// 式を成分ごとの GLSL の式にしたもの。複素数は vec2 の式1つで、complex の印がつく
-type GExpr = string[] & { complex?: boolean };
+// 式を成分ごとの GLSL の式にしたもの。複素数は vec2 の式1つで、complex の印がつく。
+// 2×2 / 3×3 / 4×4 正方行列は glslMat にネイティブ mat2/mat3/mat4 式も保持する。
+type GExpr = string[] & { complex?: boolean; mat?: [number, number]; glslMat?: string };
 const cx = (v: string): GExpr => Object.assign([v], { complex: true });
+const withGMat = (arr: string[], mat?: [number, number], glslMat?: string): GExpr => {
+  if (!mat) return arr;
+  return glslMat ? Object.assign(arr, { mat, glslMat }) : Object.assign(arr, { mat });
+};
+const gDims = (e: GExpr): [number, number] => e.mat ?? [1, e.length];
+const isGlslSquare = (mat?: [number, number]): mat is [2, 2] | [3, 3] | [4, 4] =>
+  !!mat && mat[0] === mat[1] && mat[0] >= 2 && mat[0] <= 4;
+// 行優先の GExpr を GLSL 列優先の mat2 / mat3 / mat4 式へ変換する
+const toGlslMat = (e: GExpr, n: 2 | 3 | 4): string => {
+  if (e.glslMat) return e.glslMat;
+  const cols: string[] = [];
+  for (let c = 0; c < n; c++) {
+    for (let r = 0; r < n; r++) cols.push(e[r * n + c]);
+  }
+  return `mat${n}(${cols.join(', ')})`;
+};
+// GLSL の mat2 / mat3 / mat4 式から行優先の GExpr を組み立てる
+const fromGlslMat = (expr: string, n: 2 | 3 | 4): GExpr => {
+  const arr: string[] = [];
+  for (let r = 0; r < n; r++) {
+    for (let c = 0; c < n; c++) arr.push(`(${expr})[${c}][${r}]`);
+  }
+  return withGMat(arr, [n, n], expr);
+};
 // 数か複素数を vec2 の式にする（数は虚部 0 にする）
 const asVec2 = (e: GExpr): string => (e.complex ? e[0] : `vec2(${e[0]}, 0.0)`);
 
@@ -395,11 +424,12 @@ ${body}
 
   private name(prefix: string, key: string): string {
     const k = prefix + key;
-    if (!this.names.has(k)) this.names.set(k, `${prefix}${this.names.size}`);
+    // main() 内のローカル変数（v0, v1, g0 等）と衝突して関数呼び出しがシャドウイングされるのを防ぐため p_ 接頭辞を付ける
+    if (!this.names.has(k)) this.names.set(k, `p_${prefix}${this.names.size}`);
     return this.names.get(k)!;
   }
 
-  // 変数の定義を成分ごとの関数（複素数なら vec2 を返す関数1つ）にして、その呼び出しを返す
+  // 変数の定義を成分ごとの関数（複素数は vec2、2×2〜4×4 正方行列は mat2/mat3/mat4 を返す関数1つ）にして、その呼び出しを返す
   private emitVar(name: string): GExpr {
     const id = 'v:' + name;
     const def = this.c.vars.get(name);
@@ -407,10 +437,15 @@ ${body}
     const body = def.body;
     const shape = this.c.shape(body) ?? 1;
     const complex = shape === COMPLEX;
-    const fnames = Array.from({ length: complex ? 1 : shape }, (_, i) => this.name('v', `${name}#${i}`));
+    const mat = isMatrixShape(shape) ? shapeDims(shape)! : undefined;
+    const dim = slots(shape);
+    const nativeN = isGlslSquare(mat) ? mat[0] : null;
+    const fnames = Array.from({ length: complex || nativeN ? 1 : dim }, (_, i) => this.name('v', `${name}#${i}`));
     const calls = (): GExpr => {
       const ca = this.coordArgs().join(', ');
-      return complex ? cx(`${fnames[0]}(${ca})`) : fnames.map((f) => `${f}(${ca})`);
+      if (complex) return cx(`${fnames[0]}(${ca})`);
+      if (nativeN) return fromGlslMat(`${fnames[0]}(${ca})`, nativeN);
+      return withGMat(fnames.map((f) => `${f}(${ca})`), mat);
     };
     if (this.done.has(id) || this.emitting.has(id)) return calls();
     this.emitting.add(id);
@@ -419,6 +454,9 @@ ${body}
     if (complex) {
       this.protos.push(`vec2 ${fnames[0]}(${cp});`);
       this.defs.push(`vec2 ${fnames[0]}(${cp}) { return ${asVec2(vs)}; }`);
+    } else if (nativeN) {
+      this.protos.push(`mat${nativeN} ${fnames[0]}(${cp});`);
+      this.defs.push(`mat${nativeN} ${fnames[0]}(${cp}) { return ${toGlslMat(vs, nativeN)}; }`);
     } else {
       vs.forEach((v, i) => {
         this.protos.push(`float ${fnames[i]}(${cp});`);
@@ -429,16 +467,22 @@ ${body}
     return calls();
   }
 
-  // 関数を（引数の形ごとに）GLSL 関数にする。点は成分ごとの関数、複素数は vec2 を返す関数1つ
-  private emitFn(key: string, argDims: number[]): { fnames: string[]; complex: boolean } {
+  // 関数を（引数の形ごとに）GLSL 関数にする。点は成分ごとの関数、複素数は vec2、2×2〜4×4 正方行列は mat2/mat3/mat4 を返す関数1つ
+  private emitFn(key: string, argDims: number[]): { fnames: string[]; complex: boolean; mat?: [number, number]; nativeN?: 2 | 3 | 4 } {
     const sig = `${key}|${argDims.join(',')}`;
     const def = this.c.fns.get(key)!;
     const shape = this.c.fnShape(key, argDims) ?? 1;
     const complex = shape === COMPLEX;
-    const fnames = Array.from({ length: complex ? 1 : shape }, (_, i) => this.name('f', `${sig}#${i}`));
-    if (this.done.has(sig)) return { fnames, complex };
+    const mat = isMatrixShape(shape) ? shapeDims(shape)! : undefined;
+    const dim = slots(shape);
+    const nativeN = isGlslSquare(mat) ? mat[0] : undefined;
+    const fnames = Array.from({ length: complex || nativeN ? 1 : dim }, (_, i) => this.name('f', `${sig}#${i}`));
+    if (this.done.has(sig)) return { fnames, complex, mat, nativeN };
     if (def.external) {
       const ext = def.external;
+      if (ext.liveInput || ext.kind === 'live') {
+        throw new GlslUnsupported('因果的入力信号は GPU では計算できません');
+      }
       const slot = this.registerSampler(ext.id, ext.kind);
       const n = argDims.reduce((s, d) => s + slots(d), 0);
       const params = Array.from({ length: n }, (_, i) => `float a${i}`).join(', ');
@@ -465,10 +509,11 @@ ${body}
       this.done.add(sig);
       return { fnames, complex: false };
     }
+    if (def.ode) throw new GlslUnsupported('ODE 関数は GPU では計算できません');
     if (this.emitting.has(sig)) throw new GlslUnsupported('再帰する関数は GPU では計算できません');
     // z_n(c) = f(z_{n-1}(c)) の形の漸化式は、再帰ではなくループの関数にすれば GPU でも計算できる
     const rec = findRecurrence(def);
-    if (rec && (complex || shape <= 4)) {
+    if (rec && (complex || (!mat && shape <= 4))) {
       this.emitRecurrence(rec, argDims, shape, fnames);
       this.done.add(sig);
       return { fnames, complex };
@@ -486,8 +531,14 @@ ${body}
       lines.push(`return ${general ? asVec2(general) : 'vec2(P_NAN)'};`);
       this.protos.push(sigText + ';');
       this.defs.push(`${sigText} { ${lines.join(' ')} }`);
+    } else if (nativeN) {
+      const sigText = `mat${nativeN} ${fnames[0]}(${cp}${n ? ', ' + params : ''})`;
+      const lines = cases.map((c) => `if (${test(c.key)}) return ${toGlslMat(c.vs, nativeN)};`);
+      lines.push(`return ${general ? toGlslMat(general, nativeN) : `mat${nativeN}(P_NAN)`};`);
+      this.protos.push(sigText + ';');
+      this.defs.push(`${sigText} { ${lines.join(' ')} }`);
     } else {
-      for (let comp = 0; comp < shape; comp++) {
+      for (let comp = 0; comp < dim; comp++) {
         const sigText = `float ${fnames[comp]}(${cp}${n ? ', ' + params : ''})`;
         const lines = cases.map((c) => `if (${test(c.key)}) return ${c.vs[comp]};`);
         lines.push(`return ${general ? general[comp] : 'P_NAN'};`);
@@ -497,7 +548,7 @@ ${body}
     }
     this.emitting.delete(sig);
     this.done.add(sig);
-    return { fnames, complex };
+    return { fnames, complex, mat, nativeN };
   }
 
   // 漸化式を、初期値から n まで順に計算するループの関数にする。
@@ -556,7 +607,7 @@ ${body}
         if (this.cseVars.has(node.name)) return [node.name];
         const p = findParam(params, node.name);
         if (p?.complex) return cx(`vec2(a${p.offset}, a${p.offset + 1})`);
-        if (p) return Array.from({ length: p.dim }, (_, i) => `a${p.offset + i}`);
+        if (p) return withGMat(Array.from({ length: p.dim }, (_, i) => `a${p.offset + i}`), p.mat);
         if (node.name === 'x' || node.name === 'y' || (this.space3d && node.name === 'z')) return [node.name];
         if (node.name === 't') return ['u_t'];
         if (node.name in CONSTANTS) return [lit(CONSTANTS[node.name])];
@@ -565,7 +616,53 @@ ${body}
       }
       case 'neg': {
         const a = this.expr(node.a, params);
-        return a.complex ? cx(`(-${a[0]})`) : a.map((v) => `(-${v})`);
+        if (a.complex) return cx(`(-${a[0]})`);
+        if (isGlslSquare(a.mat)) return fromGlslMat(`(-${toGlslMat(a, a.mat[0])})`, a.mat[0]);
+        return withGMat(a.map((v) => `(-${v})`), a.mat);
+      }
+      case 'matrix': {
+        const rows = node.rows.length;
+        const cols = node.rows[0].length;
+        const arr: string[] = [];
+        for (let r = 0; r < rows; r++) {
+          for (let c = 0; c < cols; c++) arr.push(this.scalar(node.rows[r][c], params));
+        }
+        const mat: [number, number] | undefined = rows >= 2 ? [rows, cols] : undefined;
+        return withGMat(arr, mat);
+      }
+      case 'transpose': {
+        const unwrapped = this.c.rewriteUnparenTranspose(node, params);
+        if (unwrapped) return this.expr(unwrapped, params);
+        const a = this.expr(node.a, params);
+        if (a.complex) throw new GlslUnsupported('複素数は転置できません');
+        if (isGlslSquare(a.mat) && a.glslMat) {
+          return fromGlslMat(`transpose(${a.glslMat})`, a.mat[0]);
+        }
+        const [rows, cols] = gDims(a);
+        const out = new Array<string>(rows * cols);
+        for (let r = 0; r < rows; r++) {
+          for (let c = 0; c < cols; c++) out[c * rows + r] = a[r * cols + c];
+        }
+        return withGMat(out, cols >= 2 ? [cols, rows] : undefined);
+      }
+      case 'matIndex': {
+        const a = this.expr(node.a, params);
+        if (a.complex) throw new GlslUnsupported('複素数の成分');
+        const [rows, cols] = gDims(a);
+        const fr = foldConstants(node.row);
+        const fc = foldConstants(node.col);
+        if (fr.k === 'num' && fc.k === 'num' && Number.isInteger(fr.v) && Number.isInteger(fc.v)) {
+          return [fr.v >= 1 && fr.v <= rows && fc.v >= 1 && fc.v <= cols ? a[(fr.v - 1) * cols + (fc.v - 1)] : 'P_NAN'];
+        }
+        const rExpr = this.scalar(node.row, params);
+        const cExpr = this.scalar(node.col, params);
+        let out = 'P_NAN';
+        for (let r = rows - 1; r >= 0; r--) {
+          for (let c = cols - 1; c >= 0; c--) {
+            out = `((${rExpr} == ${lit(r + 1)} && ${cExpr} == ${lit(c + 1)}) ? ${a[r * cols + c]} : ${out})`;
+          }
+        }
+        return [out];
       }
       case 'bin': {
         // expr * { cond } / { cond } * expr の定義域制限は、0.0 * P_NAN が GPU で 0.0 に畳み込まれないよう条件分岐にする
@@ -575,7 +672,9 @@ ${body}
           const [guard, body] = isGuard(node.a) ? [node.a, node.b] : [node.b as Extract<Node, { k: 'piecewise' }>, node.a];
           const cond = this.cond(guard.branches[0].cond, params);
           const v = this.expr(body, params);
-          return v.complex ? cx(`(${cond} ? ${v[0]} : vec2(P_NAN))`) : v.map((comp) => `(${cond} ? ${comp} : P_NAN)`);
+          if (v.complex) return cx(`(${cond} ? ${v[0]} : vec2(P_NAN))`);
+          if (isGlslSquare(v.mat) && v.glslMat) return fromGlslMat(`(${cond} ? ${v.glslMat} : mat${v.mat[0]}(P_NAN))`, v.mat[0]);
+          return withGMat(v.map((comp) => `(${cond} ? ${comp} : P_NAN)`), v.mat);
         }
         const a = this.expr(node.a, params);
         const b = this.expr(node.b, params);
@@ -600,15 +699,73 @@ ${body}
         switch (node.op) {
           case '+':
           case '-':
-            return a.map((v, i) => `(${v} ${node.op} ${b[i]})`);
+            if (isGlslSquare(a.mat) && (a.glslMat || b.glslMat)) {
+              const n = a.mat[0];
+              return fromGlslMat(`(${toGlslMat(a, n)} ${node.op} ${toGlslMat(b, n)})`, n);
+            }
+            return withGMat(a.map((v, i) => `(${v} ${node.op} ${b[i]})`), a.mat);
           case '*':
             if (a.length === 1 && b.length === 1) return [mul(a[0], b[0])];
-            if (a.length === 1) return b.map((v) => mul(a[0], v));
-            if (b.length === 1) return a.map((v) => mul(v, b[0]));
-            return [`(${a.map((v, i) => mul(v, b[i])).join(' + ')})`];
+            if (a.length === 1) {
+              if (isGlslSquare(b.mat) && b.glslMat) return fromGlslMat(`(${a[0]} * ${b.glslMat})`, b.mat[0]);
+              return withGMat(b.map((v) => mul(a[0], v)), b.mat);
+            }
+            if (b.length === 1) {
+              if (isGlslSquare(a.mat) && a.glslMat) return fromGlslMat(`(${a.glslMat} * ${b[0]})`, a.mat[0]);
+              return withGMat(a.map((v) => mul(v, b[0])), a.mat);
+            }
+            if (!a.mat && !b.mat) return [`(${a.map((v, i) => mul(v, b[i])).join(' + ')})`];
+            {
+              const [ra, ca] = gDims(a);
+              const [rb, cb] = gDims(b);
+              // 2×2 / 3×3 / 4×4 同士の積は GLSL の mat2/mat3/mat4 積に直訳する
+              if (isGlslSquare(a.mat) && isGlslSquare(b.mat) && a.mat[0] === b.mat[0]) {
+                const n = a.mat[0];
+                return fromGlslMat(`(${toGlslMat(a, n)} * ${toGlslMat(b, n)})`, n);
+              }
+              // (n×n) * (n×1) は matN * vecN に直訳する
+              if (isGlslSquare(a.mat) && cb === 1 && rb === ra) {
+                const n = a.mat[0];
+                const mv = `(${toGlslMat(a, n)} * vec${n}(${b.join(', ')}))`;
+                const swiz = ['x', 'y', 'z', 'w'];
+                return withGMat(Array.from({ length: n }, (_, i) => `${mv}.${swiz[i]}`), [n, 1]);
+              }
+              // (1×n) * (n×n) は vecN * matN に直訳する
+              if (ra === 1 && isGlslSquare(b.mat) && ca === rb) {
+                const n = b.mat[0];
+                const vm = `(vec${n}(${a.join(', ')}) * ${toGlslMat(b, n)})`;
+                const swiz = ['x', 'y', 'z', 'w'];
+                return Array.from({ length: n }, (_, i) => `${vm}.${swiz[i]}`);
+              }
+              const out: string[] = [];
+              for (let r = 0; r < ra; r++) {
+                for (let c = 0; c < cb; c++) {
+                  const terms: string[] = [];
+                  for (let j = 0; j < ca; j++) terms.push(mul(a[r * ca + j], b[j * cb + c]));
+                  out.push(`(${terms.join(' + ')})`);
+                }
+              }
+              return withGMat(out, ra >= 2 ? [ra, cb] : undefined);
+            }
           case '/':
-            return a.map((v) => `(${v} / ${b[0]})`);
+            if (isGlslSquare(a.mat) && a.glslMat) return fromGlslMat(`(${a.glslMat} / ${b[0]})`, a.mat[0]);
+            return withGMat(a.map((v) => `(${v} / ${b[0]})`), a.mat);
           case '^':
+            if (a.mat) {
+              if (!isGlslSquare(a.mat)) throw new GlslUnsupported('5×5 以上の行列の累乗・逆行列は GPU 非対応です');
+              const n = a.mat[0];
+              const fb = foldConstants(node.b);
+              const exp = fb.k === 'num' && Number.isInteger(fb.v) ? fb.v : fb.k === 'neg' && fb.a.k === 'num' && Number.isInteger(fb.a.v) ? -fb.a.v : null;
+              if (exp === null) throw new GlslUnsupported('行列の指数は定数整数のみ GPU 対応です');
+              if (exp === 0) return fromGlslMat(`mat${n}(1.0)`, n);
+              const baseExpr = exp < 0 ? `p_inv${n}(${toGlslMat(a, n)})` : toGlslMat(a, n);
+              const absExp = Math.abs(exp);
+              if (absExp === 1) return fromGlslMat(baseExpr, n);
+              if (absExp > 8) throw new GlslUnsupported('行列の大きい指数は GPU 非対応です');
+              let acc = baseExpr;
+              for (let k = 1; k < absExp; k++) acc = `(${acc} * ${baseExpr})`;
+              return fromGlslMat(acc, n);
+            }
             return [`p_pow(${a[0]}, ${b[0]})`];
         }
         break;
@@ -634,8 +791,24 @@ ${body}
           }
           throw new GlslUnsupported(`${node.name} は複素数に使えません`);
         }
+        if ((node.name === 'det' || node.name === 'tr') && parts.length === 1) {
+          const a0 = parts[0];
+          const [r] = gDims(a0);
+          if (r === 1) return [a0[0]];
+          if (node.name === 'tr') {
+            const diag = Array.from({ length: r }, (_, i) => a0[i * r + i]);
+            return [`(${diag.join(' + ')})`];
+          }
+          if (isGlslSquare(a0.mat)) return [`determinant(${toGlslMat(a0, a0.mat[0])})`];
+          throw new GlslUnsupported('5×5 以上の行列式は GPU 非対応です');
+        }
         if (node.name === 'abs' && parts.length === 1 && parts[0].length > 1) {
-          return [`sqrt(${parts[0].map((v) => `${v} * ${v}`).join(' + ')})`];
+          const a0 = parts[0];
+          if (a0.mat && a0.mat[1] !== 1) {
+            if (isGlslSquare(a0.mat)) return [`determinant(${toGlslMat(a0, a0.mat[0])})`];
+            throw new GlslUnsupported('5×5 以上の行列式は GPU 非対応です');
+          }
+          return [`sqrt(${a0.map((v) => `${v} * ${v}`).join(' + ')})`];
         }
         const args = parts.map((p) => p[0]);
         if (node.name in UNARY && args.length === 1) return [UNARY[node.name](args[0])];
@@ -653,10 +826,13 @@ ${body}
         throw new GlslUnsupported(`${node.name} は GPU では使えません`);
       }
       case 'apply': {
-        const r = this.c.resolveApply(node);
+        const r = this.c.resolveApply(node, params);
         if (r.kind === 'multiply') return this.expr(r.node, params);
+        if (r.kind === 'matIndex') {
+          return this.expr({ k: 'matIndex', a: r.target, row: r.row, col: r.col }, params);
+        }
         const argDims = r.args.map((a) => this.c.shape(a, params) ?? 1);
-        const { fnames, complex } = this.emitFn(fnKey(node.name, node.sub?.length ?? 0), argDims);
+        const { fnames, complex, mat, nativeN } = this.emitFn(fnKey(node.name, node.sub?.length ?? 0), argDims);
         // 複素数の引数は (実部, 虚部) の2つの float にして渡す（数を渡したときも虚部 0 にする）
         const args = r.args.flatMap((a, i) => {
           const e = this.expr(a, params);
@@ -665,7 +841,9 @@ ${body}
           return [`(${v}).x`, `(${v}).y`];
         });
         const call = (f: string) => `${f}(${this.coordArgs().join(', ')}${args.length ? ', ' + args.join(', ') : ''})`;
-        return complex ? cx(call(fnames[0])) : fnames.map(call);
+        if (complex) return cx(call(fnames[0]));
+        if (nativeN) return fromGlslMat(call(fnames[0]), nativeN);
+        return withGMat(fnames.map(call), mat);
       }
       case 'piecewise': {
         const conds = node.branches.map((b) => this.cond(b.cond, params));
@@ -677,11 +855,20 @@ ${body}
           for (let i = conds.length - 1; i >= 0; i--) out = `(${conds[i]} ? ${asVec2(vals[i])} : ${out})`;
           return cx(out);
         }
-        return vals[0].map((_, comp) => {
-          let out = other ? other[comp] : 'P_NAN';
-          for (let i = conds.length - 1; i >= 0; i--) out = `(${conds[i]} ? ${vals[i][comp]} : ${out})`;
-          return out;
-        });
+        if (isGlslSquare(vals[0].mat)) {
+          const n = vals[0].mat[0];
+          let out = other ? toGlslMat(other, n) : `mat${n}(P_NAN)`;
+          for (let i = conds.length - 1; i >= 0; i--) out = `(${conds[i]} ? ${toGlslMat(vals[i], n)} : ${out})`;
+          return fromGlslMat(out, n);
+        }
+        return withGMat(
+          vals[0].map((_, comp) => {
+            let out = other ? other[comp] : 'P_NAN';
+            for (let i = conds.length - 1; i >= 0; i--) out = `(${conds[i]} ? ${vals[i][comp]} : ${out})`;
+            return out;
+          }),
+          vals[0].mat,
+        );
       }
       case 'tuple':
         return node.items.map((n) => this.scalar(n, params));
@@ -703,6 +890,10 @@ ${body}
         return this.loopHelper(node, params);
       case 'deriv':
         return this.derivHelper(node, params);
+      case 'lambda':
+      case 'compose':
+      case 'callExpr':
+        throw new GlslUnsupported('未展開の関数値');
     }
     throw new GlslUnsupported('内部エラー: 未知のノード');
   }
@@ -817,6 +1008,17 @@ ${body}
     }
     const exprs = roots.map((n) => this.scalar(n, []));
     this.cseVars.clear();
+    // 境界線候補ピクセル上で実際に符号反転・極小が起きているか再評価する補助関数
+    // （1/(xy)=1 の軸の極、tan(x)=y の漸近線、|xy|+|(x,y)|^45/4=1 のような急上昇で出るもやをまとめて弾く）
+    const checkFns: (string | null)[] = conds.map((c, i) => {
+      const needLine = (c.rel === '=' && eps === 0) || (c.rel === '>=' && !c.isDomain);
+      if (!needLine) return null;
+      const body = this.scalar(optNodes[i], []);
+      const vBody = c.rel === '=' ? body : `${body} + ${lit(eps)}`;
+      const fnName = `p_im${i}`;
+      this.defs.push(`float ${fnName}(float x, float y) { return ${vBody}; }`);
+      return fnName;
+    });
     let widthExpr = lit(style.width);
     if (!style.lineHidden && styleExpr?.widthNode) {
       widthExpr = `clamp(${this.scalar(optimizeAst(styleExpr.widthNode, this.c.fns, this.c.vars), [])}, 0.0, 200.0)`;
@@ -841,14 +1043,14 @@ ${body}
       lines.push(`  float sg${i} = isnan(v${i}) ? 0.0 : (v${i} >= 0.0 ? 1.0 : -1.0);`);
       lines.push(`  bool cross${i} = (abs(dFdx(sg${i})) + abs(dFdy(sg${i}))) > 0.0;`);
       lines.push(`  bool okGr${i} = !isnan(gr${i}) && !isinf(gr${i}) && gr${i} > 1e-12;`);
-      lines.push(`  bool explode${i} = !cross${i} && gr${i} > 12.0 * max(1e-6, abs(v${i}));`);
       lines.push(`  float fill${i} = 0.0;`);
       lines.push(`  float line${i} = 0.0;`);
       lines.push(`  if (!isnan(g${i})) {`);
       if (rel === '=' && eps === 0) {
-        lines.push(`    if (!isinf(g${i}) && okGr${i} && !explode${i}) {`);
+        lines.push(`    if (!isinf(g${i}) && okGr${i}) {`);
         lines.push(`      float d = abs(v${i}) / gr${i};`);
-        lines.push(`      line${i} = smoothstep(halfW + 0.65, max(0.0, halfW - 0.65), d);`);
+        // GLSL ES 3.00 では edge0 >= edge1 の smoothstep は未定義動作になるため、1.0 - smoothstep(lo, hi, d) で書く
+        lines.push(`      line${i} = 1.0 - smoothstep(max(0.0, halfW - 0.65), halfW + 0.65, d);`);
         lines.push(`    } else if (v${i} == 0.0) { line${i} = 1.0; }`);
         lines.push(`    fill${i} = 1.0;`);
       } else if (rel === '=') {
@@ -863,16 +1065,44 @@ ${body}
         lines.push(`      fill${i} = (cross${i} && okGr${i}) ? smoothstep(-0.65, 0.65, v${i} / gr${i}) : (${rel === '>' ? `v${i} > 0.0` : `v${i} >= 0.0`} ? 1.0 : 0.0);`);
         // '>'（厳密不等式）と for 条件（定義域マスク）は境界線を引かない
         if (rel === '>=' && !conds[i].isDomain) {
-          lines.push(`      if (cross${i}) {`);
-          lines.push(`        if (okGr${i}) { line${i} = smoothstep(halfW + 0.65, max(0.0, halfW - 0.65), abs(v${i}) / gr${i}); }`);
-          lines.push(`        else if (v${i} >= 0.0) { line${i} = 1.0; }`);
-          lines.push(`      } else if (halfW > 1.25 && okGr${i} && gr${i} <= abs(v${i})) {`);
-          lines.push(`        line${i} = smoothstep(halfW + 0.65, max(0.0, halfW - 0.65), abs(v${i}) / gr${i});`);
-          lines.push(`      } else if (v${i} == 0.0) { line${i} = 1.0; }`);
+          // 2×2 クアッドの境界をまたぐ場合（cross が false かつ |v| < gr）でも線が途切れないよう、
+          // 距離計算は全ピクセルで共通に行い、偽の線は下の checkFn で弾く
+          lines.push(`      if (okGr${i}) { line${i} = 1.0 - smoothstep(max(0.0, halfW - 0.65), halfW + 0.65, abs(v${i}) / gr${i}); }`);
+          lines.push(`      else if (v${i} == 0.0 || (cross${i} && v${i} >= 0.0)) { line${i} = 1.0; }`);
         }
         lines.push(`    }`);
       }
       lines.push(`  }`);
+      const checkFn = checkFns[i];
+      if (checkFn) {
+        // 勾配方向（|v| が小さくなる側）へ進んだ終点 q と中点 m を再評価し、
+        // 実際に符号反転（かつ極発散ではない）または接する極小がなければ線を描かない
+        lines.push(`  if (line${i} > 0.0 && okGr${i} && v${i} != 0.0) {`);
+        lines.push(`    vec2 gvec${i} = vec2(dFdx(g${i}), dFdy(g${i}));`);
+        lines.push(`    vec2 dir${i} = (v${i} >= 0.0 ? -1.0 : 1.0) * (gvec${i} / gr${i});`);
+        lines.push(`    float stepPx${i} = halfW + 0.75;`);
+        lines.push(`    vec2 p${i} = vec2(x, y);`);
+        lines.push(`    vec2 q${i} = p${i} + dir${i} * (stepPx${i} / u_scale);`);
+        lines.push(`    vec2 m${i} = 0.5 * (p${i} + q${i});`);
+        lines.push(`    float vq${i} = ${checkFn}(q${i}.x, q${i}.y);`);
+        lines.push(`    float vm${i} = ${checkFn}(m${i}.x, m${i}.y);`);
+        lines.push(`    bool okLine${i} = false;`);
+        lines.push(`    if (!isnan(vq${i}) && !isinf(vq${i}) && !isnan(vm${i}) && !isinf(vm${i})) {`);
+        lines.push(`      if (v${i} * vq${i} < 0.0) {`);
+        lines.push(`        bool pole${i} = (vm${i} * v${i} >= 0.0 && abs(vm${i}) > 1.5 * abs(v${i})) || (vm${i} * vq${i} >= 0.0 && abs(vm${i}) > 1.5 * abs(vq${i}));`);
+        lines.push(`        okLine${i} = !pole${i};`);
+        lines.push(`      } else if (vq${i} == 0.0 || (abs(vm${i}) < abs(v${i}) && abs(vm${i}) < abs(vq${i}))) {`);
+        lines.push(`        okLine${i} = true;`);
+        lines.push(`      } else if (abs(vm${i}) > abs(v${i}) && abs(vq${i}) > abs(vm${i})) {`);
+        lines.push(`        float t2_${i} = min(0.5 * stepPx${i}, max(0.25, abs(v${i}) / gr${i}));`);
+        lines.push(`        vec2 m2_${i} = p${i} + dir${i} * (t2_${i} / u_scale);`);
+        lines.push(`        float v2_${i} = ${checkFn}(m2_${i}.x, m2_${i}.y);`);
+        lines.push(`        if (!isnan(v2_${i}) && !isinf(v2_${i}) && (v2_${i} * v${i} <= 0.0 || abs(v2_${i}) < abs(v${i}))) okLine${i} = true;`);
+        lines.push(`      }`);
+        lines.push(`    }`);
+        lines.push(`    if (!okLine${i}) line${i} = 0.0;`);
+        lines.push(`  }`);
+      }
     });
 
     // 全条件の論理積（塗り）と、他条件を満たす範囲での境界線（線）を合成する
@@ -1105,6 +1335,7 @@ ${body}
           '  float e = 0.0025;',
           '  vec2 k = vec2(1.0, -1.0);',
           '  vec3 g = k.xyy * (-p_in(p + k.xyy * e)) + k.yyx * (-p_in(p + k.yyx * e)) + k.yxy * (-p_in(p + k.yxy * e)) + k.xxx * (-p_in(p + k.xxx * e));',
+          '  if (any(isnan(g)) || any(isinf(g))) return vec3(0.0, 0.0, 1.0);',
           '  float l = length(g);',
           '  return l > 1e-9 ? g / l : vec3(0.0, 0.0, 1.0);',
           '}',
@@ -1114,6 +1345,7 @@ ${body}
           '  float e = 0.0025;',
           '  vec2 k = vec2(1.0, -1.0);',
           '  vec3 g = k.xyy * p_eq(p + k.xyy * e) + k.yyx * p_eq(p + k.yyx * e) + k.yxy * p_eq(p + k.yxy * e) + k.xxx * p_eq(p + k.xxx * e);',
+          '  if (any(isnan(g)) || any(isinf(g))) return vec3(0.0, 0.0, 1.0);',
           '  float l = length(g);',
           '  return l > 1e-9 ? g / l : vec3(0.0, 0.0, 1.0);',
           '}',
@@ -1133,10 +1365,11 @@ ${body}
           '    else if (ap.y >= ap.z) nHit = vec3(0.0, sign(pHit.y), 0.0);',
           '    else nHit = vec3(0.0, 0.0, sign(pHit.z));',
           '  } else {',
-          '    int steps = uClip > 0.5 ? 160 : 280;',
+          '    int baseSteps = uClip > 0.5 ? 160 : 280;',
+          '    int steps = int(clamp(round(float(baseSteps) * max(uStepScale, 0.2)), 24.0, 512.0));',
           '    float dt = (t1 - t0) / float(steps);',
           '    float tPrev = t0;',
-          '    for (int i = 1; i <= 280; i++) {',
+          '    for (int i = 1; i <= 512; i++) {',
           '      if (i > steps) break;',
           '      float tCur = t0 + dt * float(i);',
           '      float vCur = p_in(ro + rd * tCur);',
@@ -1160,12 +1393,13 @@ ${body}
             '  bool hit = false;',
             '  vec3 pHit = vec3(0.0);',
             '  vec3 nHit = vec3(0.0, 0.0, 1.0);',
-            '  int steps = uClip > 0.5 ? 180 : 320;',
+            '  int baseSteps = uClip > 0.5 ? 180 : 320;',
+            '  int steps = int(clamp(round(float(baseSteps) * max(uStepScale, 0.2)), 24.0, 512.0));',
             '  float dt = (t1 - t0) / float(steps);',
             '  float tPrev = t0;',
             '  float fPrev = p_eq(ro + rd * t0);',
             '  bool okPrev = !isnan(fPrev) && !isinf(fPrev);',
-            '  for (int i = 1; i <= 320; i++) {',
+            '  for (int i = 1; i <= 512; i++) {',
             '    if (i > steps) break;',
             '    float tCur = t0 + dt * float(i);',
             '    float fCur = p_eq(ro + rd * tCur);',
@@ -1179,7 +1413,10 @@ ${body}
             '        if ((fa <= 0.0 && fm <= 0.0) || (fa >= 0.0 && fm >= 0.0)) { a = mid; fa = fm; } else { b = mid; }',
             '      }',
             '      vec3 cand = ro + rd * (0.5 * (a + b));',
-            '      if (p_in(cand) >= 0.0) {',
+            '      float fEnd = p_eq(cand);',
+            '      float fMaxEnd = max(abs(fPrev), abs(fCur));',
+            // 極・不連続点（1/x や tan(x) 等）での偽の符号反転を除外する
+            '      if (!isnan(fEnd) && !isinf(fEnd) && abs(fEnd) <= max(1e-3, 0.25 * fMaxEnd) && p_in(cand) >= 0.0) {',
             '        pHit = cand;',
             '        nHit = p_grad(pHit);',
             '        hit = true;',
@@ -1193,10 +1430,11 @@ ${body}
             '  bool hit = false;',
             '  vec3 pHit = vec3(0.0);',
             '  vec3 nHit = vec3(0.0, 0.0, 1.0);',
-            '  int steps = uClip > 0.5 ? 180 : 320;',
+            '  int baseSteps = uClip > 0.5 ? 180 : 320;',
+            '  int steps = int(clamp(round(float(baseSteps) * max(uStepScale, 0.2)), 24.0, 512.0));',
             '  float dt = (t1 - t0) / float(steps);',
             '  float eps = 0.04 * uRange;',
-            '  for (int i = 0; i <= 320; i++) {',
+            '  for (int i = 0; i <= 512; i++) {',
             '    if (i > steps) break;',
             '    float tCur = t0 + dt * float(i);',
             '    vec3 cand = ro + rd * tCur;',
@@ -1224,6 +1462,8 @@ ${body}
       'uniform int uMaterial;',
       'uniform float uAO;',
       'uniform float uShadows;',
+      'uniform float uStepScale;',
+      'uniform float uPremult;',
     ].join('\n');
 
     const aoDirs = [
@@ -1366,7 +1606,7 @@ ${body}
       '  gl_FragDepth = (cp.z / cp.w) * 0.5 + 0.5;',
       '  float outA = p_surfOpacity(pHit * uRange);',
       '  if (outA <= 0.004) discard;',
-      '  outColor = vec4(c, outA);',
+      '  outColor = vec4(uPremult > 0.5 ? c * outA : c, outA);',
       '}',
     ];
 
@@ -1392,7 +1632,7 @@ ${body}
     if (space === 'alpha') {
       sampleBody = [
         `  float a = clamp(${vs[0]}, 0.0, 1.0);`,
-        '  if (isnan(a)) return vec4(0.0);',
+        '  if (isnan(a) || isinf(a)) return vec4(0.0);',
         '  return vec4(uColor, a);',
       ];
     } else if (vs.length >= 3) {
@@ -1404,7 +1644,7 @@ ${body}
       sampleBody = [
         `  vec3 col = ${rgbExpr};`,
         `  float a = ${aExpr};`,
-        '  if (any(isnan(col)) || isnan(a)) return vec4(0.0);',
+        '  if (any(isnan(col)) || any(isinf(col)) || isnan(a) || isinf(a)) return vec4(0.0);',
         '  return vec4(col, a);',
       ];
     } else {
@@ -1418,6 +1658,8 @@ ${body}
       'uniform vec3 uColor;',
       'uniform float uOpacity;',
       'uniform float uClip;',
+      'uniform float uStepScale;',
+      'uniform float uPremult;',
       'uniform sampler2D uDepthTex;',
     ].join('\n');
 
@@ -1453,13 +1695,15 @@ ${body}
       '    t1 = min(t1, dot(pScene.xyz - ro, rd));',
       '  }',
       '  if (t1 <= t0) discard;',
-      '  int steps = uClip > 0.5 ? 64 : 128;',
+      '  int baseSteps = uClip > 0.5 ? 64 : 128;',
+      '  int steps = int(clamp(round(float(baseSteps) * max(uStepScale, 0.2)), 16.0, 256.0));',
       '  float dt = (t1 - t0) / float(steps);',
       '  vec3 accCol = vec3(0.0);',
       '  float accA = 0.0;',
-      '  for (int i = 0; i < 128; i++) {',
+      '  float jitter = fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453);',
+      '  for (int i = 0; i < 256; i++) {',
       '    if (i >= steps) break;',
-      '    vec3 p = ro + rd * (t0 + (float(i) + 0.5) * dt);',
+      '    vec3 p = ro + rd * (t0 + (float(i) + jitter) * dt);',
       '    vec4 s = p_vol(p);',
       '    float a = clamp(s.a * dt * 1.4 * uOpacity, 0.0, 1.0);',
       '    accCol += (1.0 - accA) * s.rgb * a;',
@@ -1467,7 +1711,7 @@ ${body}
       '    if (accA > 0.98) break;',
       '  }',
       '  if (accA < 0.004) discard;',
-      '  outColor = vec4(accCol / max(accA, 1e-4), accA);',
+      '  outColor = vec4(uPremult > 0.5 ? accCol : accCol / max(accA, 1e-4), accA);',
       '}',
     ];
 
@@ -1488,11 +1732,34 @@ ${body}
       'uniform float uRange;',
       'uniform vec3 uLightDir;',
       'uniform int uMaterial;',
+      'uniform float uCullBack;',
+      'uniform float uHasShadowMap;',
+      'uniform mat4 uShadowMVP;',
+      'uniform sampler2D uShadowMap;',
+      'uniform float uPremult;',
     ].join('\n');
 
     const main = [
       ...surfColorFn,
       ...surfOpacityFn,
+      'float p_sampleShadow(vec3 p, vec3 n, vec3 l) {',
+      '  if (uHasShadowMap < 0.5) return 1.0;',
+      '  vec4 sp = uShadowMVP * vec4(p, 1.0);',
+      '  vec3 ndc = sp.xyz / max(sp.w, 1e-6);',
+      '  vec2 uv = ndc.xy * 0.5 + 0.5;',
+      '  if (any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0)))) return 1.0;',
+      '  float cur = ndc.z * 0.5 + 0.5;',
+      '  float bias = max(0.0025, 0.012 * (1.0 - max(dot(n, l), 0.0)));',
+      '  vec2 texel = 1.0 / vec2(textureSize(uShadowMap, 0));',
+      '  float lit = 0.0;',
+      '  for (int x = -1; x <= 1; x++) {',
+      '    for (int y = -1; y <= 1; y++) {',
+      '      float d = texture(uShadowMap, uv + vec2(float(x), float(y)) * texel * 1.35).r;',
+      '      lit += (cur - bias <= d) ? 1.0 : 0.32;',
+      '    }',
+      '  }',
+      '  return lit / 9.0;',
+      '}',
       'void main() {',
       '  if (uClip > 0.5 && any(greaterThan(abs(vPos), vec3(1.0001)))) discard;',
       '  vec3 baseCol = p_surfColor(vPos * uRange);',
@@ -1500,17 +1767,18 @@ ${body}
       '  if (uMaterial != 1) {',
       '    vec3 n = normalize(vNormal);',
       '    vec3 v = normalize(uEye - vPos);',
-      '    if (dot(n, v) < 0.0) n = -n;',
+      '    if (uCullBack < 0.5 && dot(n, v) < 0.0) n = -n;',
       '    vec3 l = length(uLightDir) > 0.5 ? normalize(uLightDir) : normalize(v + vec3(0.25, 0.15, 0.5));',
-      '    float diff = max(dot(n, l), 0.0);',
+      '    float sh = p_sampleShadow(vPos, n, l);',
+      '    float diff = max(dot(n, l), 0.0) * sh;',
       '    if (uMaterial == 2) {',
       '      c = baseCol * (0.30 + 0.70 * diff);',
       '    } else if (uMaterial == 3) {',
-      '      float spec = pow(max(dot(n, normalize(l + v)), 0.0), 64.0) * 0.65;',
+      '      float spec = pow(max(dot(n, normalize(l + v)), 0.0), 64.0) * 0.65 * sh;',
       '      float fres = pow(1.0 - max(dot(n, v), 0.0), 3.0) * 0.25;',
       '      c = baseCol * (0.22 + 0.58 * diff + fres) + mix(vec3(1.0), baseCol, 0.65) * spec;',
       '    } else {',
-      '      float spec = pow(max(dot(n, normalize(l + v)), 0.0), 48.0) * 0.18;',
+      '      float spec = pow(max(dot(n, normalize(l + v)), 0.0), 48.0) * 0.18 * sh;',
       '      c = baseCol * (0.38 + 0.62 * diff) + spec;',
       '    }',
       '  }',
@@ -1522,7 +1790,7 @@ ${body}
       '  }',
       '  float outA = p_surfOpacity(vPos * uRange);',
       '  if (outA <= 0.004) discard;',
-      '  outColor = vec4(c, outA);',
+      '  outColor = vec4(uPremult > 0.5 ? c * outA : c, outA);',
       '}',
     ];
 

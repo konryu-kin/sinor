@@ -1,9 +1,17 @@
-/* photon3D だけで使う見た目（ほかは photon の styles.css と同じ） */
+/* sinor3D だけで使う見た目（ほかは sinor の styles.css と同じ） */
 
 .space-canvas {
   position: absolute;
   inset: 0;
   overflow: hidden;
+}
+
+.space-canvas.has-alpha-bg {
+  background: repeating-conic-gradient(
+      color-mix(in srgb, var(--border) 65%, transparent) 0% 25%,
+      var(--bg) 0% 50%
+    )
+    0 0 / 16px 16px;
 }
 
 .space-canvas canvas {

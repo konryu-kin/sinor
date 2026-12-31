@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type RefObject } from 'react';
 import { buildProgram, type BuildOptions, type Program, type SourceFile } from '../engine/program';
 import { clock } from '../engine/compiler';
+import type { LiveInputTape } from '../engine/liveInput';
 import { graphTheme, render, type RenderMode, type RenderStats, type View } from '../engine/renderer';
 import type { GraphStyle } from '../engine/style';
 import type { DecodedMediaEntry } from '../media';
@@ -19,6 +20,7 @@ interface Props {
   // デコード済みメディア（Worker へ同期する）
   mediaEntries?: DecodedMediaEntry[];
   step: number;
+  curveSteps?: number;
   dark: boolean;
   mode: RenderMode;
   t: number;
@@ -30,6 +32,12 @@ interface Props {
   onHoverCoord?: (coord: { x: number; y: number } | null) => void;
   // export で拡大率が固定されているときはホイール操作を無視する
   lockScale?: boolean;
+  // 因果的入力信号（pointer(t) 等）の録画テープ同期と操作モード
+  liveInputTape?: LiveInputTape;
+  liveInputVersion?: number;
+  liveInputResetSeq?: number;
+  inputMode?: 'camera' | 'input';
+  onLivePointer?: (ev: { kind: 'down' | 'move' | 'up'; x: number; y: number; down: boolean }) => void;
 }
 
 // Worker で描けるか（OffscreenCanvas から画像を取り出せる必要がある）
@@ -52,7 +60,30 @@ interface Frame {
 }
 
 export function GraphCanvas(props: Props) {
-  const { view, view3d, onViewChange, program, source, mediaEntries, step, dark, mode, t, graph, canvasRef, snapshotRef, onStats, onHoverCoord, lockScale } = props;
+  const {
+    view,
+    view3d,
+    onViewChange,
+    program,
+    source,
+    mediaEntries,
+    step,
+    curveSteps,
+    dark,
+    mode,
+    t,
+    graph,
+    canvasRef,
+    snapshotRef,
+    onStats,
+    onHoverCoord,
+    lockScale,
+    liveInputTape,
+    liveInputVersion,
+    liveInputResetSeq,
+    inputMode = 'camera',
+    onLivePointer,
+  } = props;
   const wrap = useRef<HTMLDivElement>(null);
   const canvas = canvasRef;
   const [size, setSize] = useState({ w: 0, h: 0 });
@@ -101,14 +132,16 @@ export function GraphCanvas(props: Props) {
       return new Promise<ImageData>((resolve, reject) => {
         try {
           const prog = req.source ? buildProgram(req.source.files, req.source.active, req.source.options) : programRef.current;
+          const dpr = req.dpr && req.dpr > 0 ? req.dpr : 1;
           const c = document.createElement('canvas');
           c.width = req.w;
           c.height = req.h;
           const ctx = c.getContext('2d', { willReadFrequently: true })!;
+          ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
           clock.t = req.opts.t;
-          render(ctx, req.w, req.h, req.view, prog, {
+          render(ctx, req.w / dpr, req.h / dpr, { ...req.view, scale: req.view.scale / dpr }, prog, {
             ...req.opts,
-            dpr: 1,
+            dpr,
             render3dDep: (dep, dw, dh, rt, rdark) => render3dTabDep(dep, dw, dh, view3d, rt, rdark),
           });
           resolve(ctx.getImageData(0, 0, req.w, req.h));
@@ -150,20 +183,24 @@ export function GraphCanvas(props: Props) {
       return;
     }
     // 描いたときの画面座標（中央が f.view）を、今の画面座標（中央が v）に写す
+    // 余白に方眼が見えるよう先に現在の方眼を描いてから古い画像をずらして重ねる
     const k = v.scale / f.view.scale;
     const dx = (-f.w / 2) * k + W / 2 + (f.view.cx - v.cx) * v.scale;
     const dy = (-f.h / 2) * k + H / 2 - (f.view.cy - v.cy) * v.scale;
-    ctx.fillStyle = latest.current.bg;
-    ctx.fillRect(0, 0, W, H);
+    render(ctx, W, H, v, EMPTY_PROGRAM, { step, dark, mode, dpr, t: 0, graph });
     ctx.drawImage(f.bitmap, dx, dy, f.w * k, f.h * k);
   };
 
   const paintGridOnly = () => {
     const c = canvas.current;
-    if (!c) return;
+    if (!c || size.w === 0) return;
     const dpr = window.devicePixelRatio || 1;
-    c.width = size.w * dpr;
-    c.height = size.h * dpr;
+    const cw = Math.round(size.w * dpr);
+    const ch = Math.round(size.h * dpr);
+    if (c.width !== cw || c.height !== ch) {
+      c.width = cw;
+      c.height = ch;
+    }
     const ctx = c.getContext('2d')!;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     render(ctx, size.w, size.h, view, EMPTY_PROGRAM, { step, dark, mode, dpr, t: 0, graph });
@@ -240,6 +277,35 @@ export function GraphCanvas(props: Props) {
     worker.postMessage({ type: 'media', entries: mediaEntries ?? [] });
   }, [useWorker, mediaEntries]);
 
+  // 因果的入力信号の録画テープが変わったら Worker に差分同期する（O(1)）
+  const lastResetSeqRef = useRef(liveInputResetSeq ?? 0);
+  const syncedCursorRef = useRef({ samples: 0, clicks: 0 });
+  useEffect(() => {
+    const worker = workerRef.current;
+    if (!useWorker || !worker || !liveInputTape) return;
+    const seq = liveInputResetSeq ?? 0;
+    const rebuild = seq !== lastResetSeqRef.current;
+    lastResetSeqRef.current = seq;
+    if (rebuild) {
+      syncedCursorRef.current = { samples: -1, clicks: -1 };
+    }
+    const delta = liveInputTape.extractDelta(syncedCursorRef.current.samples, syncedCursorRef.current.clicks);
+    syncedCursorRef.current = { samples: liveInputTape.sampleCount, clicks: liveInputTape.clickCount };
+    worker.postMessage({ type: 'liveInput', delta, ...(rebuild ? { rebuild: true } : {}) });
+  }, [useWorker, liveInputTape, liveInputVersion, liveInputResetSeq]);
+
+  // タブ切り替え時は前のタブの古い画像を捨て、重い描画の前に新しい方眼をすぐ描く
+  const prevActiveRef = useRef(source.active);
+  useEffect(() => {
+    if (prevActiveRef.current !== source.active) {
+      prevActiveRef.current = source.active;
+      lastFrame.current?.bitmap.close();
+      lastFrame.current = null;
+      paintGridOnly();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [source.active]);
+
   // 式や設定が変わったら、Worker にプログラムを組み立て直させる（描画の依頼より先に送る）
   useEffect(() => {
     const worker = workerRef.current;
@@ -265,7 +331,7 @@ export function GraphCanvas(props: Props) {
       w: size.w,
       h: size.h,
       dpr: window.devicePixelRatio || 1,
-      opts: { step, dark, mode, t: frameT, graph },
+      opts: { step, ...(curveSteps !== undefined ? { curveSteps } : {}), dark, mode, t: frameT, graph },
     };
     // 前の画像をすぐ今の表示範囲に合わせて貼っておく（ドラッグ中も止まって見えないように）。
     // まだ画像がなければ、格子と軸だけをこのスレッドで先に描く（式の計算はしないのですぐ終わる）
@@ -274,7 +340,7 @@ export function GraphCanvas(props: Props) {
     if (busy.current) pending.current = msg;
     else send(msg);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [useWorker, size, view, view3d, program, step, dark, mode, frameT, graph]);
+  }, [useWorker, size, view, view3d, program, step, curveSteps, dark, mode, frameT, graph, liveInputVersion]);
 
   // ---- メインスレッドで描く（Worker が使えないとき） ----
 
@@ -282,14 +348,17 @@ export function GraphCanvas(props: Props) {
     if (useWorker) return;
     const c = canvas.current;
     if (!c || size.w === 0) return;
+    // 重い本描画を始める前に方眼を先にコミットする
+    paintGridOnly();
     const id = requestAnimationFrame(() => {
       const dpr = window.devicePixelRatio || 1;
-      c.width = size.w * dpr;
-      c.height = size.h * dpr;
+      c.width = Math.round(size.w * dpr);
+      c.height = Math.round(size.h * dpr);
       const ctx = c.getContext('2d')!;
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       const stats = render(ctx, size.w, size.h, view, program, {
         step,
+        ...(curveSteps !== undefined ? { curveSteps } : {}),
         dark,
         mode,
         dpr,
@@ -300,18 +369,20 @@ export function GraphCanvas(props: Props) {
       onStatsRef.current({ ...stats, thread: 'main' }, size);
     });
     return () => cancelAnimationFrame(id);
-  }, [useWorker, size, view, view3d, program, step, dark, mode, frameT, graph, canvas]);
+  }, [useWorker, size, view, view3d, program, step, curveSteps, dark, mode, frameT, graph, canvas, liveInputVersion]);
 
   // ---- 操作 ----
 
   // ホイールでズーム（カーソル位置を中心に）。preventDefault するため passive: false で登録する
   const lockScaleRef = useRef(lockScale);
   lockScaleRef.current = lockScale;
+  const inputModeRef = useRef(inputMode);
+  inputModeRef.current = inputMode;
   useEffect(() => {
     const el = canvas.current!;
     const onWheel = (e: WheelEvent) => {
       e.preventDefault();
-      if (lockScaleRef.current) return;
+      if (lockScaleRef.current || inputModeRef.current === 'input') return;
       const rect = el.getBoundingClientRect();
       const mx = e.clientX - rect.left - rect.width / 2;
       const my = e.clientY - rect.top - rect.height / 2;
@@ -332,7 +403,23 @@ export function GraphCanvas(props: Props) {
   const pinch = useRef<{ dist: number; mx: number; my: number } | null>(null);
   const drag = useRef<{ x: number; y: number } | null>(null);
 
+  const toMathCoord = (e: React.PointerEvent): { x: number; y: number } | null => {
+    const el = canvas.current;
+    if (!el) return null;
+    const rect = el.getBoundingClientRect();
+    const mx = e.clientX - rect.left - rect.width / 2;
+    const my = e.clientY - rect.top - rect.height / 2;
+    return { x: view.cx + mx / view.scale, y: view.cy - my / view.scale };
+  };
+
   const onPointerDown = (e: React.PointerEvent) => {
+    if (inputMode === 'input') {
+      (e.target as Element).setPointerCapture(e.pointerId);
+      pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      const pt = toMathCoord(e);
+      if (pt && onLivePointer) onLivePointer({ kind: 'down', x: pt.x, y: pt.y, down: true });
+      return;
+    }
     (e.target as Element).setPointerCapture(e.pointerId);
     pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
     if (pointers.current.size === 2) {
@@ -356,6 +443,12 @@ export function GraphCanvas(props: Props) {
       const mx = e.clientX - rect.left - rect.width / 2;
       const my = e.clientY - rect.top - rect.height / 2;
       onHoverCoord({ x: view.cx + mx / view.scale, y: view.cy - my / view.scale });
+    }
+    if (inputMode === 'input') {
+      const pt = toMathCoord(e);
+      const isDown = pointers.current.has(e.pointerId) || e.buttons > 0;
+      if (pt && onLivePointer) onLivePointer({ kind: 'move', x: pt.x, y: pt.y, down: isDown });
+      return;
     }
     if (!pointers.current.has(e.pointerId)) return;
     pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
@@ -394,6 +487,12 @@ export function GraphCanvas(props: Props) {
   };
 
   const onPointerUp = (e: React.PointerEvent) => {
+    if (inputMode === 'input') {
+      pointers.current.delete(e.pointerId);
+      const pt = toMathCoord(e);
+      if (pt && onLivePointer) onLivePointer({ kind: 'up', x: pt.x, y: pt.y, down: false });
+      return;
+    }
     pointers.current.delete(e.pointerId);
     if (pointers.current.size === 1) {
       const [rem] = Array.from(pointers.current.values());

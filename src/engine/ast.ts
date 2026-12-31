@@ -34,7 +34,19 @@ export type Node =
   // ∫_{lo}^{hi} body dv（数値積分）
   | { k: 'integral'; v: string; lo: Node; hi: Node; body: Node }
   // d/dv body（数値微分）。at があれば「v = at の位置での微分」で、v は body の中だけの変数。order があれば n 階微分
-  | { k: 'deriv'; v: string; body: Node; at: Node | null; order?: Node };
+  | { k: 'deriv'; v: string; body: Node; at: Node | null; order?: Node }
+  // 無名関数（x \mapsto x^2、(x, y) \mapsto ...）
+  | { k: 'lambda'; params: string[]; body: Node }
+  // 関数の合成（f \circ g）
+  | { k: 'compose'; f: Node; g: Node }
+  // 任意の式への関数適用（shift(f, 1)(x)、(f \circ g)(x)、(x \mapsto x^2)(3)）。関数でなければ暗黙の掛け算に戻す
+  | { k: 'callExpr'; callee: Node; args: Node[] }
+  // 固定サイズ行列（\begin{pmatrix} a & b \\ c & d \end{pmatrix} 等）
+  | { k: 'matrix'; rows: Node[][] }
+  // 転置（A^\top）。paren が true のときは明示的に括弧で囲まれていた式
+  | { k: 'transpose'; a: Node; paren?: true }
+  // 行列の成分参照（A_{i, j}、1 始まり）
+  | { k: 'matIndex'; a: Node; row: Node; col: Node };
 
 // for k = [1...5] の右辺
 export interface ListSpec {
@@ -118,6 +130,18 @@ export function children(n: Node): Node[] {
       out.push(n.body);
       return out;
     }
+    case 'lambda':
+      return [n.body];
+    case 'compose':
+      return [n.f, n.g];
+    case 'callExpr':
+      return [n.callee, ...n.args];
+    case 'matrix':
+      return n.rows.flat();
+    case 'transpose':
+      return [n.a];
+    case 'matIndex':
+      return [n.a, n.row, n.col];
   }
 }
 
@@ -153,6 +177,14 @@ export function substitute(n: Node, map: Map<string, Node>, shadow: string[] = [
         const args = n.args.map(s);
         return bin('*', map.get(n.name)!, args.length === 1 ? args[0] : { k: 'tuple', items: args });
       }
+      // A_{i, j} の A が変数（where の束縛など）に置き換わるときは成分参照にする
+      if (n.sub && n.sub.length === 2 && !n.args && map.has(n.name) && !shadow.includes(n.name)) {
+        return { k: 'matIndex', a: map.get(n.name)!, row: s(n.sub[0]), col: s(n.sub[1]) };
+      }
+      // v_i の v がタプル・列ベクトル変数（where の束縛など）に置き換わるときは成分参照にする
+      if (n.sub && n.sub.length === 1 && !n.args && map.has(n.name) && !shadow.includes(n.name)) {
+        return { k: 'member', a: map.get(n.name)!, index: 0, at: s(n.sub[0]) };
+      }
       return { ...n, sub: n.sub?.map(s) ?? null, args: n.args?.map(s) ?? null };
     }
     case 'piecewise':
@@ -180,6 +212,23 @@ export function substitute(n: Node, map: Map<string, Node>, shadow: string[] = [
         ...(n.order ? { order: s(n.order) } : {}),
       };
     }
+    case 'lambda':
+      return { ...n, body: substitute(n.body, map, [...shadow, ...n.params]) };
+    case 'compose':
+      return { ...n, f: s(n.f), g: s(n.g) };
+    case 'callExpr':
+      return { ...n, callee: s(n.callee), args: n.args.map(s) };
+    case 'matrix':
+      return { k: 'matrix', rows: n.rows.map((row) => row.map(s)) };
+    case 'transpose':
+      if (!n.paren && n.a.k === 'apply' && !n.a.sub && n.a.args && map.has(n.a.name) && !shadow.includes(n.a.name)) {
+        const args = n.a.args.map(s);
+        const b: Node = args.length === 1 ? args[0] : { k: 'tuple', items: args };
+        return bin('*', map.get(n.a.name)!, { k: 'transpose', a: b, paren: true });
+      }
+      return { ...n, a: s(n.a) };
+    case 'matIndex':
+      return { k: 'matIndex', a: s(n.a), row: s(n.row), col: s(n.col) };
   }
 }
 

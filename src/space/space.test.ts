@@ -4,6 +4,7 @@ import { buildProgram, evalPlotStyle, parseExportVarName, rgbTupleToHex, type Ex
 import { parseProject } from '../project';
 import {
   DEFAULT_FOV,
+  DEFAULT_VIEW_3D,
   curvePolylines,
   eyeOf,
   invert4,
@@ -12,10 +13,12 @@ import {
   multiply,
   parametricSurfaceMesh,
   project,
+  resetView3DPose,
   sanitizeView3D,
   surfaceMesh,
   tickStep,
   viewProjection,
+  viewProjection64,
 } from './geometry';
 import { buildScene, evalCameraOverride } from './scene';
 
@@ -135,6 +138,36 @@ describe('3次元のプログラム', () => {
     const ov = evalCameraOverride(p, 0)!;
     expect(ov.lightDir).toEqual([1, 0, 1]);
     expect(ov.bgColor).toEqual([0.1, 0.12, 0.2]);
+
+    // 4 成分 RGBA の bgColor export（透明度つき）も受け付ける
+    const p4 = buildProgram(
+      [
+        {
+          name: 'main',
+          exports: [{ target: 'bgColor', varName: 'B' }],
+          rows: [{ id: '1', latex: 'B=\\left(0.1,0.2,0.3,0.4\\right)', color: '#a37acc' }],
+        },
+      ],
+      'main',
+      { space: true },
+    );
+    expect(p4.exportErrors.size).toBe(0);
+    expect(evalCameraOverride(p4, 0)?.bgColor).toEqual([0.1, 0.2, 0.3, 0.4]);
+
+    // HSV（3 成分 / 4 成分）の bgColor export も RGB へ変換される
+    const pHsv = buildProgram(
+      [
+        {
+          name: 'main',
+          exports: [{ target: 'bgColor', varName: 'B', space: 'hsv' }],
+          rows: [{ id: '1', latex: 'B=\\left(0,1,1,0.5\\right)', color: '#a37acc' }],
+        },
+      ],
+      'main',
+      { space: true },
+    );
+    expect(pHsv.exportErrors.size).toBe(0);
+    expect(evalCameraOverride(pHsv, 0)?.bgColor).toEqual([1, 0, 0, 0.5]);
   });
 
   it('スタイル数式に構文エラーや未定義変数があると styleErrors に記録される', () => {
@@ -363,7 +396,7 @@ describe('export 欄（カメラ・表示範囲の変数バインディング）
 
     const parsed = parseProject(
       JSON.stringify({
-        format: 'photon',
+        format: 'sinor',
         version: 2,
         name: 'test3d',
         active: 'main',
@@ -513,9 +546,10 @@ describe('export 欄（カメラ・表示範囲の変数バインディング）
     expect(p.results.get('1')).toMatchObject({ status: 'plot', message: '空間曲線 × 30', visual: 'curve3d' });
     expect(p.plots[0].kind).toBe('parametric-batch');
     const { scene } = buildScene(p, { range: 5, t: 0, curveSteps: 40 });
-    expect(scene.lines.length).toBe(30);
-    expect(scene.lines[0].colors).toBeDefined();
-    expect(scene.lines[29].colors).toBeDefined();
+    expect(scene.lines.length).toBe(1);
+    expect(scene.lines[0].segments?.length).toBe(30);
+    expect(scene.lines[0].segments?.[0].colors).toBeDefined();
+    expect(scene.lines[0].segments?.[29].colors).toBeDefined();
   });
 
   it('styleColors が定数色・4 成分色・座標/変数依存色を正しく分類する（非表示行も含む）', () => {
@@ -580,5 +614,116 @@ describe('export 欄（カメラ・表示範囲の変数バインディング）
     );
     expect(pVal.results.get('0')).toMatchObject({ status: 'value' });
     expect(pVal.plots).toEqual([]);
+  });
+
+  it('3D の点形状・線種・合成モード・品質設定が正しく引き継がれる', () => {
+    const v = sanitizeView3D({ cullBack: true, rayQuality: 1.5, surfaceRes: 200, adaptiveQuality: false });
+    expect(v.cullBack).toBe(true);
+    expect(v.rayQuality).toBe(1.5);
+    expect(v.surfaceRes).toBe(200);
+    expect(v.adaptiveQuality).toBe(false);
+    const vClamp = sanitizeView3D({ rayQuality: 99, surfaceRes: 9999 });
+    expect(vClamp.rayQuality).toBe(2);
+    expect(vClamp.surfaceRes).toBe(320);
+
+    const p = buildProgram(
+      [
+        {
+          name: 'main',
+          rows: [
+            { id: 'pt', latex: '\\left(1,2,3\\right)', color: '#e65050', style: { pointShape: 'cross', blend: 'add' } },
+            {
+              id: 'ln',
+              latex: '\\left(\\cos s,\\sin s,0\\right)\\operatorname{for}0\\le s\\le 2\\pi',
+              color: '#399ee6',
+              style: { dash: 'dashed', blend: 'screen' },
+            },
+            { id: 'sf', latex: 'z=x+y', color: '#2e9e7c', style: { blend: 'multiply' } },
+          ],
+        },
+      ],
+      'main',
+      { space: true },
+    );
+    const { scene } = buildScene(p, { range: 5, t: 0, resolution: 16, curveSteps: 20 });
+    expect(scene.points[0].shape).toBe('cross');
+    expect(scene.points[0].blend).toBe('add');
+    expect(scene.lines[0].dash).toBe('dashed');
+    expect(scene.lines[0].blend).toBe('screen');
+    expect(scene.surfaces[0].blend).toBe('multiply');
+  });
+
+  it('resetView3DPose は表示・品質・背景色・投影・画角を維持して向き・注視点・範囲だけ戻す', () => {
+    const custom = {
+      ...DEFAULT_VIEW_3D,
+      yaw: 1.2,
+      pitch: -0.3,
+      range: 12,
+      target: [1, 2, 3] as [number, number, number],
+      fov: 0.9,
+      ortho: true,
+      clip: false,
+      showBox: false,
+      showAxes: false,
+      showGrid: false,
+      ao: false,
+      shadows: true,
+      cullBack: true,
+      rayQuality: 1.5,
+      surfaceRes: 200,
+      adaptiveQuality: false,
+      bgMode: 'dark' as const,
+    };
+    const next = resetView3DPose(custom);
+    expect(next.yaw).toBe(DEFAULT_VIEW_3D.yaw);
+    expect(next.pitch).toBe(DEFAULT_VIEW_3D.pitch);
+    expect(next.range).toBe(DEFAULT_VIEW_3D.range);
+    expect(next.target).toEqual([0, 0, 0]);
+    expect(next.fov).toBe(0.9);
+    expect(next.ortho).toBe(true);
+    expect(next.clip).toBe(false);
+    expect(next.showBox).toBe(false);
+    expect(next.showAxes).toBe(false);
+    expect(next.showGrid).toBe(false);
+    expect(next.ao).toBe(false);
+    expect(next.shadows).toBe(true);
+    expect(next.cullBack).toBe(true);
+    expect(next.rayQuality).toBe(1.5);
+    expect(next.surfaceRes).toBe(200);
+    expect(next.adaptiveQuality).toBe(false);
+    expect(next.bgMode).toBe('dark');
+  });
+
+  it('viewProjection64 と invert4 は大きな target オフセットでも精度を保ち、3D シェーダーは発散/不連続対策を含む', () => {
+    const view = { yaw: 0.7, pitch: 0.4, range: 0.001, target: [10, -5, 2] as [number, number, number] };
+    const mvp64 = viewProjection64(view, 1.5);
+    // float64 計算のまま target/range を投影したとき画面中央 (0, 0) に一致すること
+    const tx = view.target[0] / view.range;
+    const ty = view.target[1] / view.range;
+    const tz = view.target[2] / view.range;
+    const cx = mvp64[0] * tx + mvp64[4] * ty + mvp64[8] * tz + mvp64[12];
+    const cy = mvp64[1] * tx + mvp64[5] * ty + mvp64[9] * tz + mvp64[13];
+    const cw = mvp64[3] * tx + mvp64[7] * ty + mvp64[11] * tz + mvp64[15];
+    expect(cx / cw).toBeCloseTo(0, 6);
+    expect(cy / cw).toBeCloseTo(0, 6);
+    const inv = invert4(mvp64);
+    const id = multiply(new Float32Array(mvp64), inv);
+    for (let r = 0; r < 4; r++) {
+      for (let c = 0; c < 4; c++) {
+        expect(id[c * 4 + r]).toBeCloseTo(r === c ? 1 : 0, 1);
+      }
+    }
+
+    const pImp = build3d('\\frac{1}{x}-y=0');
+    const imp = buildScene(pImp, { range: 5, t: 0 }).scene.implicits?.[0];
+    expect(imp?.shader).toContain('abs(fEnd) <= max(1e-3, 0.25 * fMaxEnd)');
+    expect(imp?.shader).toContain('any(isnan(g)) || any(isinf(g))');
+
+    const vol = buildScene(
+      buildProgram([{ name: 'main', rows: [{ id: '0', latex: '(0.5,0.2,0.8,0.3)', color: '#fff', interpret: 'volume-rgb' }] }], 'main', { space: true }),
+      { range: 5, t: 0 },
+    ).scene.volumes?.[0];
+    expect(vol?.shader).toContain('any(isinf(col))');
+    expect(vol?.shader).toContain('float jitter = fract(sin(');
   });
 });

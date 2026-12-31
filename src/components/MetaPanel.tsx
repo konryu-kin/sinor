@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
-import type { Program } from '../engine/program';
+import { DEFAULT_COMPUTE_LIMITS, type ComputeLimits, type ExportTarget, type Program } from '../engine/program';
 import type { RenderStats, View } from '../engine/renderer';
 import { DEFAULT_GRAPH_STYLE, type GraphStyle } from '../engine/style';
-import { DEFAULT_FOV, DEFAULT_VIEW_3D, MAX_FOV, MIN_FOV, type View3D } from '../space/geometry';
+import { DEFAULT_FOV, DEFAULT_VIEW_3D, eyeOf, MAX_FOV, MIN_FOV, type View3D } from '../space/geometry';
 import { compact, sci, timeOrder, type Throughput } from '../timeOrder';
 import type { TimeEndMode } from '../project';
 import { END_MODES, SPEEDS } from './PlayBar';
@@ -17,11 +17,16 @@ interface Props {
   canvasSize: { w: number; h: number };
   step: number;
   onStepChange: (step: number) => void;
+  curveSteps?: number;
+  onCurveStepsChange?: (steps: number) => void;
   maxDepth: number;
   onMaxDepthChange: (depth: number) => void;
   // 許容誤差の指数（10^tolExp）。null は 0
   tolExp: number | null;
   onTolExpChange: (exp: number | null) => void;
+  // 上級者向けの計算上限（for の要素数・曲線本数・リスト長）
+  limits?: ComputeLimits;
+  onLimitsChange?: (limits: ComputeLimits) => void;
   graph: GraphStyle;
   onGraphChange: (g: GraphStyle) => void;
   onExportImage: () => void;
@@ -134,6 +139,22 @@ export function MetaPanel(p: Props) {
             <div className="meta-range-text">
               x, y, z ∈ [-{fmt(p.view3d.range, 4)}, {fmt(p.view3d.range, 4)}]
             </div>
+            <div className="meta-cam-info">
+              {(() => {
+                const v = p.view3d;
+                const e = eyeOf(v);
+                const tgt = v.target ?? [0, 0, 0];
+                const fovDeg = Math.round(((v.fov ?? DEFAULT_FOV) * 180) / Math.PI);
+                const clean = (n: number) => (Math.abs(n) < 1e-6 ? 0 : n);
+                return (
+                  <>
+                    <span>位置 ({fmt(clean(e[0] * v.range), 3)}, {fmt(clean(e[1] * v.range), 3)}, {fmt(clean(e[2] * v.range), 3)})</span>
+                    <span>注視点 ({fmt(clean(tgt[0]), 3)}, {fmt(clean(tgt[1]), 3)}, {fmt(clean(tgt[2]), 3)})</span>
+                    <span>{v.ortho ? '平行投影' : `画角 ${fovDeg}°`}</span>
+                  </>
+                );
+              })()}
+            </div>
             {p.onView3dChange && <View3dInputs view={p.view3d} onChange={p.onView3dChange} />}
           </>
         ) : (
@@ -159,6 +180,21 @@ export function MetaPanel(p: Props) {
               <option value={4}>4 px（軽量）</option>
             </select>
           </label>
+          {p.onCurveStepsChange && (
+            <label title="2D / 3D 媒介変数曲線（for a ≤ s ≤ b）の分割精度。長い範囲や急な曲線（ローレンツ系など）がカクつくときに上げてください">
+              媒介変数の精度
+              <select
+                value={p.curveSteps ?? 1500}
+                onChange={(e) => p.onCurveStepsChange!(Number(e.target.value))}
+              >
+                <option value={500}>軽量（500）</option>
+                <option value={1500}>標準（1,500）</option>
+                <option value={4000}>精細（4,000）</option>
+                <option value={10000}>超精細（10,000）</option>
+                <option value={20000}>最高（20,000）</option>
+              </select>
+            </label>
+          )}
           <label title="画面の色モード。CMYK にすると、インクで刷ったときに出せる色に制限して表示します（式の色のデータは RGB のまま）。画像の書き出しも PNG（RGB）/ TIFF（CMYK）が切り替わります">
             色モード
             <select
@@ -205,6 +241,12 @@ export function MetaPanel(p: Props) {
               )}
             </span>
           </label>
+          {p.onLimitsChange && (
+            <details className="cost-breakdown">
+              <summary>計算上限を変更する（非推奨）</summary>
+              <LimitsControls limits={p.limits} onChange={p.onLimitsChange} />
+            </details>
+          )}
         </div>
       </section>
 
@@ -272,6 +314,76 @@ export function MetaPanel(p: Props) {
           <button onClick={p.onTimelapse}>タイムラプス</button>
         </div>
       </section>
+    </div>
+  );
+}
+
+// 上級者向け: for / リスト / 曲線の上限を警告付きで変更する
+function LimitsControls({ limits, onChange }: { limits?: ComputeLimits; onChange: (l: ComputeLimits) => void }) {
+  const cur = {
+    maxInstances: limits?.maxInstances ?? DEFAULT_COMPUTE_LIMITS.maxInstances,
+    maxCurveInstances: limits?.maxCurveInstances ?? DEFAULT_COMPUTE_LIMITS.maxCurveInstances,
+    maxListLength: limits?.maxListLength ?? DEFAULT_COMPUTE_LIMITS.maxListLength,
+  };
+  const raised =
+    cur.maxInstances > DEFAULT_COMPUTE_LIMITS.maxInstances ||
+    cur.maxCurveInstances > DEFAULT_COMPUTE_LIMITS.maxCurveInstances ||
+    cur.maxListLength > DEFAULT_COMPUTE_LIMITS.maxListLength;
+  const setOne = (key: keyof Required<ComputeLimits>, raw: string, min: number, max: number) => {
+    const n = Number(raw);
+    if (!Number.isFinite(n)) return;
+    const clamped = Math.round(Math.min(max, Math.max(min, n)));
+    const next: ComputeLimits = { ...limits };
+    if (clamped === DEFAULT_COMPUTE_LIMITS[key]) delete next[key];
+    else next[key] = clamped;
+    onChange(next);
+  };
+  return (
+    <div className="limits-controls">
+      {raised && (
+        <div className="meta-warn">上限を既定値より引き上げています。ブラウザが重くなったりメモリ不足になることがあります。</div>
+      )}
+      <label className="view-num-field">
+        <span>一般 for 上限</span>
+        <input
+          type="number"
+          min={100}
+          max={50000}
+          step={500}
+          value={cur.maxInstances}
+          onChange={(e) => setOne('maxInstances', e.target.value, 100, 50000)}
+        />
+      </label>
+      <label className="view-num-field">
+        <span>曲線 for 上限</span>
+        <input
+          type="number"
+          min={1000}
+          max={1000000}
+          step={10000}
+          value={cur.maxCurveInstances}
+          onChange={(e) => setOne('maxCurveInstances', e.target.value, 1000, 1000000)}
+        />
+      </label>
+      <label className="view-num-field">
+        <span>リスト・点群上限</span>
+        <input
+          type="number"
+          min={10000}
+          max={10000000}
+          step={100000}
+          value={cur.maxListLength}
+          onChange={(e) => setOne('maxListLength', e.target.value, 10000, 10000000)}
+        />
+      </label>
+      {(raised ||
+        cur.maxInstances !== DEFAULT_COMPUTE_LIMITS.maxInstances ||
+        cur.maxCurveInstances !== DEFAULT_COMPUTE_LIMITS.maxCurveInstances ||
+        cur.maxListLength !== DEFAULT_COMPUTE_LIMITS.maxListLength) && (
+        <button type="button" onClick={() => onChange({})}>
+          既定値に戻す
+        </button>
+      )}
     </div>
   );
 }
@@ -483,17 +595,21 @@ export function GraphSettings({ graph, onChange }: { graph: GraphStyle; onChange
   );
 }
 
-// 3D タブ用の表示設定ポップオーバー（投影方式・画角・範囲クリップ・箱/軸/曲面格子・陰影）
+// 3D タブ用の表示設定ポップオーバー（投影方式・画角・背景色・範囲クリップ・箱/軸/曲面格子・陰影・品質）
 export function SpaceSettings({
   view,
   onChange,
   fovLocked = false,
   overrideFov,
+  bgLocked = false,
+  onOpenExport,
 }: {
   view: View3D;
   onChange: (v: View3D) => void;
   fovLocked?: boolean;
   overrideFov?: number;
+  bgLocked?: boolean;
+  onOpenExport?: (target: ExportTarget) => void;
 }) {
   const [open, setOpen] = useState(false);
   const wrapRef = useRef<HTMLDivElement>(null);
@@ -521,6 +637,20 @@ export function SpaceSettings({
   const ortho = view.ortho === true;
   const ao = view.ao !== false;
   const shadows = view.shadows === true;
+  const cullBack = view.cullBack === true;
+  const rayQuality = view.rayQuality ?? 1;
+  const surfaceRes = view.surfaceRes ?? (view.clip === false ? 200 : 120);
+  const adaptiveQuality = view.adaptiveQuality !== false;
+  const bgMode = view.bgMode ?? 'auto';
+  const bgOpts: { value: 'auto' | 'light' | 'dark'; label: string; chip: string }[] = [
+    { value: 'auto', label: '自動', chip: 'auto' },
+    { value: 'light', label: '白', chip: 'light' },
+    { value: 'dark', label: '黒', chip: 'dark' },
+  ];
+  const openExport = (target: ExportTarget) => {
+    setOpen(false);
+    onOpenExport?.(target);
+  };
   const fovRad = fovLocked && overrideFov !== undefined ? overrideFov : (view.fov ?? DEFAULT_FOV);
   const fovDeg = Math.round((fovRad * 180) / Math.PI);
   const fovDisabled = ortho || fovLocked;
@@ -601,8 +731,51 @@ export function SpaceSettings({
                 style={{ '--pct': `${((fovSliderVal - 10) / 110) * 100}%` } as React.CSSProperties}
                 onChange={(e) => setFovDeg(Number(e.target.value))}
               />
-              {fovLocked && <span className="gs-fov-note">export で制御中</span>}
+              {onOpenExport && (
+                <div className="gs-export-row">
+                  <button
+                    type="button"
+                    className="gs-export-link"
+                    onClick={() => openExport('camFov')}
+                  >
+                    {fovLocked ? 'export で制御中（編集）' : 'export で数式指定 →'}
+                  </button>
+                </div>
+              )}
+              {!onOpenExport && fovLocked && <span className="gs-fov-note">export で制御中</span>}
             </div>
+          </div>
+
+          <div className="sp-section">
+            <div className="sp-head">
+              <span className="sp-label">背景色</span>
+            </div>
+            <div className={'gs-check-list' + (bgLocked ? ' is-disabled' : '')}>
+              {bgOpts.map((o) => (
+                <label key={o.value} className="gs-check-item">
+                  <input
+                    type="radio"
+                    name="space-bg"
+                    disabled={bgLocked}
+                    checked={bgMode === o.value}
+                    onChange={() => onChange({ ...view, bgMode: o.value })}
+                  />
+                  <span className={`gs-chip ${o.chip}`} aria-hidden="true" />
+                  <span>{o.label}</span>
+                </label>
+              ))}
+            </div>
+            {onOpenExport && (
+              <div className="gs-export-row">
+                <button
+                  type="button"
+                  className="gs-export-link"
+                  onClick={() => openExport('bgColor')}
+                >
+                  {bgLocked ? 'export で制御中（編集）' : 'export で RGBA 指定 →'}
+                </button>
+              </div>
+            )}
           </div>
 
           <div className="sp-section">
@@ -647,14 +820,14 @@ export function SpaceSettings({
 
           <div className="sp-section">
             <div className="sp-head">
-              <span className="sp-label">陰影（陰関数・立体）</span>
+              <span className="sp-label">陰影・カリング</span>
             </div>
             <div className="sp-row">
               <button
                 type="button"
                 className={'sp-toggle' + (ao ? ' active' : '')}
                 aria-pressed={ao}
-                title="くぼみに自然な影を落とす（環境遮蔽）"
+                title="くぼみに自然な影を落とす（環境遮蔽・曲面/陰関数）"
                 onClick={() => onChange({ ...view, ao: !ao })}
               >
                 AO
@@ -668,6 +841,57 @@ export function SpaceSettings({
               >
                 シャドウ
               </button>
+            </div>
+            <div className="sp-row">
+              <button
+                type="button"
+                className={'sp-toggle' + (cullBack ? ' active' : '')}
+                aria-pressed={cullBack}
+                title="曲面の裏面を描画せず軽量化する"
+                onClick={() => onChange({ ...view, cullBack: !cullBack })}
+              >
+                背面を描画しない
+              </button>
+            </div>
+          </div>
+
+          <div className="sp-section">
+            <div className="sp-head">
+              <span className="sp-label">品質</span>
+            </div>
+            <div className="gs-quality-list">
+              <label className="gs-select-row">
+                <span>レイマーチング</span>
+                <select
+                  value={rayQuality}
+                  onChange={(e) => onChange({ ...view, rayQuality: Number(e.target.value) })}
+                >
+                  <option value={0.5}>軽量 (0.5×)</option>
+                  <option value={1}>標準 (1×)</option>
+                  <option value={1.5}>精細 (1.5×)</option>
+                  <option value={2}>超精細 (2×)</option>
+                </select>
+              </label>
+              <label className="gs-select-row">
+                <span>曲面解像度</span>
+                <select
+                  value={surfaceRes}
+                  onChange={(e) => onChange({ ...view, surfaceRes: Number(e.target.value) })}
+                >
+                  <option value={60}>軽量 (60)</option>
+                  <option value={120}>標準 (120)</option>
+                  <option value={200}>精細 (200)</option>
+                  <option value={280}>超精細 (280)</option>
+                </select>
+              </label>
+              <label className="gs-check-item" title="ドラッグ・ズーム中は一時的にステップ数と格子解像度を落として滑らかに操作する">
+                <input
+                  type="checkbox"
+                  checked={adaptiveQuality}
+                  onChange={() => onChange({ ...view, adaptiveQuality: !adaptiveQuality })}
+                />
+                <span>操作中は軽量化する</span>
+              </label>
             </div>
           </div>
 

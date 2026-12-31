@@ -153,11 +153,15 @@ export function ExportDialog(p: Props) {
     source?: { files: SourceFile[]; active: string; options: BuildOptions },
     view: View = frame.view,
     bgTransparent = false,
-  ) =>
-    p.snapshot({
+    baseScale: number = p.view.scale,
+  ) => {
+    // 書き出し解像度が画面と違っても、図形に対する線幅・点サイズ・文字サイズの見た目を画面と一致させる
+    const dpr = baseScale > 0 && view.scale > 0 ? Math.max(0.25, Math.min(16, view.scale / baseScale)) : 1;
+    return p.snapshot({
       view,
       w: frame.w,
       h: frame.h,
+      dpr,
       opts: {
         step: p.step,
         dark: p.dark,
@@ -168,6 +172,7 @@ export function ExportDialog(p: Props) {
       },
       source,
     });
+  };
 
   const run = async (job: (signal: AbortSignal) => Promise<string | null>) => {
     const ctrl = new AbortController();
@@ -301,7 +306,8 @@ export function ExportDialog(p: Props) {
           range.mode === 'view' && snap.view
             ? { cx: snap.view.cx, cy: snap.view.cy, scale: (snap.view.scale * frame.w) / p.canvasSize.w }
             : frame.view;
-        const image = await shoot(p.t, false, { files, active: snap.file, options: p.options }, view);
+        const baseScale = range.mode === 'view' && snap.view ? snap.view.scale : p.view.scale;
+        const image = await shoot(p.t, false, { files, active: snap.file, options: p.options }, view, false, baseScale);
         // 最後のコマは余韻のぶん長く表示する
         const durationUs = (frameMs + (i === n - 1 ? holdSec * 1000 : 0)) * 1000;
         return { image, durationUs };

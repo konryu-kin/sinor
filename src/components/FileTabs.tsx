@@ -89,7 +89,7 @@ export function FileTabs(p: Props) {
           title={f.name === PRELUDE ? 'どのファイルからも自動で読み込まれる定義' : 'ダブルクリックで名前を変更'}
         >
           {f.name === PRELUDE ? '標準ライブラリ' : f.name}
-          {f.name !== PRELUDE && p.onToggleDim && (f.name === p.active || f.dim === '3d') && (
+          {f.name !== PRELUDE && p.onToggleDim && (f.name === p.active ? (
             <button
               type="button"
               className={'tab-dim' + (f.dim === '3d' ? ' is-3d' : '')}
@@ -101,7 +101,11 @@ export function FileTabs(p: Props) {
             >
               {f.dim === '3d' ? '3D' : '2D'}
             </button>
-          )}
+          ) : f.dim === '3d' ? (
+            <span className="tab-dim is-3d is-static" aria-label="3D タブ">
+              3D
+            </span>
+          ) : null)}
           {f.name === p.active && (f.name === PRELUDE || p.files.filter((x) => x.name !== PRELUDE).length > 1) && (
             <button
               className="tab-close"

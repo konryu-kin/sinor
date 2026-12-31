@@ -15,6 +15,7 @@ import {
   RecursionError,
   ShapeError,
   displayName,
+  slots,
   type Compiled,
   type Evaluator,
   type FnDef,
@@ -35,6 +36,11 @@ import {
   type GlslStyleExpr,
 } from './glsl';
 import { compileFast } from './jsgen';
+import { specializeHigherOrder } from './higherOrder';
+import { createLiveInputSamplers, LIVE_INPUT_NAMES, LiveInputTape, type LiveInputKind } from './liveInput';
+export type { LiveInputKind };
+import { isMatrixShape, shapeDims, shapeFromDims } from './matrix';
+import { OdeSolver, rewriteOdeStateCalls, type OdeSystemSpec, type OdeVarSpec } from './ode';
 import { resolveStyle, type BlendMode, type RowStyle, type Style } from './style';
 import { definedWords, parseRowStatements, ParseError } from './parser';
 import { createExternalSampler, type ExternalSampler, type SamplerBuffer } from './samplers';
@@ -164,6 +170,11 @@ export interface TabView3D {
   showGrid?: boolean;
   ao?: boolean;
   shadows?: boolean;
+  cullBack?: boolean;
+  rayQuality?: number;
+  surfaceRes?: number;
+  adaptiveQuality?: boolean;
+  bgMode?: 'auto' | 'light' | 'dark';
 }
 
 export type ExportTarget =
@@ -180,6 +191,8 @@ export interface ExportBinding {
   target: ExportTarget;
   varName: string;
   enabled?: boolean;
+  // bgColor 等の色空間解釈（未指定は 'rgb'）
+  space?: 'rgb' | 'hsv';
 }
 
 export interface SourceFile {
@@ -189,6 +202,8 @@ export interface SourceFile {
   imports?: string[];
   // 描画結果を関数 tab(x, y) -> (r, g, b, a) として読み込む別ファイルの名前
   renderImports?: string[];
+  // 因果的入力信号（pointer 等）の import（UI の import チップで管理）
+  liveInputs?: LiveInputKind[];
   // 数式の変数をカメラ・表示範囲などの外部パラメータへ出力する対応付け（UI の export 欄で管理）
   exports?: ExportBinding[];
   // タブごとの次元モード（既定は '2d'）
@@ -217,6 +232,31 @@ export const PRELUDE = 'prelude';
 // 描画中に起きたエラー（深すぎる再帰など）を、描画側から書き込む
 export interface Runtime {
   error: string | null;
+}
+
+// プロジェクトごとに警告付きで引き上げられる計算上限（上級者設定）
+export interface ComputeLimits {
+  maxInstances?: number;
+  maxCurveInstances?: number;
+  maxListLength?: number;
+}
+
+export const DEFAULT_COMPUTE_LIMITS: Required<ComputeLimits> = {
+  maxInstances: 2000,
+  maxCurveInstances: 100_000,
+  maxListLength: 1_000_000,
+};
+
+export function sanitizeComputeLimits(raw: unknown): Required<ComputeLimits> {
+  if (!raw || typeof raw !== 'object') return { ...DEFAULT_COMPUTE_LIMITS };
+  const o = raw as Partial<ComputeLimits>;
+  const clamp = (v: unknown, def: number, min: number, max: number) =>
+    typeof v === 'number' && Number.isFinite(v) ? Math.round(Math.min(max, Math.max(min, v))) : def;
+  return {
+    maxInstances: clamp(o.maxInstances, DEFAULT_COMPUTE_LIMITS.maxInstances, 100, 50_000),
+    maxCurveInstances: clamp(o.maxCurveInstances, DEFAULT_COMPUTE_LIMITS.maxCurveInstances, 1_000, 1_000_000),
+    maxListLength: clamp(o.maxListLength, DEFAULT_COMPUTE_LIMITS.maxListLength, 10_000, 10_000_000),
+  };
 }
 
 // 行のスタイルパネルに入力された数式をコンパイルした結果
@@ -383,7 +423,13 @@ export type Tone =
 
 // 行の値。数か、点（成分の配列）
 // 行の値。数、点（成分の並び）、複素数（実部と虚部）
-export type Value = number | number[] | ComplexValue;
+export interface MatrixValue {
+  rows: number;
+  cols: number;
+  data: number[];
+}
+
+export type Value = number | number[] | ComplexValue | MatrixValue;
 export interface ComplexValue {
   re: number;
   im: number;
@@ -394,10 +440,14 @@ export interface BuildOptions {
   maxDepth?: number;
   // 許容誤差。条件分岐の比較と陰関数・不等式の判定で、これ以内のずれなら成り立つとみなす
   tolerance?: number;
-  // 3次元（photon3D）として組み立てる。z も予約され、z = f(x, y) や x, y の式は曲面になる
+  // 3次元（sinor3D）として組み立てる。z も予約され、z = f(x, y) や x, y の式は曲面になる
   space?: boolean;
+  // プロジェクト単位の計算上限（省略時は既定値）
+  limits?: ComputeLimits;
   // メディア等の外部サンプラー（name -> ExternalSampler）
   samplers?: Map<string, ExternalSampler>;
+  // 因果的入力信号（pointer(t) 等）の録画テープ
+  liveInputTape?: LiveInputTape;
   // まだ読み込み・デコード中のメディア関数名（未定義エラーの代わりに読み込み中と表示する）
   pendingMedia?: ReadonlySet<string>;
   // 出力インポートの循環検出用（内部利用）
@@ -459,22 +509,29 @@ export interface Program {
   styleErrors: Map<string, string>;
   // 行ごとのスタイル色数式のプレビュー情報（アイコンの色同期用）
   styleColors: Map<string, StyleColorPreview>;
+  // 行ごとのスタイル数式補完で優先表示する変数名（for / where / 媒介変数 / 座標）
+  styleVars: Map<string, string[]>;
   // 読み込み・デコード中のメディア関数名
   pendingMedia?: ReadonlySet<string>;
   // export 欄で紐付けた外部パラメータ評価関数（カメラ位置・注視点・表示範囲など）
   exportFns: Map<ExportTarget, Evaluator[]>;
+  exportSpaces: Map<ExportTarget, 'rgb' | 'hsv'>;
   exportErrors: Map<ExportTarget, string>;
   // export 欄の候補に出す定義済み変数名（表示用）
   exportCandidates: string[];
+  // 1 階 ODE のソルバー（発散時刻の警告表示・FRP 連携用）
+  odeSolvers: Map<string, OdeSolver>;
+  // 因果的入力信号（pointer(t) 等）を直接または間接に使用しているか（操作モード切替 UI の表示条件）
+  usesLiveInput: boolean;
 }
 
 const RESERVED = new Set(['x', 'y', 't', ...Object.keys(CONSTANTS)]);
 const RESERVED_3D = new Set([...RESERVED, 'z']);
 // 添字の引数として無効にする名前（x, y, z, t と数学定数）
 const SUB_RESERVED = new Set(['x', 'y', 'z', 't', ...Object.keys(CONSTANTS)]);
-const MAX_INSTANCES = 2000;
-const MAX_CURVE_INSTANCES = 100_000;
-const MAX_LIST_LENGTH = 1_000_000;
+let activeLimits: Required<ComputeLimits> = { ...DEFAULT_COMPUTE_LIMITS };
+let activeSpecializeExpr: ((n: Node, localNames?: Iterable<string>) => Node) | null = null;
+let activeSubEntries: SubEntry[] = [];
 
 type ExprStatement = Extract<Statement, { kind: 'expr' }>;
 
@@ -516,10 +573,14 @@ export function buildProgram(sourceFiles: SourceFile[], activeName: string, opti
     externalSamplers: new Map(),
     styleErrors: new Map(),
     styleColors: new Map(),
+    styleVars: new Map(),
     pendingMedia: options.pendingMedia,
     exportFns: new Map(),
+  exportSpaces: new Map(),
     exportErrors: new Map(),
     exportCandidates: [],
+    odeSolvers: new Map(),
+    usesLiveInput: false,
   };
   const reserved = program.space ? RESERVED_3D : RESERVED;
   const mediaNames = new Set<string>();
@@ -532,6 +593,10 @@ export function buildProgram(sourceFiles: SourceFile[], activeName: string, opti
   const byName = new Map(files.map((f) => [f.name, f]));
   const active = byName.get(activeName);
   if (!active) return program;
+  const hasPointerImport = !!active.liveInputs?.includes('pointer');
+  if (hasPointerImport) {
+    for (const name of LIVE_INPUT_NAMES) mediaNames.add(name);
+  }
   const renderTabNames = new Set<string>();
   for (const tabName of active.renderImports ?? []) {
     if (tabName !== PRELUDE && byName.has(tabName)) renderTabNames.add(tabName);
@@ -542,6 +607,11 @@ export function buildProgram(sourceFiles: SourceFile[], activeName: string, opti
   for (const f of files) for (const r of f.rows) definedWords(r.latex).forEach((w) => words.add(w));
   program.words = [...words];
 
+  const prevLimits = activeLimits;
+  const prevSpec = activeSpecializeExpr;
+  const prevSubs = activeSubEntries;
+  activeLimits = sanitizeComputeLimits(options.limits);
+  try {
   // 2. パース。各ファイルの imports をたどって、読み込むファイルの順番（優先度の低い順）を決める
   const parsedFiles = new Map<string, Parsed[]>();
   const parseFile = (f: SourceFile, report: boolean) => {
@@ -585,6 +655,7 @@ export function buildProgram(sourceFiles: SourceFile[], activeName: string, opti
     const vars = new Map<string, VarDef & { file: string }>();
     const subEntries: SubEntry[] = [];
     const others: Parsed[] = [];
+    const odeSystems: (OdeSystemSpec & { file: string })[] = [];
     let zeroPowZeroNode: { node: Node; rowId: string; isActive: boolean } | null = null;
     for (const name of order) {
       const isActive = name === activeName;
@@ -615,6 +686,7 @@ export function buildProgram(sourceFiles: SourceFile[], activeName: string, opti
             knownSubs,
             fnsHere,
             reserved,
+            odeSystems,
             mediaNames,
             isActive ? renderTabNames : undefined,
           );
@@ -630,7 +702,7 @@ export function buildProgram(sourceFiles: SourceFile[], activeName: string, opti
         }
       }
     }
-    return { fns, vars, subEntries, others, zeroPowZeroNode };
+    return { fns, vars, subEntries, others, odeSystems, zeroPowZeroNode };
   };
 
   let knownSubs: SubEntry[] = [];
@@ -642,7 +714,8 @@ export function buildProgram(sourceFiles: SourceFile[], activeName: string, opti
     if (sig === prevSig) break;
     prevSig = sig;
   }
-  const { fns, vars, subEntries, others, zeroPowZeroNode } = runCollect(knownSubs, true);
+  const { fns, vars, subEntries, others, odeSystems, zeroPowZeroNode } = runCollect(knownSubs, true);
+  activeSubEntries = subEntries;
 
   // 出力インポートされた別タブ（tab(x, y) -> (r, g, b, a)）とメディア等の外部サンプラーを関数として登録する
   const renderStack = options._renderStack ?? new Set<string>([activeName]);
@@ -711,6 +784,26 @@ export function buildProgram(sourceFiles: SourceFile[], activeName: string, opti
       if (sampler.name.length >= 2) words.add(sampler.name);
     }
   }
+  // 因果的入力信号（pointer(t), pressed(t), clickCount(t), clickTime(n), clickPos(n)）を登録する
+  const liveTape = options.liveInputTape ?? new LiveInputTape();
+  if (hasPointerImport) {
+    for (const sampler of createLiveInputSamplers(liveTape)) {
+      const key = fnKey(sampler.name, 0);
+      if (!fns.has(key)) {
+        fns.set(key, {
+          key,
+          name: sampler.name,
+          subCount: 0,
+          argCount: sampler.argCount,
+          general: null,
+          cases: [],
+          external: sampler,
+          file: PRELUDE,
+        });
+      }
+      words.add(sampler.name);
+    }
+  }
   if (options.pendingMedia) {
     for (const name of options.pendingMedia) {
       if (name.length >= 2) words.add(name);
@@ -760,7 +853,24 @@ export function buildProgram(sourceFiles: SourceFile[], activeName: string, opti
         ),
       };
     }
+    for (const sys of odeSystems) {
+      for (const v of sys.vars) {
+        v.rhs = resolve(v.rhs);
+        v.t0Node = resolve(v.t0Node);
+        v.initNode = resolve(v.initNode);
+      }
+    }
   }
+
+  // 高階関数（関数を引数に取る関数）を呼び出しごとに単相化する（CPU / 区間演算 / GPU GLSL 共通対応）
+  const hofErrorRows = new Set<string>();
+  const hof = specializeHigherOrder(fns, vars, others, (rowId, err) => {
+    hofErrorRows.add(rowId);
+    if (active.rows.some((r) => r.id === rowId)) {
+      results.set(rowId, { status: 'error', message: errorMessage(err) });
+    }
+  });
+  activeSpecializeExpr = hof.specializeExpr;
 
   let zeroPowZero = NaN;
   if (zeroPowZeroNode) {
@@ -778,6 +888,157 @@ export function buildProgram(sourceFiles: SourceFile[], activeName: string, opti
   }
 
   const compiler = new Compiler(fns, vars, options.maxDepth ?? DEFAULT_MAX_DEPTH, program.tolerance, zeroPowZero);
+  const isActiveRow = new Set(active.rows.map((r) => r.id));
+
+  // 1 階 ODE システムをコンパイルして OdeSolver を各状態関数に紐付ける
+  for (const sys of odeSystems) {
+    try {
+      const stateNames = new Set(sys.vars.map((v) => v.name));
+      // 1. 初期時刻 t_0 の評価（連立系は全員同じ t_0）
+      let t0 = NaN;
+      for (const v of sys.vars) {
+        const t0Node = hof.specializeExpr(v.t0Node);
+        const t0Deps = compiler.dependencies(t0Node);
+        if (t0Deps.size > 0) throw new CompileError('ODE の初期時刻には定数を書いてください');
+        const val = compiler.compileScalar(t0Node, [], 'ODE の初期時刻').fn(NaN, NaN, []);
+        if (!Number.isFinite(val)) throw new CompileError('ODE の初期時刻が有限な実数になっていません');
+        if (Number.isNaN(t0)) t0 = val;
+        else if (Math.abs(val - t0) > 1e-12) throw new CompileError('連立 ODE の初期時刻はすべて同じ値にしてください');
+      }
+
+      // 2. 初期値 y_0 と各状態変数の shape を決定（実数初期値でも右辺が複素数なら COMPLEX に昇格する）
+      const initCompiled = sys.vars.map((v) => {
+        const initNode = hof.specializeExpr(v.initNode);
+        const initDeps = compiler.dependencies(initNode);
+        if (initDeps.size > 0) throw new CompileError(`ODE の初期値 ${v.name}(${fmt(t0)}) に x, y, z, t は使えません`);
+        const c = compiler.compile(initNode, []);
+        const shape = c.pair
+          ? COMPLEX
+          : c.mat
+            ? shapeFromDims(c.mat[0], c.mat[1])
+            : c.fns.length;
+        return { spec: v, compiled: c, shape };
+      });
+      const rewrittenRhs = sys.vars.map((v) => hof.specializeExpr(rewriteOdeStateCalls(v.rhs, stateNames, 't')));
+
+      // 初期値が実数(1)でも右辺が複素数（例: dw/dt = i w, w(0) = 1）なら COMPLEX に昇格
+      const shapes = initCompiled.map((ic) => ic.shape);
+      for (let pass = 0; pass < shapes.length; pass++) {
+        let promoted = false;
+        let off = 0;
+        const probeParams: Param[] = [
+          { name: 't', offset: 0, dim: 1 },
+          ...initCompiled.map((ic, idx): Param => {
+            const s = shapes[idx];
+            const d = slots(s);
+            const p: Param =
+              s === COMPLEX
+                ? { name: ic.spec.name, offset: 1 + off, dim: 2, complex: true }
+                : isMatrixShape(s)
+                  ? { name: ic.spec.name, offset: 1 + off, dim: d, mat: shapeDims(s)! }
+                  : { name: ic.spec.name, offset: 1 + off, dim: d };
+            off += d;
+            return p;
+          }),
+        ];
+        for (let idx = 0; idx < shapes.length; idx++) {
+          if (shapes[idx] === 1 && compiler.shape(rewrittenRhs[idx], probeParams) === COMPLEX) {
+            shapes[idx] = COMPLEX;
+            promoted = true;
+          }
+        }
+        if (!promoted) break;
+      }
+
+      const varInfos: { spec: OdeVarSpec; shape: number; offset: number; dim: number }[] = [];
+      const y0List: number[] = [];
+      let offset = 0;
+      for (let idx = 0; idx < initCompiled.length; idx++) {
+        const ic = initCompiled[idx];
+        const shape = shapes[idx];
+        const dim = slots(shape);
+        if (shape === COMPLEX) {
+          if (ic.compiled.pair) {
+            const [re, im] = ic.compiled.pair(NaN, NaN, []);
+            y0List.push(re, im);
+          } else {
+            y0List.push(ic.compiled.fns[0](NaN, NaN, []), 0);
+          }
+        } else {
+          for (const f of ic.compiled.fns) y0List.push(f(NaN, NaN, []));
+        }
+        varInfos.push({ spec: ic.spec, shape, offset, dim });
+        offset += dim;
+      }
+
+      // 3. 右辺のコンパイル（独立変数 t が引数 0、続いて各状態変数のスロット）
+      const rhsParams: Param[] = [
+        { name: 't', offset: 0, dim: 1 },
+        ...varInfos.map((vi): Param =>
+          vi.shape === COMPLEX
+            ? { name: vi.spec.name, offset: 1 + vi.offset, dim: 2, complex: true }
+            : isMatrixShape(vi.shape)
+              ? { name: vi.spec.name, offset: 1 + vi.offset, dim: vi.dim, mat: shapeDims(vi.shape)! }
+              : { name: vi.spec.name, offset: 1 + vi.offset, dim: vi.dim },
+        ),
+      ];
+      const rhsParamNames = ['t', ...varInfos.map((vi) => vi.spec.name)];
+      const rhsFns: Evaluator[] = [];
+      for (let idx = 0; idx < varInfos.length; idx++) {
+        const vi = varInfos[idx];
+        const rewritten = rewrittenRhs[idx];
+        const rhsDeps = compiler.dependencies(rewritten, rhsParamNames);
+        if (rhsDeps.has('x') || rhsDeps.has('y') || rhsDeps.has('z')) {
+          throw new CompileError('1階 ODE の右辺に座標変数 x, y, z は使えません');
+        }
+        const rhsShape = compiler.shape(rewritten, rhsParams);
+        if (rhsShape !== null && rhsShape !== vi.shape && !(vi.shape === COMPLEX && rhsShape === 1)) {
+          throw new ShapeError(`d${vi.spec.name}/dt の右辺と初期値 ${vi.spec.name}(${fmt(t0)}) の形が合いません`);
+        }
+        const compiledRhs = compiler.compile(rewritten, rhsParams);
+        if (vi.shape === COMPLEX) {
+          const pairFn = compiledRhs.pair ?? ((x: number, y: number, a: number[]) => [compiledRhs.fns[0](x, y, a), 0] as [number, number]);
+          rhsFns.push(
+            (x, y, a) => pairFn(x, y, a)[0],
+            (x, y, a) => pairFn(x, y, a)[1],
+          );
+        } else {
+          const fast = compileFast(compiler, rewritten, rhsParams);
+          const fnsList = fast ?? compiledRhs.fns;
+          if (fnsList.length !== vi.dim) {
+            throw new ShapeError(`d${vi.spec.name}/dt の右辺と初期値 ${vi.spec.name}(${fmt(t0)}) の次元が合いません`);
+          }
+          rhsFns.push(...fnsList);
+        }
+      }
+
+      const sysUsesLive = rewrittenRhs.some((r) => compiler.usesLiveInput(r, rhsParamNames));
+      const solver = new OdeSolver(t0, Float64Array.from(y0List), rhsFns, { usesLiveInput: sysUsesLive });
+      if (sysUsesLive) {
+        solver.liveInputLimit = () => liveTape.tRec;
+        solver.liveInputStableLimit = () => liveTape.stableTRec;
+        solver.liveInputVersion = () => liveTape.version;
+        program.usesLiveInput = true;
+      }
+      program.odeSolvers.set(sys.rowId, solver);
+      for (const vi of varInfos) {
+        const def = fns.get(fnKey(vi.spec.name, 0));
+        if (def) {
+          def.ode = { solver, offset: vi.offset, returnShape: vi.shape, usesLiveInput: sysUsesLive };
+        }
+      }
+      if (isActiveRow.has(sys.rowId)) {
+        const names = varInfos.map((vi) => `${vi.spec.name}(t)`).join(', ');
+        const prefix = varInfos.length > 1 ? '連立 1階 ODE' : '1階 ODE';
+        results.set(sys.rowId, { status: 'definition', message: `${prefix}: ${names}（初期値 t = ${fmt(t0)}）` });
+      }
+    } catch (e) {
+      for (const v of sys.vars) fns.delete(fnKey(v.name, 0));
+      if (isActiveRow.has(sys.rowId)) {
+        results.set(sys.rowId, { status: 'error', message: errorMessage(e) });
+      }
+    }
+  }
 
   // export 候補の変数名を集め、紐付けられた export ターゲットを評価関数にコンパイルする
   const candidateNames = new Set<string>();
@@ -788,15 +1049,15 @@ export function buildProgram(sourceFiles: SourceFile[], activeName: string, opti
   }
   program.exportCandidates = [...candidateNames];
 
-  const EXPORT_DIMS: Record<ExportTarget, { dim: number; label: string }> = {
-    camPos: { dim: 3, label: '3 次元の点 (x, y, z)' },
-    camTarget: { dim: 3, label: '3 次元の点 (x, y, z)' },
-    camFov: { dim: 1, label: '数（ラジアン）' },
-    viewRange: { dim: 1, label: '正の数' },
-    lightDir: { dim: 3, label: '3 次元の方向 (x, y, z)' },
-    bgColor: { dim: 3, label: 'RGB の組 (r, g, b)' },
-    viewCenter: { dim: 2, label: '2 次元の点 (x, y)' },
-    viewScale: { dim: 1, label: '正の数' },
+  const EXPORT_DIMS: Record<ExportTarget, { dims: number[]; label: string }> = {
+    camPos: { dims: [3], label: '3 次元の点 (x, y, z)' },
+    camTarget: { dims: [3], label: '3 次元の点 (x, y, z)' },
+    camFov: { dims: [1], label: '数（ラジアン）' },
+    viewRange: { dims: [1], label: '正の数' },
+    lightDir: { dims: [3], label: '3 次元の方向 (x, y, z)' },
+    bgColor: { dims: [3, 4], label: 'RGB / HSV の組 (r, g, b[, a]) / (h, s, v[, a])' },
+    viewCenter: { dims: [2], label: '2 次元の点 (x, y)' },
+    viewScale: { dims: [1], label: '正の数' },
   };
   for (const b of active.exports ?? []) {
     if (b.enabled === false) continue;
@@ -822,12 +1083,13 @@ export function buildProgram(sourceFiles: SourceFile[], activeName: string, opti
       }
       const compiled = compiler.compile(vdef.body, []);
       const exp = EXPORT_DIMS[b.target];
-      if (compiled.pair || compiled.fns.length !== exp.dim) {
+      if (compiled.pair || (compiled.mat && compiled.mat[1] >= 2) || !exp.dims.includes(compiled.fns.length)) {
         program.exportErrors.set(b.target, `${exp.label} が必要です`);
         continue;
       }
       const fast = compileFast(compiler, vdef.body, []);
       program.exportFns.set(b.target, fast ?? compiled.fns);
+      if (b.target === 'bgColor' && b.space === 'hsv') program.exportSpaces.set(b.target, 'hsv');
       if (deps.has('t')) program.animated = true;
     } catch (e) {
       program.exportErrors.set(b.target, errorMessage(e));
@@ -835,10 +1097,23 @@ export function buildProgram(sourceFiles: SourceFile[], activeName: string, opti
   }
 
   // 定義そのものにエラーがないか確かめる（表示中のファイルの行だけ報告する）
-  const isActiveRow = new Set(active.rows.map((r) => r.id));
   for (const def of fns.values()) {
+    if (def.ode) continue;
+    if (hof.generatedKeys.has(def.key)) continue;
     const rowIds = [...(def.general ? [def.general.rowId] : []), ...def.cases.map((c) => c.rowId)];
     if (!rowIds.some((id) => isActiveRow.has(id))) continue;
+    if (hof.hofMasks.has(def.key) || hof.fnReturnKeys.has(def.key)) {
+      const mask = hof.hofMasks.get(def.key);
+      const sampleParams = def.general?.params.slice(def.subCount) ?? def.cases[0]?.params.slice(def.subCount) ?? [];
+      const sig = sampleParams.map((p, i) => (mask?.[i] ? `${p}` : p)).join(', ');
+      const kindLabel = hof.fnReturnKeys.has(def.key) && !mask?.some(Boolean) ? '関数返し' : '高階関数';
+      for (const id of rowIds) {
+        if (!results.has(id)) {
+          results.set(id, { status: 'definition', message: `${kindLabel} ${def.name}(${sig})` });
+        }
+      }
+      continue;
+    }
     try {
       // 引数がすべて数のときで試す。点を受け取る関数は、数では形が合わないことがあるが
       // それは呼び出す側で決まるので、ここでは形の誤り（ShapeError）は報告しない
@@ -887,7 +1162,15 @@ export function buildProgram(sourceFiles: SourceFile[], activeName: string, opti
   const rowsById = new Map(active.rows.map((r) => [r.id, r]));
   const varRowDone = new Set<string>();
   for (const def of vars.values()) {
-    if (!isActiveRow.has(def.rowId)) continue;
+    if (!isActiveRow.has(def.rowId) || hofErrorRows.has(def.rowId)) continue;
+    // 関数値（h = g, h = \sin, h = f \circ g, h = x \mapsto ..., h = shift(g, 1)）は数値評価せず定義として扱う
+    if (hof.fnVarNames.has(def.name)) {
+      if (!varRowDone.has(def.rowId)) {
+        varRowDone.add(def.rowId);
+        results.set(def.rowId, { status: 'definition', message: `関数 ${def.name}` });
+      }
+      continue;
+    }
     try {
       const deps = compiler.dependencies(def.body);
       const compiled = compiler.compile(def.body, []);
@@ -898,9 +1181,10 @@ export function buildProgram(sourceFiles: SourceFile[], activeName: string, opti
         results.set(def.rowId, { status: 'definition', message: `定義（${[...deps].join(', ')} に依存する式）` });
         continue;
       }
-      // 点の定義 P = (1, 2) は、その点も描く（複素数は点ではないので描かない）
+      // 点の定義 P = (1, 2) や列ベクトル v = A(1, 0)^\top は、その点も描く（複素数や 2×2 以上の行列は描かない）
+      const isMat = !!compiled.mat && compiled.mat[1] >= 2;
       const row = rowsById.get(def.rowId)!;
-      if (dim >= 2 && !compiled.pair) {
+      if (dim >= 2 && !compiled.pair && !isMat) {
         const isAnim = deps.has('t');
         if (isAnim) program.animated = true;
         if (!row.hidden) {
@@ -920,8 +1204,14 @@ export function buildProgram(sourceFiles: SourceFile[], activeName: string, opti
       else
         results.set(def.rowId, {
           status: 'definition',
-          message: compiled.pair ? '定義（t で動く複素数）' : dim >= 2 ? `定義（t で動く ${dim} 次元の点）` : '定義（t に依存する式）',
-          ...(!compiled.pair && dim >= 2 ? { visual: 'point' as const } : {}),
+          message: compiled.pair
+            ? '定義（t で動く複素数）'
+            : isMat
+              ? `定義（t で動く ${compiled.mat![0]}×${compiled.mat![1]} 行列）`
+              : dim >= 2
+                ? `定義（t で動く ${dim} 次元の点）`
+                : '定義（t に依存する式）',
+          ...(!compiled.pair && !isMat && dim >= 2 ? { visual: 'point' as const } : {}),
         });
     } catch (e) {
       results.set(def.rowId, { status: 'error', message: errorMessage(e) });
@@ -930,6 +1220,7 @@ export function buildProgram(sourceFiles: SourceFile[], activeName: string, opti
 
   // 4. 描画する行を分類してコンパイルする
   for (const p of others) {
+    if (hofErrorRows.has(p.row.id)) continue;
     try {
       const fastFor = tryCompileParameterizedFor(p.stmt, p.row, compiler, program);
       if (fastFor) {
@@ -981,6 +1272,62 @@ export function buildProgram(sourceFiles: SourceFile[], activeName: string, opti
     }
   }
 
+  // アクティブ行（描画・変数・export・ODE）が因果的入力信号を実際に参照しているか判定する
+  if (hasPointerImport && !program.usesLiveInput) {
+    const checkNode = (n: Node, params: string[] = []): boolean => compiler.usesLiveInput(n, params);
+    outer: for (const p of others) {
+      for (const item of p.stmt.items) {
+        if (checkNode(item)) {
+          program.usesLiveInput = true;
+          break outer;
+        }
+      }
+      for (const c of p.stmt.clauses) {
+        if (c.kind === 'where') {
+          for (const d of c.defs) {
+            if (checkNode(d.value)) {
+              program.usesLiveInput = true;
+              break outer;
+            }
+          }
+        } else {
+          for (const s of c.items) {
+            if (s.kind === 'range' && (checkNode(s.lo) || checkNode(s.hi))) {
+              program.usesLiveInput = true;
+              break outer;
+            }
+            if (s.kind === 'cond' && s.cond.items.some((it) => checkNode(it))) {
+              program.usesLiveInput = true;
+              break outer;
+            }
+            if (s.kind === 'list' && s.list.items.some((it) => checkNode(it))) {
+              program.usesLiveInput = true;
+              break outer;
+            }
+          }
+        }
+      }
+    }
+    if (!program.usesLiveInput) {
+      for (const def of vars.values()) {
+        if (isActiveRow.has(def.rowId) && checkNode(def.body)) {
+          program.usesLiveInput = true;
+          break;
+        }
+      }
+    }
+    if (!program.usesLiveInput) {
+      for (const b of active.exports ?? []) {
+        if (b.enabled === false) continue;
+        const vdef = vars.get(b.varName.trim());
+        if (vdef && checkNode(vdef.body)) {
+          program.usesLiveInput = true;
+          break;
+        }
+      }
+    }
+  }
+
   // 5. 色マッピングを GPU 用のシェーダーにする
   if (program.fields.length > 0) {
     try {
@@ -1001,6 +1348,11 @@ export function buildProgram(sourceFiles: SourceFile[], activeName: string, opti
   }
 
   return program;
+  } finally {
+    activeLimits = prevLimits;
+    activeSpecializeExpr = prevSpec;
+    activeSubEntries = prevSubs;
+  }
 }
 
 class Unsupported extends Error {}
@@ -1012,6 +1364,9 @@ function evaluate(c: Compiled): Value {
     return { re, im };
   }
   const vs = c.fns.map((f) => f(NaN, NaN, []));
+  if (c.mat && c.mat[1] >= 2) {
+    return { rows: c.mat[0], cols: c.mat[1], data: vs };
+  }
   return vs.length === 1 ? vs[0] : vs;
 }
 
@@ -1334,12 +1689,13 @@ function collectDefinition(
   knownSubs: SubEntry[],
   fnsHere: Set<string>,
   reserved: Set<string>,
+  odeSystems: (OdeSystemSpec & { file: string })[],
   mediaNames?: ReadonlySet<string>,
   renderTabNames?: ReadonlySet<string>,
 ): boolean {
   if (p.row.interpret === 'equation') return false;
   if (p.group) {
-    collectDefinitionGroup(p.group, p.row, p.file, fns, vars, subEntries, knownSubs, fnsHere, reserved, mediaNames, renderTabNames);
+    collectDefinitionGroup(p.group, p.row, p.file, fns, vars, subEntries, knownSubs, fnsHere, reserved, odeSystems, mediaNames, renderTabNames);
     return true;
   }
   const { row, file } = p;
@@ -1396,6 +1752,18 @@ function collectDefinition(
   }
 
   if (stmt.ops.length !== 1) return false;
+  // 多段括弧の定義（例: shift(f, a)(x) = f(x - a)）を shift(f, a) = x \mapsto f(x - a) に脱糖する
+  let uncurriedLhs = stmt.items[0];
+  let uncurriedRhs = stmt.items[1];
+  while (uncurriedLhs.k === 'callExpr') {
+    const cArgs = uncurriedLhs.args;
+    if (!cArgs.every((a) => a.k === 'var')) break;
+    uncurriedRhs = { k: 'lambda', params: cArgs.map((a) => (a as { k: 'var'; name: string }).name), body: uncurriedRhs };
+    uncurriedLhs = uncurriedLhs.callee;
+  }
+  if (uncurriedLhs !== stmt.items[0]) {
+    stmt = { ...stmt, items: [uncurriedLhs, uncurriedRhs] };
+  }
   const rawLhs = stmt.items[0];
   const canDef =
     (rawLhs.k === 'var' && !reserved.has(rawLhs.name)) ||
@@ -1479,7 +1847,7 @@ function collectDefinition(
   return true;
 }
 
-// 1つの式枠内に改行で並んだ複数の定義（数列・関数列のベースケース＋一般項）をまとめて登録する
+// 1つの式枠内に改行で並んだ複数の定義（1階 ODE または数列・関数列のベースケース＋一般項）をまとめて登録する
 function collectDefinitionGroup(
   group: ExprStatement[],
   row: Row,
@@ -1490,9 +1858,14 @@ function collectDefinitionGroup(
   knownSubs: SubEntry[],
   fnsHere: Set<string>,
   reserved: Set<string>,
+  odeSystems: (OdeSystemSpec & { file: string })[],
   mediaNames?: ReadonlySet<string>,
   renderTabNames?: ReadonlySet<string>,
 ) {
+  if (group.some((st) => st.items[0]?.k === 'deriv')) {
+    collectOdeGroup(group, row, file, fns, vars, fnsHere, reserved, odeSystems, mediaNames, renderTabNames);
+    return;
+  }
   type Item = {
     lhs: Extract<Node, { k: 'apply' }>;
     rhs: Node;
@@ -1589,6 +1962,108 @@ function collectDefinitionGroup(
   }
 }
 
+// 1 階 ODE の式枠（例: dS/dt = ... と S(0) = ...、または連立 du/dt = v, dv/dt = -u, u(0) = 1, v(0) = 0）を収集する
+function collectOdeGroup(
+  group: ExprStatement[],
+  row: Row,
+  file: string,
+  fns: Map<string, FnDef & { file: string }>,
+  vars: Map<string, VarDef & { file: string }>,
+  fnsHere: Set<string>,
+  reserved: Set<string>,
+  odeSystems: (OdeSystemSpec & { file: string })[],
+  mediaNames?: ReadonlySet<string>,
+  renderTabNames?: ReadonlySet<string>,
+) {
+  const rules = new Map<string, Node>();
+  const inits = new Map<string, { t0Node: Node; initNode: Node }>();
+  const order: string[] = [];
+  const remember = (name: string) => {
+    if (!order.includes(name)) order.push(name);
+  };
+
+  for (const rawStmt of group) {
+    if (rawStmt.clauses.some((cl) => cl.kind === 'for')) throw new CompileError('ODE の定義には for を使えません');
+    if (rawStmt.ops.length !== 1 || rawStmt.ops[0] !== '=') {
+      throw new CompileError('1階 ODE は「dS/dt = …」と「S(0) = …」の等式で書いてください');
+    }
+    const stmt = applyWhere(rawStmt);
+    if (stmt.rhsList) throw new CompileError('ODE の右辺にカンマ列は書けません');
+    const [lhs, rhs] = stmt.items;
+
+    if (lhs.k === 'deriv') {
+      if (lhs.order || lhs.body.k === 'deriv') {
+        throw new CompileError('ODE は 1 階のみ対応です（2 階以上は (位置, 速度) の連立 1 階に書き直してください）');
+      }
+      if (lhs.v !== 't') {
+        throw new CompileError('1階 ODE の独立変数は t にしてください（例: dS/dt = …）');
+      }
+      let name: string | null = null;
+      if (lhs.body.k === 'var') name = lhs.body.name;
+      else if (
+        lhs.body.k === 'apply' &&
+        !lhs.body.sub &&
+        lhs.body.args &&
+        lhs.body.args.length === 1 &&
+        lhs.body.args[0].k === 'var' &&
+        lhs.body.args[0].name === 't'
+      ) {
+        name = lhs.body.name;
+      }
+      if (!name) throw new CompileError('ODE の左辺は dS/dt または d/dt S の形にしてください');
+      if (reserved.has(name)) {
+        throw new CompileError(`ODE の状態変数に "${name}" は使えません（S, P, u, v, w, θ などを使ってください）`);
+      }
+      if (rules.has(name)) throw new CompileError(`d${name}/dt が重複して定義されています`);
+      rules.set(name, rhs);
+      remember(name);
+      continue;
+    }
+
+    if (lhs.k === 'apply' && !lhs.sub && lhs.args && lhs.args.length === 1) {
+      const name = lhs.name;
+      if (reserved.has(name)) {
+        throw new CompileError(`ODE の状態変数に "${name}" は使えません（S, P, u, v, w, θ などを使ってください）`);
+      }
+      if (inits.has(name)) throw new CompileError(`${name} の初期値が重複して定義されています`);
+      inits.set(name, { t0Node: lhs.args[0], initNode: rhs });
+      remember(name);
+      continue;
+    }
+
+    throw new CompileError('1階 ODE は「dS/dt = …」と「S(0) = …」の組で書いてください');
+  }
+
+  for (const name of order) {
+    if (!rules.has(name)) throw new CompileError(`ODE の変化のルール d${name}/dt = … が書かれていません`);
+    if (!inits.has(name)) throw new CompileError(`ODE の初期値 ${name}(0) = … が書かれていません`);
+  }
+
+  const odeVars: OdeVarSpec[] = [];
+  for (const name of order) {
+    assertNotExternalName(name, mediaNames, renderTabNames);
+    const key = fnKey(name, 0);
+    const prev = fns.get(key) ?? vars.get(name);
+    if (prev && prev.file === file && (fnsHere.has(key) || vars.has(name))) {
+      throw new DuplicateDefError(`"${name}" は既に定義されています`);
+    }
+    vars.delete(name);
+    fns.set(key, {
+      key,
+      name,
+      subCount: 0,
+      argCount: 1,
+      general: null,
+      cases: [],
+      file,
+    });
+    fnsHere.add(key);
+    const init = inits.get(name)!;
+    odeVars.push({ name, rhs: rules.get(name)!, t0Node: init.t0Node, initNode: init.initNode, rowId: row.id });
+  }
+  odeSystems.push({ rowId: row.id, file, vars: odeVars });
+}
+
 // 式の中の添字つき呼び出し（apply）を、定義の添字パターンに合わせて正規化する
 function resolveSubscripts(n: Node, entries: SubEntry[]): Node {
   const r = (c: Node) => resolveSubscripts(c, entries);
@@ -1632,11 +2107,20 @@ function resolveSubscripts(n: Node, entries: SubEntry[]): Node {
       return { ...n, lo: r(n.lo), hi: r(n.hi), body: r(n.body) };
     case 'deriv':
       return { ...n, body: r(n.body), at: n.at ? r(n.at) : null, ...(n.order ? { order: r(n.order) } : {}) };
+    case 'lambda':
+      return { ...n, body: r(n.body) };
+    case 'compose':
+      return { ...n, f: r(n.f), g: r(n.g) };
+    case 'callExpr':
+      return { ...n, callee: r(n.callee), args: n.args.map(r) };
+    case 'matrix':
+      return { k: 'matrix', rows: n.rows.map((row) => row.map(r)) };
+    case 'transpose':
+      return { ...n, a: r(n.a) };
+    case 'matIndex':
+      return { k: 'matIndex', a: r(n.a), row: r(n.row), col: r(n.col) };
   }
 }
-
-// 列の項の数の上限（... で書いた等差数列）
-const MAX_LIST = 1_000_000;
 
 // 数で書かれた項の値（-3 も）。数でなければ null
 const constNum = (n: Node): number | null => (n.k === 'num' ? n.v : n.k === 'neg' && n.a.k === 'num' ? -n.a.v : null);
@@ -1666,7 +2150,7 @@ function defineList(def: FnDef, n: string, argParams: string[], list: ListSpec, 
   if (count < before.length || !close(first + (count - 1) * d, end)) {
     throw new CompileError(`終わりの値 ${end} が、${first} から ${d} ずつ進む列の項になっていません`);
   }
-  if (count > MAX_LIST) throw new CompileError(`列の項が多すぎます（${MAX_LIST} 項まで）`);
+  if (count > activeLimits.maxListLength) throw new CompileError(`列の項が多すぎます（${activeLimits.maxListLength.toLocaleString()} 項まで）`);
   // 一般項: 添字が 1 から count までの整数なら first + (n − 1)d、それ以外は未定義
   const v: Node = { k: 'var', name: n };
   const inRange: Node = {
@@ -1696,7 +2180,7 @@ function expandLists(instances: ExpandedInstance[], c: Compiler): ExpandedInstan
       continue;
     }
     const len = Math.min(...lists.values());
-    if (out.length + len > MAX_INSTANCES) throw new CompileError(`列が長すぎます（${MAX_INSTANCES} 個まで描けます）`);
+    if (out.length + len > activeLimits.maxInstances) throw new CompileError(`列が長すぎます（${activeLimits.maxInstances.toLocaleString()} 個まで描けます）`);
     for (let k = 1; k <= len; k++) {
       const map = new Map<string, Node>([...lists.keys()].map((name) => [name, { k: 'apply', name, sub: [num(k)], args: null }]));
       const nextEnv = new Map(inst.env);
@@ -1838,8 +2322,8 @@ function expandClauses(stmt: ExprStatement, c: Compiler): ExpandedInstance[] {
             const e = new Map(env);
             e.set(vl.name, num(v));
             grown.push(e);
-            if (nextStates.length + grown.length > MAX_INSTANCES) {
-              throw new CompileError(`for の組み合わせが多すぎます（${MAX_INSTANCES} 個まで）`);
+            if (nextStates.length + grown.length > activeLimits.maxInstances) {
+              throw new CompileError(`for の組み合わせが多すぎます（${activeLimits.maxInstances.toLocaleString()} 個まで）`);
             }
           }
         }
@@ -1917,7 +2401,7 @@ function listValues(list: { items: Node[]; dotsAt: number | null }, c: Compiler)
     const v = start + step * i;
     if ((step > 0 && v > end + 1e-9 * Math.abs(step)) || (step < 0 && v < end - 1e-9 * Math.abs(step))) break;
     out.push(parseFloat(v.toPrecision(12)));
-    if (out.length > MAX_INSTANCES) throw new CompileError(`リストが長すぎます（${MAX_INSTANCES} 個まで）`);
+    if (out.length > activeLimits.maxInstances) throw new CompileError(`リストが長すぎます（${activeLimits.maxInstances.toLocaleString()} 個まで）`);
   }
   return [...out, ...vals.slice(list.dotsAt + 1)];
 }
@@ -2005,7 +2489,7 @@ function tryCompileParameterizedFor(
 
     const addCount = listItems.length;
     const nextStride = prevStride + addCount;
-    let cap = Math.max(64, Math.min(MAX_LIST_LENGTH, count * 8));
+    let cap = Math.max(64, Math.min(activeLimits.maxListLength, count * 8));
     let nextGrid = new Float64Array(cap * nextStride);
     let nextCount = 0;
     const argBuf = new Array<number>(prevStride);
@@ -2026,8 +2510,8 @@ function tryCompileParameterizedFor(
         const v = start + step * i;
         if ((step > 0 && v > end + 1e-9 * Math.abs(step)) || (step < 0 && v < end - 1e-9 * Math.abs(step))) break;
         out.push(parseFloat(v.toPrecision(12)));
-        if (out.length > MAX_LIST_LENGTH) {
-          throw new CompileError(`リストが長すぎます（${MAX_LIST_LENGTH.toLocaleString()} 個まで）`);
+        if (out.length > activeLimits.maxListLength) {
+          throw new CompileError(`リストが長すぎます（${activeLimits.maxListLength.toLocaleString()} 個まで）`);
         }
       }
       return [...out, ...vals.slice(item.dotsAt + 1)];
@@ -2036,7 +2520,7 @@ function tryCompileParameterizedFor(
     const ensureCap = (need: number) => {
       if (need <= cap) return;
       let nc = cap;
-      while (nc < need) nc = Math.min(MAX_LIST_LENGTH, nc * 2);
+      while (nc < need) nc = Math.min(activeLimits.maxListLength, nc * 2);
       const grown = new Float64Array(nc * nextStride);
       grown.set(nextGrid.subarray(0, nextCount * nextStride));
       nextGrid = grown;
@@ -2046,8 +2530,8 @@ function tryCompileParameterizedFor(
     const curAdded = new Float64Array(addCount);
     const emitCombos = (lists: number[][], depth: number, rowOffset: number) => {
       if (depth === lists.length) {
-        if (nextCount >= MAX_LIST_LENGTH) {
-          throw new CompileError(`for の組み合わせが多すぎます（${MAX_LIST_LENGTH.toLocaleString()} 個まで）`);
+        if (nextCount >= activeLimits.maxListLength) {
+          throw new CompileError(`for の組み合わせが多すぎます（${activeLimits.maxListLength.toLocaleString()} 個まで）`);
         }
         ensureCap(nextCount + 1);
         const dst = nextCount * nextStride;
@@ -2081,8 +2565,8 @@ function tryCompileParameterizedFor(
   const broadcastLists = new Map<string, number>();
   for (const it of items) collectBareLists(it, c, varNames, broadcastLists);
   if (broadcastLists.size > 0) {
-    if (count > MAX_INSTANCES) {
-      throw new CompileError(`この式の種類の for は ${MAX_INSTANCES} 個までです（点・値は ${MAX_LIST_LENGTH.toLocaleString()} 個、曲線は ${MAX_CURVE_INSTANCES.toLocaleString()} 本まで対応）`);
+    if (count > activeLimits.maxInstances) {
+      throw new CompileError(`この式の種類の for は ${activeLimits.maxInstances.toLocaleString()} 個までです（点・値は ${activeLimits.maxListLength.toLocaleString()} 個、曲線は ${activeLimits.maxCurveInstances.toLocaleString()} 本まで対応）`);
     }
     return null;
   }
@@ -2108,14 +2592,14 @@ function tryCompileParameterizedFor(
       rhsBody = lhs;
     }
     if (!axis || !rhsBody) {
-      if (count > MAX_INSTANCES) {
-        throw new CompileError(`陰関数・不等式の for は ${MAX_INSTANCES} 個までです`);
+      if (count > activeLimits.maxInstances) {
+        throw new CompileError(`陰関数・不等式の for は ${activeLimits.maxInstances.toLocaleString()} 個までです`);
       }
       return null;
     }
     if (program.space) return null;
-    if (count > MAX_CURVE_INSTANCES) {
-      throw new CompileError(`曲線の for は ${MAX_CURVE_INSTANCES.toLocaleString()} 本までです`);
+    if (count > activeLimits.maxCurveInstances) {
+      throw new CompileError(`曲線の for は ${activeLimits.maxCurveInstances.toLocaleString()} 本までです`);
     }
     if (count < 16) return null;
     const deps = c.dependencies(rhsBody, varNames);
@@ -2153,8 +2637,8 @@ function tryCompileParameterizedFor(
 
   // 媒介変数表示 (fx(s), fy(s)) for lo <= s <= hi + for リスト（最大 10 万本）
   if (rangeRaw) {
-    if (count > MAX_CURVE_INSTANCES) {
-      throw new CompileError(`媒介変数表示の for は ${MAX_CURVE_INSTANCES.toLocaleString()} 本までです`);
+    if (count > activeLimits.maxCurveInstances) {
+      throw new CompileError(`媒介変数表示の for は ${activeLimits.maxCurveInstances.toLocaleString()} 本までです`);
     }
     if (count < 16) return null;
     const loDeps = c.dependencies(rangeRaw.lo, varNames);
@@ -2212,7 +2696,7 @@ function tryCompileParameterizedFor(
   try {
     shape = c.shape(body, params);
   } catch {
-    if (count > MAX_INSTANCES) throw new CompileError(`for の組み合わせが多すぎます（${MAX_INSTANCES} 個まで）`);
+    if (count > activeLimits.maxInstances) throw new CompileError(`for の組み合わせが多すぎます（${activeLimits.maxInstances.toLocaleString()} 個まで）`);
     return null;
   }
   if (shape === null) return null;
@@ -2224,8 +2708,8 @@ function tryCompileParameterizedFor(
   const label = options.find((o) => o.id === chosen)?.label ?? '点';
 
   if (chosen === 'explicit-y' && !complex && dim === 1 && count >= 16) {
-    if (count > MAX_CURVE_INSTANCES) {
-      throw new CompileError(`曲線の for は ${MAX_CURVE_INSTANCES.toLocaleString()} 本までです`);
+    if (count > activeLimits.maxCurveInstances) {
+      throw new CompileError(`曲線の for は ${activeLimits.maxCurveInstances.toLocaleString()} 本までです`);
     }
     const compiled = c.compile(body, params);
     const fast = !row.hidden ? compileFast(c, body, params)?.[0] : null;
@@ -2267,7 +2751,7 @@ function tryCompileParameterizedFor(
     try {
       compiled = c.compile(body, params);
     } catch {
-      if (count > MAX_INSTANCES) throw new CompileError(`for の組み合わせが多すぎます（${MAX_INSTANCES} 個まで）`);
+      if (count > activeLimits.maxInstances) throw new CompileError(`for の組み合わせが多すぎます（${activeLimits.maxInstances.toLocaleString()} 個まで）`);
       return null;
     }
     const fast = !row.hidden ? compileFast(c, body, params) : null;
@@ -2317,7 +2801,7 @@ function tryCompileParameterizedFor(
     try {
       compiled = c.compile(body, params);
     } catch {
-      if (count > MAX_INSTANCES) throw new CompileError(`for の組み合わせが多すぎます（${MAX_INSTANCES} 個まで）`);
+      if (count > activeLimits.maxInstances) throw new CompileError(`for の組み合わせが多すぎます（${activeLimits.maxInstances.toLocaleString()} 個まで）`);
       return null;
     }
     const fast = compileFast(c, body, params);
@@ -2345,8 +2829,8 @@ function tryCompileParameterizedFor(
     };
   }
 
-  if (count > MAX_INSTANCES) {
-    throw new CompileError(`この式の種類の for は ${MAX_INSTANCES} 個までです（点・値のリストは ${MAX_LIST_LENGTH.toLocaleString()} 個まで対応）`);
+  if (count > activeLimits.maxInstances) {
+    throw new CompileError(`この式の種類の for は ${activeLimits.maxInstances.toLocaleString()} 個までです（点・値のリストは ${activeLimits.maxListLength.toLocaleString()} 個まで対応）`);
   }
   return null;
 }
@@ -2467,6 +2951,22 @@ function compileStyleExprs(
   c: Compiler,
   program: Program,
 ): StyleFns | undefined {
+  // スタイル数式欄の入力補完で優先表示する変数（for / where / 媒介変数 / 座標）を常に記録する
+  const styleVarSet = new Set<string>();
+  for (const p of params) styleVarSet.add(p.name);
+  if (env) for (const k of env.keys()) styleVarSet.add(k);
+  styleVarSet.add('x');
+  styleVarSet.add('y');
+  if (program.space) styleVarSet.add('z');
+  const prevStyleVars = program.styleVars.get(row.id);
+  if (prevStyleVars) {
+    for (const v of styleVarSet) {
+      if (!prevStyleVars.includes(v)) prevStyleVars.push(v);
+    }
+  } else {
+    program.styleVars.set(row.id, [...styleVarSet]);
+  }
+
   const st = row.style;
   if (!st) return undefined;
   const colorRaw = st.colorExpr?.trim() ?? '';
@@ -2487,7 +2987,9 @@ function compileStyleExprs(
       throw new CompileError(`${label}の数式は単一の式で書いてください`);
     }
     let node = stmts[0].items[0];
+    if (activeSubEntries.length > 0) node = resolveSubscripts(node, activeSubEntries);
     if (env && env.size > 0) node = substitute(node, env);
+    if (activeSpecializeExpr) node = activeSpecializeExpr(node, baseNames);
     const deps = c.dependencies(node, baseNames);
     if (deps.has('t')) program.animated = true;
     return { node, deps };
@@ -2674,6 +3176,13 @@ function compileRow(
     const dim = fns.length;
     const deps = c.dependencies(e, range ? [range.name] : []);
 
+    if (compiled.mat && compiled.mat[1] >= 2) {
+      if (range || deps.size > 0) {
+        throw new Unsupported(`${compiled.mat[0]}×${compiled.mat[1]} 行列はそのまま描けません（ベクトルを掛けるか、成分 A_{i,j} や det / tr を取り出してください）`);
+      }
+      return { kind: 'value', value: evaluate(compiled) };
+    }
+
     if (range) {
       if (dim < 2) throw new Unsupported('連続した範囲の for（媒介変数表示）は、点 (a, b) の式にだけ使えます');
       if (deps.has('x') || deps.has('y')) throw new Unsupported('媒介変数表示の式に x, y は使えません');
@@ -2857,7 +3366,7 @@ function compileRow(
   return { kind: 'plot', message: isEq ? '陰関数' : '不等式', visual: isEq ? 'line' : 'ineq' };
 }
 
-// 3次元（photon3D）の行の分類。描けるのは曲面（z=f(x,y), x=f(y,z), y=f(x,z)）、媒介変数曲面、空間曲線、点、音
+// 3次元（sinor3D）の行の分類。描けるのは曲面（z=f(x,y), x=f(y,z), y=f(x,z)）、媒介変数曲面、空間曲線、点、音
 function compileRow3d(
   items: Node[],
   ops: CmpOp[],
@@ -2996,6 +3505,12 @@ function compileRow3d(
       if (deps.size > 0) throw new Unsupported('3次元では複素数の式は描けません（Re、Im で実数にしてください）');
       return { kind: 'value', value: evaluate(compiled) };
     }
+    if (compiled.mat && compiled.mat[1] >= 2) {
+      if (range || deps.size > 0) {
+        throw new Unsupported(`${compiled.mat[0]}×${compiled.mat[1]} 行列はそのまま描けません（ベクトルを掛けるか、成分 A_{i,j} や det / tr を取り出してください）`);
+      }
+      return { kind: 'value', value: evaluate(compiled) };
+    }
     if (range) {
       if (dim < 2 || dim > 3) throw new Unsupported('空間曲線は (a, b, c) の式に for 0 ≤ s ≤ 1 をつけて書きます');
       if (deps.has('x') || deps.has('y') || deps.has('z')) throw new Unsupported('空間曲線の式に x, y, z は使えません');
@@ -3127,6 +3642,7 @@ function addField(
       const stmts = parseRowStatements(opacityExprRaw);
       if (stmts.length === 1 && stmts[0].items.length === 1) {
         let on = stmts[0].items[0];
+        if (activeSubEntries.length > 0) on = resolveSubscripts(on, activeSubEntries);
         if (env && env.size > 0) on = substitute(on, env);
         opacityAnimated = c.dependencies(on, []).has('t');
       }

@@ -14,6 +14,7 @@ import type { Clause, CmpOp, Cond, ForClause, ListSpec, Node, Statement } from '
 import { bin, num, subBindKey } from './ast';
 import { CMD_FUNCTIONS, INVERSE, PLAIN_FUNCTIONS } from './builtins';
 import { LatexError, tokenize, type Token } from './lexer';
+import { MAX_MAT_DIM } from './matrix';
 
 const GREEK = new Set([
   'alpha', 'beta', 'gamma', 'delta', 'epsilon', 'varepsilon', 'zeta', 'eta', 'theta', 'vartheta', 'iota',
@@ -25,6 +26,9 @@ const CMP_OPS = new Set(['=', '<', '>', '<=', '>=', '!=']);
 const TEXT_CMDS = new Set(['operatorname', 'mathrm', 'text', 'textrm', 'mathit']);
 // \operatorname{Re} などで書く複素数の関数（名前 → 関数）
 const COMPLEX_WORDS: Record<string, string> = { Re: 're', Im: 'im', re: 're', im: 'im', arg: 'arg', conj: 'conj' };
+// \operatorname{tr} / \det などで書く行列の関数
+const MATRIX_WORDS: Record<string, string> = { det: 'det', tr: 'tr' };
+const MATRIX_ENVS = new Set(['pmatrix', 'bmatrix', 'matrix', 'smallmatrix']);
 const KEYWORDS = ['where', 'for'] as const;
 
 export class ParseError extends Error {}
@@ -105,6 +109,7 @@ const isSym = (tok: Token | undefined, v: string) => !!tok && tok.t === 'sym' &&
 
 const isReservedWord = (w: string) =>
   w in COMPLEX_WORDS ||
+  w in MATRIX_WORDS ||
   w in INVERSE ||
   CMD_FUNCTIONS.has(w) ||
   PLAIN_FUNCTIONS.includes(w) ||
@@ -461,6 +466,22 @@ class Parser {
   }
 
   private expr(): Node {
+    const left = this.addExpr();
+    if (this.isSym('mapsto')) {
+      const params: string[] = [];
+      if (left.k === 'var') params.push(left.name);
+      else if (left.k === 'tuple' && left.items.every((it) => it.k === 'var')) {
+        for (const it of left.items) params.push((it as { k: 'var'; name: string }).name);
+      } else {
+        throw new ParseError('\\mapsto の左辺は変数名（例: x や (x, y)）にしてください');
+      }
+      this.next();
+      return { k: 'lambda', params, body: this.expr() };
+    }
+    return left;
+  }
+
+  private addExpr(): Node {
     let left = this.term();
     while (this.isSym('+') || this.isSym('-')) {
       const op = (this.next() as { v: '+' | '-' }).v;
@@ -499,12 +520,36 @@ class Parser {
       this.next();
       return this.unary();
     }
-    return this.power();
+    return this.composeExpr();
+  }
+
+  // f \circ g（右結合。g を先に適用してから f を適用）
+  private composeExpr(): Node {
+    const left = this.power();
+    if (this.isSym('circ')) {
+      this.next();
+      return { k: 'compose', f: left, g: this.composeExpr() };
+    }
+    return left;
   }
 
   private power(): Node {
+    const wasParen = this.isSym('(');
     const base = this.postfix();
     if (this.isSym('^')) {
+      // 転置 A^\top / A^{\top}
+      if (this.isSym('top', this.peek(1))) {
+        this.next();
+        this.next();
+        return wasParen ? { k: 'transpose', a: base, paren: true } : { k: 'transpose', a: base };
+      }
+      if (this.isSym('{', this.peek(1)) && this.isSym('top', this.peek(2)) && this.isSym('}', this.peek(3))) {
+        this.next();
+        this.next();
+        this.next();
+        this.next();
+        return wasParen ? { k: 'transpose', a: base, paren: true } : { k: 'transpose', a: base };
+      }
       this.next();
       return bin('^', base, this.script());
     }
@@ -517,6 +562,29 @@ class Parser {
       if (this.isSym('!')) {
         this.next();
         node = { k: 'call', name: 'factorial', args: [node] };
+      } else if (this.isSym('_')) {
+        // (AB)_{1, 2} や (A^{-1})_{i, j} や (p+q)_1 のような括弧式への添字
+        this.next();
+        const s = this.subscript();
+        if (s.args.length === 2) {
+          node = { k: 'matIndex', a: node, row: s.args[0], col: s.args[1] };
+        } else if (s.args.length === 1) {
+          node = { k: 'member', a: node, index: 0, at: s.args[0] };
+        } else {
+          throw new ParseError('添字は 1 個（ベクトル成分）または 2 個（行列の行・列）にしてください');
+        }
+      } else if (
+        this.isSym('(') &&
+        (node.k === 'lambda' ||
+          node.k === 'compose' ||
+          node.k === 'callExpr' ||
+          (node.k === 'apply' && node.args !== null))
+      ) {
+        // shift(f, 1)(x)・(f \circ g)(x)・(x \mapsto x^2)(3) のような多段呼び出し
+        // （数値式だった場合はコンパイル時に暗黙の掛け算へ戻す）
+        this.next();
+        const args = this.argList(')');
+        node = { k: 'callExpr', callee: node, args };
       } else {
         return node;
       }
@@ -594,6 +662,7 @@ class Parser {
           if (r) {
             this.pos = r.next;
             if (r.word in COMPLEX_WORDS) return this.functionApp(COMPLEX_WORDS[r.word]);
+            if (r.word in MATRIX_WORDS) return this.functionApp(MATRIX_WORDS[r.word]);
             if (r.word in INVERSE || CMD_FUNCTIONS.has(r.word) || PLAIN_FUNCTIONS.includes(r.word)) {
               return this.functionApp(r.word);
             }
@@ -774,6 +843,54 @@ class Parser {
     if (branches.length === 0 && otherwise === null) throw new ParseError('cases の中に式がありません');
     if (branches.length === 0 && otherwise !== null) return otherwise;
     return { k: 'piecewise', branches, otherwise };
+  }
+
+  // \begin{pmatrix} a & b \\ c & d \end{pmatrix} / \begin{bmatrix} ... \end{bmatrix}
+  private matrix(env: string): Node {
+    const isEnd = () => {
+      const t = this.peek();
+      return t.t === 'cmd' && t.v === 'end';
+    };
+    const rows: Node[][] = [];
+    for (;;) {
+      if (isEnd() || this.peek().t === 'eof') break;
+      const row: Node[] = [];
+      for (;;) {
+        if (this.isSym('&') || this.isSym('\\\\') || isEnd() || this.peek().t === 'eof') {
+          throw new ParseError('行列に空欄があります');
+        }
+        if (this.isSym('placeholder')) throw new ParseError('行列に空欄があります');
+        row.push(this.expr());
+        if (this.isSym('&')) {
+          this.next();
+          continue;
+        }
+        break;
+      }
+      rows.push(row);
+      if (rows.length > MAX_MAT_DIM) throw new ParseError(`行列の行数が大きすぎます（最大 ${MAX_MAT_DIM}×${MAX_MAT_DIM}）`);
+      if (this.isSym('\\\\')) {
+        this.next();
+        continue;
+      }
+      break;
+    }
+    if (isEnd()) {
+      this.next();
+      const closed = this.braceWord();
+      if (closed !== env) throw new ParseError(`\\begin{${env}} が \\end{${closed}} で閉じられています`);
+    } else {
+      throw new ParseError(`\\begin{${env}} が \\end{${env}} で閉じられていません`);
+    }
+    if (rows.length === 0) throw new ParseError('行列に要素がありません');
+    const cols = rows[0].length;
+    if (cols > MAX_MAT_DIM) throw new ParseError(`行列の列数が大きすぎます（最大 ${MAX_MAT_DIM}×${MAX_MAT_DIM}）`);
+    for (let r = 1; r < rows.length; r++) {
+      if (rows[r].length !== cols) {
+        throw new ParseError(`行列の列数がそろっていません（1 行目は ${cols} 列、${r + 1} 行目は ${rows[r].length} 列）`);
+      }
+    }
+    return { k: 'matrix', rows };
   }
 
   // peek(offset) から始まるトークンが word を1文字ずつ綴っているか
@@ -970,7 +1087,18 @@ class Parser {
     this.next();
     if (!isD()) return fail();
     const n1 = order();
-    if (n1 === null || !this.isSym('}')) return fail();
+    if (n1 === null) return fail();
+    let inlineBody: Node | null = null;
+    if (!this.isSym('}')) {
+      // \frac{dS}{dt} / \frac{\differentialD S}{\differentialD t} / \frac{dS(t)}{dt} の形（1階微分）
+      if (!(n1.k === 'num' && n1.v === 1)) return fail();
+      try {
+        inlineBody = this.postfix();
+      } catch {
+        return fail();
+      }
+      if (!this.isSym('}')) return fail();
+    }
     this.next();
     if (!this.isSym('{')) return fail();
     this.next();
@@ -980,6 +1108,9 @@ class Parser {
     const n2 = order();
     if (n2 === null || !sameNode(n1, n2) || !this.isSym('}')) return fail();
     this.next();
+    if (inlineBody) {
+      return { k: 'deriv', v: d.v, body: inlineBody, at: null };
+    }
     if (this.peek().t === 'eof') throw new ParseError('d/dx の後ろに微分する式を書いてください');
     let node = this.term();
     if (n1.k === 'num' && Number.isInteger(n1.v) && n1.v >= 1 && n1.v <= 4) {
@@ -1111,6 +1242,7 @@ class Parser {
     if (name === 'begin') {
       const env = this.braceWord();
       if (env === 'cases' || env === 'dcases') return this.cases(env);
+      if (MATRIX_ENVS.has(env)) return this.matrix(env);
       throw new ParseError(`\\begin{${env}} はまだ使えません`);
     }
     if (name === 'sum' || name === 'prod') return this.bigop(name);
@@ -1138,10 +1270,12 @@ class Parser {
     // 複素数: \Re z、\Im z、\arg z、\overline{z}（共役）
     if (name === 'Re' || name === 'Im') return this.functionApp(name.toLowerCase());
     if (name === 'arg') return this.functionApp('arg');
+    if (name === 'det') return this.functionApp('det');
     if (name === 'overline' || name === 'bar') return { k: 'call', name: 'conj', args: [this.group()] };
     if (TEXT_CMDS.has(name) || name === 'rm') {
       const word = this.rawWord();
       if (word in COMPLEX_WORDS) return this.functionApp(COMPLEX_WORDS[word]);
+      if (word in MATRIX_WORDS) return this.functionApp(MATRIX_WORDS[word]);
       if (word in INVERSE || CMD_FUNCTIONS.has(word) || PLAIN_FUNCTIONS.includes(word)) {
         return this.functionApp(word);
       }
@@ -1199,6 +1333,18 @@ class Parser {
     if (this.isSym('(')) {
       this.next();
       args = this.argList(')');
+    } else if (
+      !base &&
+      !exponent &&
+      (this.isSym(',') ||
+        this.isSym(')') ||
+        this.isSym('circ') ||
+        this.isSym('mapsto') ||
+        this.peek().t === 'eof' ||
+        this.isKw())
+    ) {
+      // 高階関数の引数・合成・関数リストとして組み込み関数名をそのまま渡す（例: twice(\sin, x), \sin \circ \cos, for f = \sin, \cos）
+      return { k: 'var', name };
     } else {
       // 括弧なし: sin 2x → sin(2x)、sin x cos x → sin(x) cos(x)
       args = [this.bareOperand()];

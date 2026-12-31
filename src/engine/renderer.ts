@@ -687,6 +687,8 @@ export type RenderMode = 'cpu' | 'gpu';
 export interface RenderOptions {
   // 何ピクセルごとに式を評価するか（小さいほど精細で重い）
   step: number;
+  // 媒介変数曲線の分割精度（省略時は標準 1500）
+  curveSteps?: number;
   // 画面全体がダークモードか（背景が「自動」のときに使う）
   dark: boolean;
   mode: RenderMode;
@@ -708,7 +710,7 @@ const DEP_PIXEL_W = 1024;
 const DEP_PIXEL_H = 768;
 
 // 別タブの出力インポートを描画して SamplerBuffer を更新し、全外部サンプラーのテクスチャ Map を返す
-function prepareTextures(
+export function prepareTextures(
   program: Program,
   opts: RenderOptions,
 ): Map<string, SamplerBuffer> {
@@ -717,7 +719,9 @@ function prepareTextures(
     const dw = DEP_PIXEL_W;
     const dh = DEP_PIXEL_H;
     const v2 = dep.view ?? DEFAULT_VIEW;
-    const v3Key = dep.view3d ? `${dep.view3d.yaw},${dep.view3d.pitch},${dep.view3d.range}` : 'def';
+    const v3Key = dep.view3d
+      ? `${dep.view3d.yaw},${dep.view3d.pitch},${dep.view3d.range},${dep.view3d.target?.join(',') ?? ''},${dep.view3d.fov ?? ''},${dep.view3d.ortho ? 1 : 0},${dep.view3d.clip !== false ? 1 : 0},${dep.view3d.ao !== false ? 1 : 0},${dep.view3d.shadows ? 1 : 0},${dep.view3d.cullBack ? 1 : 0}`
+      : 'def';
     const key =
       dep.dim === '3d'
         ? `3d|${dw}x${dh}|${v3Key}|${opts.dark ? 1 : 0}|${dep.program.animated ? opts.t : 0}`
@@ -965,7 +969,7 @@ function drawPlots(
             n = drawExplicitX(ctx, width, height, view, resolvePlotStyle(plot, NaN, NaN, []), step);
             break;
           case 'parametric':
-            n = drawParametric(ctx, width, height, view, plot, step);
+            n = drawParametric(ctx, width, height, view, plot, step, opts);
             break;
           case 'parametric-region':
             n = drawParametricRegion(
@@ -1118,6 +1122,13 @@ export function render(
     const img = ctx.getImageData(0, 0, cw, ch);
     proofImage(img.data);
     ctx.putImageData(img, 0, 0);
+  }
+
+  for (const [rowId, solver] of program.odeSolvers) {
+    const tDiv = solver.divergedAt ?? solver.bwdDivergedAt;
+    if (tDiv !== null && !stats.warnings.has(rowId)) {
+      stats.warnings.set(rowId, `ODE が t ≈ ${parseFloat(tDiv.toPrecision(4))} で発散・未定義に到達しました`);
+    }
   }
 
   stats.calls = counters.calls;
@@ -1961,7 +1972,7 @@ function drawParametricBatchGpu(
   for (let i = start; i < end; i++) {
     const pl = plots[i];
     guard(pl.rowId, pl.runtime, () => {
-      const n = sampleParametricSegments(w, h, view, pl, opts.step, emitSeg);
+      const n = sampleParametricSegments(w, h, view, pl, opts.step, emitSeg, opts.curveSteps);
       addCost(stats, pl.rowId, n, n * Math.max(1, pl.cost), false);
     });
   }
@@ -1996,6 +2007,7 @@ function sampleParametricSegments(
   plot: ParametricPlot,
   step: number,
   onSeg: (x0: number, y0: number, x1: number, y1: number, u: number) => void,
+  curveSteps?: number,
 ): number {
   const fx = plot.fns[0];
   const fy = plot.fns[1];
@@ -2008,7 +2020,10 @@ function sampleParametricSegments(
   const jumpMax = Math.max(w, h);
   const tol = Math.max(step, 0.5) * 0.45;
   const minSeg = Math.max(step, 1);
-  const maxDepth = step > 1.5 ? 4 : 6;
+  const targetSteps = curveSteps ?? 1500;
+  const maxDepth = curveSteps !== undefined
+    ? (targetSteps >= 10000 ? 7 : targetSteps >= 1000 ? 6 : 4)
+    : (step > 1.5 ? 4 : 6);
   let evals = 0;
 
   let sx = NaN;
@@ -2098,7 +2113,7 @@ function sampleParametricSegments(
     }
   };
 
-  const n0 = 64;
+  const n0 = curveSteps !== undefined ? Math.min(2048, Math.max(16, Math.round(targetSteps / 24))) : 64;
   sample(tMin);
   let pt = tMin, px = sx, py = sy, pok = sok;
   emitPt(px, py, pok, tMin);
@@ -2122,6 +2137,7 @@ function drawParametric(
   view: View,
   plot: ParametricPlot,
   step: number,
+  opts?: RenderOptions,
 ): number {
   if (plot.style.lineHidden) return 0;
   if (!plot.styleFns) {
@@ -2135,9 +2151,162 @@ function drawParametric(
       ctx.lineTo(x1, y1);
       lastX = x1;
       lastY = y1;
-    });
+    }, opts?.curveSteps);
     ctx.stroke();
     endLine(ctx);
+    return evals;
+  }
+
+  // スタイル変化付きの実線はマイター接合の WebGL2 インスタンス描画で継ぎ目・重なりなく 1 ドローコール描画する
+  const useGpu =
+    opts !== undefined &&
+    opts.mode === 'gpu' &&
+    plot.style.dash === 'solid' &&
+    vecGpu !== null &&
+    vecGpu.available &&
+    vecGpu.supportsColoredSegments;
+  if (useGpu) {
+    const pArg = [0];
+    let segCount = 0;
+    const dpr = opts.dpr;
+    interface StyledPt {
+      x: number;
+      y: number;
+      r: number;
+      g: number;
+      b: number;
+      a: number;
+      hw: number;
+    }
+    let run: StyledPt[] = [];
+    const flushRun = () => {
+      const n = run.length;
+      if (n < 2) {
+        run = [];
+        return;
+      }
+      // 各線分の単位法線を求める
+      const nx = new Float64Array(n - 1);
+      const ny = new Float64Array(n - 1);
+      for (let i = 0; i < n - 1; i++) {
+        const dx = run[i + 1].x - run[i].x;
+        const dy = run[i + 1].y - run[i].y;
+        const len = Math.hypot(dx, dy);
+        if (len > 1e-4) {
+          nx[i] = -dy / len;
+          ny[i] = dx / len;
+        } else if (i > 0) {
+          nx[i] = nx[i - 1];
+          ny[i] = ny[i - 1];
+        } else {
+          nx[i] = 0;
+          ny[i] = 1;
+        }
+      }
+      // 隣接線分と共有するマイター法線を出す（急反転のときはスパイク防止で分割）
+      const m0x = new Float64Array(n - 1);
+      const m0y = new Float64Array(n - 1);
+      const m1x = new Float64Array(n - 1);
+      const m1y = new Float64Array(n - 1);
+      m0x[0] = nx[0];
+      m0y[0] = ny[0];
+      m1x[n - 2] = nx[n - 2];
+      m1y[n - 2] = ny[n - 2];
+      for (let i = 1; i < n - 1; i++) {
+        const bx = nx[i - 1] + nx[i];
+        const by = ny[i - 1] + ny[i];
+        const bl = Math.hypot(bx, by);
+        if (bl < 0.25) {
+          m1x[i - 1] = nx[i - 1];
+          m1y[i - 1] = ny[i - 1];
+          m0x[i] = nx[i];
+          m0y[i] = ny[i];
+        } else {
+          const ux = bx / bl;
+          const uy = by / bl;
+          const denom = ux * nx[i] + uy * ny[i];
+          const sc = Math.min(2.0, 1.0 / Math.max(0.5, denom));
+          const mx = ux * sc;
+          const my = uy * sc;
+          m1x[i - 1] = mx;
+          m1y[i - 1] = my;
+          m0x[i] = mx;
+          m0y[i] = my;
+        }
+      }
+      for (let i = 0; i < n - 1; i++) {
+        const a = run[i];
+        const b = run[i + 1];
+        const buf = ensureVecBuf((segCount + 1) * 18);
+        const o = segCount * 18;
+        buf[o] = a.x;
+        buf[o + 1] = a.y;
+        buf[o + 2] = m0x[i];
+        buf[o + 3] = m0y[i];
+        buf[o + 4] = a.r;
+        buf[o + 5] = a.g;
+        buf[o + 6] = a.b;
+        buf[o + 7] = a.a;
+        buf[o + 8] = a.hw;
+        buf[o + 9] = b.x;
+        buf[o + 10] = b.y;
+        buf[o + 11] = m1x[i];
+        buf[o + 12] = m1y[i];
+        buf[o + 13] = b.r;
+        buf[o + 14] = b.g;
+        buf[o + 15] = b.b;
+        buf[o + 16] = b.a;
+        buf[o + 17] = b.hw;
+        segCount++;
+      }
+      run = [];
+    };
+    let lastX = NaN;
+    let lastY = NaN;
+    const evals = sampleParametricSegments(w, h, view, plot, step, (x0, y0, x1, y1, u) => {
+      pArg[0] = u;
+      const wx = view.cx + (x1 - w / 2) / view.scale;
+      const wy = view.cy - (y1 - h / 2) / view.scale;
+      const st = evalPlotStyle(plot, wx, wy, pArg);
+      if (st.width <= 0 || st.opacity <= 0) {
+        flushRun();
+        lastX = NaN;
+        lastY = NaN;
+        return;
+      }
+      const hw = Math.max(0.5, st.width * dpr * 0.5);
+      if (run.length === 0 || x0 !== lastX || y0 !== lastY) {
+        flushRun();
+        const wx0 = view.cx + (x0 - w / 2) / view.scale;
+        const wy0 = view.cy - (y0 - h / 2) / view.scale;
+        const st0 = evalPlotStyle(plot, wx0, wy0, pArg);
+        run.push({
+          x: x0,
+          y: y0,
+          r: st0.rgb[0],
+          g: st0.rgb[1],
+          b: st0.rgb[2],
+          a: st0.opacity,
+          hw: st0.width > 0 ? Math.max(0.5, st0.width * dpr * 0.5) : hw,
+        });
+      }
+      run.push({ x: x1, y: y1, r: st.rgb[0], g: st.rgb[1], b: st.rgb[2], a: st.opacity, hw });
+      lastX = x1;
+      lastY = y1;
+    });
+    flushRun();
+    if (segCount > 0) {
+      const comp = CANVAS_BLEND[plot.style.blend];
+      if (comp !== 'source-over') ctx.globalCompositeOperation = comp;
+      try {
+        const dw = Math.max(1, Math.round(w * dpr));
+        const dh = Math.max(1, Math.round(h * dpr));
+        const canvas = vecGpu!.drawColoredSegments(dw, dh, dpr, vecBuf, segCount, plot.style.blend === 'add');
+        ctx.drawImage(canvas, 0, 0, w, h);
+      } finally {
+        if (comp !== 'source-over') ctx.globalCompositeOperation = 'source-over';
+      }
+    }
     return evals;
   }
 
@@ -2353,6 +2522,10 @@ function drawImplicit(
   step: number,
   eps: number,
 ): { evals: number; truncated: boolean } {
+  // 完全に透明な陰関数・不等式は計算ごとスキップする
+  if (plot.style.opacity <= 0 && plot.style.fillOpacity <= 0) {
+    return { evals: 0, truncated: false };
+  }
   const conds = plot.conds;
   const budget = Math.max(IMPLICIT_BUDGET, IMPLICIT_BUDGET_PER_CELL * Math.ceil(w / step) * Math.ceil(h / step));
   // 許容誤差 0 の等式は「線」、不等式と許容誤差つきの等式（|g| ≤ eps の帯）は「領域」として描く

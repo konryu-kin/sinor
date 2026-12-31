@@ -5,5 +5,8 @@ public/mathlive-fonts
 verify-*.photon.json
 bench-heavy.photon.json
 cube-scanline.photon.json
+verify-*.sinor.json
+bench-heavy.sinor.json
+cube-scanline.sinor.json
 scripts/bench.ts
 scripts/bench.vitest.config.ts

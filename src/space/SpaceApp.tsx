@@ -1,8 +1,9 @@
-// photon3D: 式から 3 次元の図形（曲面 z = f(x, y)、点、空間曲線）を描くアプリ。
-// 式の言語と入力欄は photon（2次元）と同じものを使い、3次元として組み立てて WebGL で描く。
+// sinor3D: 式から 3 次元の図形（曲面 z = f(x, y)、点、空間曲線）を描くアプリ。
+// 式の言語と入力欄は sinor（2次元）と同じものを使い、3次元として組み立てて WebGL で描く。
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ExpressionList, type RowKind } from '../components/ExpressionList';
+import { SpaceSettings } from '../components/MetaPanel';
 import { MobileSheetBar, useMobileSheet } from '../components/MobileSheet';
 import { PlayBar } from '../components/PlayBar';
 import { Splitter } from '../components/Splitter';
@@ -12,10 +13,10 @@ import { buildProgram, folderOf, PRELUDE, type Row } from '../engine/program';
 import type { RowStyle } from '../engine/style';
 import { DEFAULT_T_END, DEFAULT_T_MAX, newId, PALETTE, parseRows, PRELUDE_ROWS, type TimeEndMode } from '../project';
 import { usePrefersDark } from '../usePrefersDark';
-import { DEFAULT_VIEW_3D, sanitizeView3D, type View3D } from './geometry';
+import { DEFAULT_VIEW_3D, resetView3DPose, sanitizeView3D, type View3D } from './geometry';
 import { SpaceCanvas } from './SpaceCanvas';
 
-const STORAGE_KEY = 'photon3d:project';
+const STORAGE_KEY = 'sinor3d:project';
 
 interface Saved {
   rows: Row[];
@@ -61,6 +62,7 @@ export function SpaceApp() {
   const [focusId, setFocusId] = useState<string | null>(null);
   const [t, setT] = useState(0);
   const [tMax, setTMax] = useState(DEFAULT_T_MAX);
+  const [tMaxExpr, setTMaxExpr] = useState<string | undefined>(undefined);
   const [tEnd, setTEnd] = useState<TimeEndMode>(DEFAULT_T_END);
   const tMaxRef = useRef(tMax);
   tMaxRef.current = tMax;
@@ -73,20 +75,20 @@ export function SpaceApp() {
   const audio = useRef<ToneEngine | null>(null);
   audio.current ??= new ToneEngine();
 
-  // 標準ライブラリ（lerp など）は 2次元の photon と同じものを使う
+  // 標準ライブラリ（lerp など）は 2次元の sinor と同じものを使う
   const prelude = useMemo(() => PRELUDE_ROWS(), []);
-  const program = useMemo(
-    () =>
-      buildProgram(
-        [
-          { name: PRELUDE, rows: prelude },
-          { name: 'main', rows },
-        ],
-        'main',
-        { space: true },
-      ),
+  const source = useMemo(
+    () => ({
+      files: [
+        { name: PRELUDE, rows: prelude },
+        { name: 'main', rows },
+      ],
+      active: 'main',
+      options: { space: true },
+    }),
     [prelude, rows],
   );
+  const program = useMemo(() => buildProgram(source.files, source.active, source.options), [source]);
   const programRef = useRef(program);
   programRef.current = program;
 
@@ -129,6 +131,7 @@ export function SpaceApp() {
         } else {
           tMaxRef.current = tt;
           setTMax(tt);
+          setTMaxExpr(undefined);
         }
       }
       tRef.current = tt;
@@ -158,18 +161,26 @@ export function SpaceApp() {
   const setTime = useCallback((v: number) => {
     if (!Number.isFinite(v)) return;
     const clamped = Math.max(0, v);
-    if (clamped > tMaxRef.current) {
+    const eps = Math.max(1e-12, tMaxRef.current * 1e-12);
+    if (clamped > tMaxRef.current + eps) {
       tMaxRef.current = clamped;
       setTMax(clamped);
+      setTMaxExpr(undefined);
+    } else if (clamped > tMaxRef.current) {
+      tRef.current = tMaxRef.current;
+      clock.t = tMaxRef.current;
+      setT(tMaxRef.current);
+      return;
     }
     tRef.current = clamped;
     clock.t = clamped;
     setT(clamped);
   }, []);
-  const setTimeMax = useCallback((v: number) => {
+  const setTimeMax = useCallback((v: number, expr?: string) => {
     if (!Number.isFinite(v) || v <= 0) return;
     tMaxRef.current = v;
     setTMax(v);
+    setTMaxExpr(expr);
     if (tEndRef.current !== 'continue' && tRef.current > v) {
       tRef.current = v;
       clock.t = v;
@@ -215,6 +226,7 @@ export function SpaceApp() {
       playing={playing}
       t={t}
       tMax={tMax}
+      tMaxExpr={tMaxExpr}
       tEnd={tEnd}
       speed={speed}
       tones={program.tones.length}
@@ -233,11 +245,16 @@ export function SpaceApp() {
       <div ref={appRef} className="app" style={{ '--left': `${left * 100}%` } as React.CSSProperties}>
         <section className="left">
           <div className="graph-area">
-            <SpaceCanvas program={program} t={t} view={view} dark={dark} onViewChange={onViewChange} onErrors={onErrors} />
+            <SpaceCanvas program={program} source={source} t={t} view={view} dark={dark} onViewChange={onViewChange} onErrors={onErrors} />
             <div className="graph-tools">
-              <button onClick={() => setView(DEFAULT_VIEW_3D)} title="向きと表示範囲を最初の状態に戻す">
-                ⟲ 視点を戻す
-              </button>
+              <div className="graph-tools-left">
+                <button onClick={() => setView(resetView3DPose)} title="向き・注視点・表示範囲を最初の状態に戻す">
+                  ⟲ 視点を戻す
+                </button>
+              </div>
+              <div className="graph-tools-right">
+                <SpaceSettings view={view} onChange={setView} />
+              </div>
             </div>
           </div>
           {!mobileSheet.isMobile && playBarEl}
@@ -271,10 +288,10 @@ export function SpaceApp() {
           ) : (
             <div className="sheet-expr-scroll">
               <header className="toolbar">
-                <span className="logo">photon3D</span>
+                <span className="logo">sinor3D</span>
                 <span className="sep" />
-                <a className="app-switch" href="./" title="2次元の photon を開く">
-                  2D の photon へ
+                <a className="app-switch" href="./" title="2次元の sinor を開く">
+                  2D の sinor へ
                 </a>
               </header>
               <div className="subbar">

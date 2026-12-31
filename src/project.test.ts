@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { evalConstTimeExpr } from './components/PlayBar';
 import { buildProgram, PRELUDE } from './engine/program';
 import {
   decodeHistory,
@@ -22,9 +23,9 @@ describe('プロジェクトの名前', () => {
 
   it('名前のないファイルは、ファイル名から名前を付ける', () => {
     const { name: _, ...noName } = newProject();
-    expect(parseProject(JSON.stringify(noName), 'spiral.photon.json').name).toBe('spiral');
-    expect(parseProject(JSON.stringify(noName), 'spiral.photon (2).json').name).toBe('spiral');
-    expect(parseProject(JSON.stringify(noName), 'untitled.photon (1).json').name).toBe('');
+    expect(parseProject(JSON.stringify(noName), 'spiral.sinor.json').name).toBe('spiral');
+    expect(parseProject(JSON.stringify(noName), 'spiral.sinor (2).json').name).toBe('spiral');
+    expect(parseProject(JSON.stringify(noName), 'untitled.sinor (1).json').name).toBe('');
     expect(parseProject(JSON.stringify(noName)).name).toBe('');
   });
 
@@ -168,5 +169,77 @@ describe('プロジェクトの名前', () => {
     });
     expect(parseClipboardRows('y=\\sin x')).toBeNull();
     expect(parseClipboardRows('{"format":"other"}')).toBeNull();
+  });
+
+  it('export の bgColor は space: hsv を保存・復元し、それ以外の値や他ターゲットでは省略する', () => {
+    const raw = {
+      ...newProject(),
+      files: [
+        {
+          name: 'space',
+          kind: 'space',
+          rows: [{ latex: 'B=(0,1,1,0.5)', color: '#000' }],
+          exports: [
+            { target: 'bgColor', varName: 'B', enabled: true, space: 'hsv' },
+            { target: 'camPos', varName: 'C', enabled: true, space: 'hsv' },
+          ],
+        },
+      ],
+    };
+    const p = parseProject(JSON.stringify(raw));
+    expect(p.files[0].exports).toEqual([
+      { target: 'bgColor', varName: 'B', space: 'hsv' },
+      { target: 'camPos', varName: 'C' },
+    ]);
+
+    const rawRgb = {
+      ...newProject(),
+      files: [
+        {
+          name: 'space',
+          kind: 'space',
+          rows: [{ latex: 'B=(1,0,0)', color: '#000' }],
+          exports: [{ target: 'bgColor', varName: 'B', enabled: true, space: 'rgb' }],
+        },
+      ],
+    };
+    const pRgb = parseProject(JSON.stringify(rawRgb));
+    expect(pRgb.files[0].exports).toEqual([{ target: 'bgColor', varName: 'B' }]);
+  });
+
+  it('limits（計算上限）を保存・復元し、既定値は省略・範囲外はクランプする', () => {
+    const pDef = parseProject(
+      JSON.stringify({ ...newProject(), limits: { maxInstances: 2000, maxCurveInstances: 100_000, maxListLength: 1_000_000 } }),
+    );
+    expect(pDef.limits).toBeUndefined();
+
+    const pCustom = parseProject(
+      JSON.stringify({ ...newProject(), limits: { maxInstances: 5000, maxCurveInstances: 999_999_999, maxListLength: 100 } }),
+    );
+    expect(pCustom.limits).toEqual({ maxInstances: 5000, maxCurveInstances: 1_000_000, maxListLength: 10_000 });
+  });
+
+  it('tMaxExpr の定数数式評価と保存・復元', () => {
+    expect(evalConstTimeExpr('10')).toBe(10);
+    expect(evalConstTimeExpr('2pi')).toBeCloseTo(Math.PI * 2, 10);
+    expect(evalConstTimeExpr('2\\pi')).toBeCloseTo(Math.PI * 2, 10);
+    expect(evalConstTimeExpr('\\frac{\\pi}{2}')).toBeCloseTo(Math.PI / 2, 10);
+    expect(evalConstTimeExpr('\\sqrt{2}')).toBeCloseTo(Math.SQRT2, 10);
+    expect(evalConstTimeExpr('2π')).toBeCloseTo(Math.PI * 2, 10);
+    expect(evalConstTimeExpr('tau')).toBeCloseTo(Math.PI * 2, 10);
+    expect(evalConstTimeExpr('pi/2')).toBeCloseTo(Math.PI / 2, 10);
+    expect(evalConstTimeExpr('sqrt(2)')).toBeCloseTo(Math.SQRT2, 10);
+    expect(evalConstTimeExpr('e^2')).toBeCloseTo(Math.E ** 2, 10);
+    expect(evalConstTimeExpr('x')).toBeNull();
+    expect(evalConstTimeExpr('t')).toBeNull();
+    expect(evalConstTimeExpr('-1')).toBeNull();
+    expect(evalConstTimeExpr('0')).toBeNull();
+    expect(evalConstTimeExpr('abc')).toBeNull();
+
+    const p = parseProject(JSON.stringify({ ...newProject(), tMax: Math.PI * 2, tMaxExpr: '2pi' }));
+    expect(p.tMax).toBeCloseTo(Math.PI * 2, 10);
+    expect(p.tMaxExpr).toBe('2pi');
+    const pPlain = parseProject(JSON.stringify({ ...newProject(), tMax: 10, tMaxExpr: '  ' }));
+    expect(pPlain.tMaxExpr).toBeUndefined();
   });
 });

@@ -1231,4 +1231,88 @@ describe('合成モード (blend)', () => {
     expect(value('\\begin{cases}1 & 2≠3\\\\ 0 & \\operatorname{otherwise}\\end{cases}')).toBe(1);
     expect(value('6×7−2')).toBe(40);
   });
+
+  it('陰関数 GPU シェーダーで極・急上昇もやを防ぐ符号反転確認と順方向の smoothstep を使う', () => {
+    for (const tex of ['\\frac{1}{xy}=1', '\\left|xy\\right|+\\frac{\\left|(x,y)\\right|^{45}}{4}=1', 'x^2+y^2=1']) {
+      const p = build(tex);
+      const plot = p.plots[0];
+      expect(plot.kind).toBe('implicit');
+      if (plot.kind === 'implicit') {
+        expect(plot.gpuShader).toContain('float p_im0(float x, float y)');
+        expect(plot.gpuShader).toContain('float stepPx0 = halfW + 0.75;');
+        expect(plot.gpuShader).toContain('if (!okLine0) line0 = 0.0;');
+        expect(plot.gpuShader).not.toContain('explode0');
+        expect(plot.gpuShader).toContain('1.0 - smoothstep(max(0.0, halfW - 0.65), halfW + 0.65, d)');
+        expect(plot.gpuShader).not.toContain('smoothstep(halfW + 0.65, max(0.0, halfW - 0.65)');
+      }
+    }
+
+    const pIneq = build('x^2+y^2\\le 3');
+    const plotIneq = pIneq.plots[0];
+    expect(plotIneq.kind).toBe('implicit');
+    if (plotIneq.kind === 'implicit') {
+      expect(plotIneq.gpuShader).not.toContain('gr0 <= abs(v0)');
+      expect(plotIneq.gpuShader).toContain('if (!okLine0) line0 = 0.0;');
+    }
+  });
+
+  it('不等式の colorExpr で変数を使っても main() 内の v0/v1 と関数名が衝突しない', () => {
+    const prog = buildProgram(
+      [
+        {
+          name: 'main',
+          rows: [
+            {
+              id: 'r1',
+              latex: '\\frac{4}{5} \\le x^2 + y^2 \\le 1',
+              color: '#9b59b6',
+              style: { colorExpr: 'C', colorSpace: 'hsv' },
+            },
+            {
+              id: 'r2',
+              latex: 'C=\\left(0.08+\\frac{x+y}{100},0.6,1\\right)',
+              color: '#000',
+            },
+          ],
+        },
+      ],
+      'main',
+    );
+    const plot = prog.plots[0];
+    expect(plot.kind).toBe('implicit');
+    if (plot.kind === 'implicit') {
+      expect(plot.gpuShader).toContain('p_v0(x, y)');
+      expect(plot.gpuShader).not.toMatch(/(?<!p_)v0\(x, y\)/);
+    }
+  });
+
+  it('スタイル数式欄の補完候補 styleVars に for / where / 媒介変数 / 座標が入る', () => {
+    const prog = buildProgram(
+      [
+        {
+          name: 'main',
+          rows: [
+            {
+              id: 'r1',
+              latex: '(\\cos s, \\sin s)\\operatorname{for}0\\le s\\le 2\\pi\n\\operatorname{where}a=1',
+              color: '#399ee6',
+              style: { colorExpr: '(t, 0.5, 1)', colorSpace: 'hsv', widthExpr: '2 + \\sin t' },
+            },
+          ],
+        },
+      ],
+      'main',
+    );
+    const vars = prog.styleVars.get('r1') ?? [];
+    expect(vars).toEqual(expect.arrayContaining(['s', 'a', 'x', 'y']));
+    expect(prog.styleColors.get('r1')).toMatchObject({ dim: 3, varies: false });
+  });
+
+  it('limits オプションで一般 for の上限を引き上げられる', () => {
+    const rows = [{ id: 'r1', latex: 'x^{2}+y^{2}=k\\operatorname{for}k=1,2,...,2050', color: '#e65050' }];
+    const pDef = buildProgram([{ name: 'main', rows }], 'main');
+    expect(pDef.results.get('r1')?.status).toBe('error');
+    const pRaised = buildProgram([{ name: 'main', rows }], 'main', { limits: { maxInstances: 2500 } });
+    expect(pRaised.results.get('r1')?.status).toBe('plot');
+  });
 });

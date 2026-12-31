@@ -3,7 +3,7 @@
 
 import { MathfieldElement } from 'mathlive';
 import { useEffect, useRef, useState } from 'react';
-import { ensureVisibleAboveKeyboard, installPhotonVirtualKeyboard } from './virtualKeyboard';
+import { ensureVisibleAboveKeyboard, installSinorVirtualKeyboard } from './virtualKeyboard';
 
 interface Props {
   value: string;
@@ -22,7 +22,7 @@ interface Props {
   onFocus: () => void;
 }
 
-// photon 独自のキーワード・命令の入力補助。
+// sinor 独自のキーワード・命令の入力補助。
 // \text{…} にすると後ろに打つ文字まで文章モードになってしまうので、\operatorname{…} を使う
 const BASE_SHORTCUTS: Record<string, string> = {
   where: '\\operatorname{where}',
@@ -40,6 +40,11 @@ const BASE_SHORTCUTS: Record<string, string> = {
   Im: '\\operatorname{Im}',
   conj: '\\operatorname{conj}',
   arg: '\\arg',
+  // 行列
+  det: '\\det',
+  tr: '\\operatorname{tr}',
+  pmatrix: '\\begin{pmatrix}#?&#?\\\\#?&#?\\end{pmatrix}',
+  bmatrix: '\\begin{bmatrix}#?&#?\\\\#?&#?\\end{bmatrix}',
 };
 
 // ローマン体の名前。MathLive は \operatorname{\mathrm{speed}} のように入れ子で出す
@@ -181,6 +186,20 @@ function inOperatorname(before: string): boolean {
   return stack.includes('op');
 }
 
+// ダッシュ「'」（変数名用）を確実に上付き prime として入れる。
+// 直前が既に ^{\prime} / ^\prime のときは同じ上付きに追加し、二重上付きを避ける（x' → x''）。
+function insertSinorPrime(mf: MathfieldElement): void {
+  const pos = mf.position;
+  const before = mf.getValue(0, pos, 'latex');
+  if (/(?:\^\\prime|\^\{(?:\\prime|\s)*\})$/.test(before) && pos > 0) {
+    mf.executeCommand('moveToPreviousChar');
+    mf.insert('\\prime', { selectionMode: 'after' });
+    mf.executeCommand('moveToNextChar');
+  } else {
+    mf.insert('^{\\prime}', { selectionMode: 'after' });
+  }
+}
+
 function onQuote(mf: MathfieldElement) {
   if (!mf.selectionIsCollapsed) {
     let [start, end] = mf.selection.ranges[0];
@@ -242,7 +261,10 @@ function unifySelection(mf: MathfieldElement) {
 }
 
 const countCases = (s: string) =>
-  Math.min((s.match(/\\begin\{d?cases\}/g) ?? []).length, (s.match(/\\end\{d?cases\}/g) ?? []).length);
+  Math.min(
+    (s.match(/\\begin\{(?:d?cases|[pb]?matrix|smallmatrix)\}/g) ?? []).length,
+    (s.match(/\\end\{(?:d?cases|[pb]?matrix|smallmatrix)\}/g) ?? []).length,
+  );
 
 // カーソルが \begin{cases} ... \end{cases} の中にあるか
 function inCases(mf: MathfieldElement): boolean {
@@ -395,11 +417,12 @@ const AC_BUILTINS = [
   'sqrt', 'exp', 'ln', 'log', 'abs', 'sign', 'sgn',
   'floor', 'ceil', 'round', 'mod', 'min', 'max', 'gcd', 'lcm', 'binom', 'Gamma',
   'arg', 'conj', 'Re', 'Im',
+  'det', 'tr', 'top',
   'where', 'for', 'otherwise', 'cases',
 ];
 
 const TEX_CMDS = new Set([
-  'sin', 'cos', 'tan', 'sec', 'csc', 'cot', 'ln', 'log', 'exp', 'min', 'max', 'gcd', 'arg',
+  'sin', 'cos', 'tan', 'sec', 'csc', 'cot', 'ln', 'log', 'exp', 'min', 'max', 'gcd', 'arg', 'det', 'top',
   'arcsin', 'arccos', 'arctan', 'sinh', 'cosh', 'tanh', 'Gamma',
 ]);
 
@@ -417,9 +440,28 @@ interface AcTarget {
 // - 下付き添字の途中（a_{m|} / a_{|}）および直後（t_1| / t_{12}|）
 // - \mathrm / \operatorname / \text / {\rm …} の中・直後（分割された \mathrm{media}22 も結合して拾う）
 // - 通常入力（2文字以上の英数字）
-function trailingCompletion(mf: MathfieldElement): AcTarget | null {
+function trailingCompletion(mf: MathfieldElement, allowSingle = false): AcTarget | null {
   if (!mf.selectionIsCollapsed || mf.mode === 'latex' || mf.readOnly) return null;
   const pos = mf.position;
+  // 上付き添字の中（例: A^{top|} や (x, y)^{to|}）では、同じ superscript ブランチ内の末尾英数字だけを抽出する
+  const model = (mf as unknown as {
+    _mathfield?: { model?: { at: (i: number) => MlAtomLike | undefined } };
+  })._mathfield?.model;
+  const curAtom = model?.at(pos);
+  if (model && curAtom && curAtom.parentBranch === 'superscript') {
+    let branchStart = pos;
+    while (branchStart > 0) {
+      const prev = model.at(branchStart - 1);
+      if (!prev || prev.parent !== curAtom.parent || prev.parentBranch !== 'superscript') break;
+      branchStart--;
+    }
+    const supBefore = mf.getValue(branchStart, pos, 'latex');
+    const sm = supBefore.match(
+      allowSingle ? /(^|[^\\a-zA-Z])([a-zA-Z][a-zA-Z0-9]{0,23})$/ : /(^|[^\\a-zA-Z])([a-zA-Z][a-zA-Z0-9]{1,23})$/,
+    );
+    if (sm) return { kind: 'plain', prefix: sm[2], rawMatch: sm[2], deleteCount: sm[2].length };
+    return null;
+  }
   const before = mf.getValue(0, pos, 'latex');
   if (!before) return null;
 
@@ -479,13 +521,14 @@ function trailingCompletion(mf: MathfieldElement): AcTarget | null {
   }
 
   // 3. 通常の英数字入力（LaTeX 命令 \sin などの途中は無視）
-  const m = before.match(/(^|[^\\a-zA-Z])([a-zA-Z][a-zA-Z0-9]{1,23})$/);
+  const m = before.match(allowSingle ? /(^|[^\\a-zA-Z])([a-zA-Z][a-zA-Z0-9]{0,23})$/ : /(^|[^\\a-zA-Z])([a-zA-Z][a-zA-Z0-9]{1,23})$/);
   if (m) return { kind: 'plain', prefix: m[2], rawMatch: m[2], deleteCount: m[2].length };
   return null;
 }
 
-function filterAcItems(target: AcTarget, words: string[]): string[] {
-  const pool = Array.from(new Set([...words, ...AC_BUILTINS]));
+function filterAcItems(target: AcTarget, words: string[], priorityWords?: string[]): string[] {
+  const priority = priorityWords && priorityWords.length > 0 ? priorityWords : [];
+  const pool = Array.from(new Set([...priority, ...words, ...AC_BUILTINS]));
   const low = target.prefix.toLowerCase();
   if ((target.kind === 'sub' || target.kind === 'sub-outer') && target.base) {
     const baseLow = target.base.toLowerCase() + '_';
@@ -498,21 +541,31 @@ function filterAcItems(target: AcTarget, words: string[]): string[] {
       })
       .slice(0, 6);
   }
+  const prioritySet = new Set(priority.map((w) => w.toLowerCase()));
+  const prioExact: string[] = [];
+  const prioStarts: string[] = [];
   const exact: string[] = [];
   const starts: string[] = [];
   const loose: string[] = [];
   for (const w of pool) {
     const wl = w.toLowerCase();
+    const isPrio = prioritySet.has(wl);
+    if (target.prefix.length === 1) {
+      // 1文字変数を打ち終わった直後に [ x Tab ] が残って UI を塞がないように、1文字の完全一致は出さない
+      if (!isPrio || wl === low) continue;
+    }
     if (wl === low) {
+      if (isPrio) prioExact.push(w);
       // 通常入力で既に完全一致している単語も Tab で \operatorname に確定できるよう先頭に出す
-      if (target.kind === 'plain' || (target.kind === 'roman' && w !== target.prefix)) exact.push(w);
+      else if (target.kind === 'plain' || (target.kind === 'roman' && w !== target.prefix)) exact.push(w);
     } else if (wl.startsWith(low)) {
-      starts.push(w);
+      if (isPrio) prioStarts.push(w);
+      else starts.push(w);
     } else if (w.includes('_') && wl.replace(/_/g, '').startsWith(low)) {
       loose.push(w);
     }
   }
-  return [...exact, ...starts, ...loose].slice(0, 6);
+  return [...prioExact, ...prioStarts, ...exact, ...starts, ...loose].slice(0, 6);
 }
 
 // end から左へオフセットをたどり、getValue(start, end, 'latex') が rawMatch に一致する開始位置を返す
@@ -600,7 +653,7 @@ function isNumeratorAtom(atom: MlFracAtom): boolean {
   return /^(mord|surd|subsup|leftright|mop|mclose)$/.test(atom.type);
 }
 
-function insertPhotonFraction(mf: MathfieldElement): boolean {
+function insertSinorFraction(mf: MathfieldElement): boolean {
   if (mf.readOnly || mf.mode !== 'math' || !mf.selectionIsCollapsed) return false;
   const model = (mf as unknown as {
     _mathfield?: {
@@ -780,16 +833,57 @@ export function fixStuckFenceDelete(mf: MathfieldElement): boolean {
   return true;
 }
 
+// 式からフォーカスが外れたとき、未確定の閉じ括弧（smartFence の "?"）を確定させる
+interface MlSmartFenceAtom {
+  type?: string;
+  rightDelim?: string;
+  isDirty?: boolean;
+  matchingRightDelim?: () => string;
+}
+
+function commitSmartFences(mf: MathfieldElement): boolean {
+  if (mf.readOnly) return false;
+  const internal = (mf as unknown as {
+    _mathfield?: {
+      dirty?: boolean;
+      model?: {
+        atoms?: MlSmartFenceAtom[];
+      };
+    };
+  })._mathfield;
+  const atoms = internal?.model?.atoms;
+  if (!atoms) return false;
+  let changed = false;
+  for (const atom of atoms) {
+    if (atom.type === 'leftright' && atom.rightDelim === '?' && atom.matchingRightDelim) {
+      atom.rightDelim = atom.matchingRightDelim();
+      atom.isDirty = true;
+      changed = true;
+    }
+  }
+  return changed;
+}
+
 // \operatorname{…} の前後には視覚上動かない境界オフセット（入口の first と出口の Atom 自身）がある。
 // ← / → でそこを踏んだときだけ追加で 1 ステップ進めて、1 回の入力で必ず 1 文字分動くようにする
 interface MlAtomLike {
   type?: string;
   command?: string;
   parent?: MlAtomLike;
+  parentBranch?: string | [number, number];
 }
 
 const isOpNameAtom = (atom: MlAtomLike | null | undefined): boolean =>
   atom?.command === '\\operatorname' || atom?.command === '\\operatorname*';
+
+function sameParentBranch(a: MlAtomLike | undefined, b: MlAtomLike | undefined): boolean {
+  if (!a || !b || a.parent !== b.parent) return false;
+  if (a.parentBranch === b.parentBranch) return true;
+  if (Array.isArray(a.parentBranch) && Array.isArray(b.parentBranch)) {
+    return a.parentBranch[0] === b.parentBranch[0] && a.parentBranch[1] === b.parentBranch[1];
+  }
+  return false;
+}
 
 function moveAcrossOperatorname(mf: MathfieldElement, dir: 'forward' | 'backward'): boolean {
   if (!mf.selectionIsCollapsed || mf.mode === 'latex') return false;
@@ -810,10 +904,10 @@ function moveAcrossOperatorname(mf: MathfieldElement, dir: 'forward' | 'backward
     const prev = guard === 0 ? prevAtom : model.at(dir === 'forward' ? curPos - 1 : curPos + 1);
     const atPhantom =
       dir === 'forward'
-        ? (curAtom?.type === 'first' && isOpNameAtom(curAtom.parent)) ||
-          (isOpNameAtom(curAtom) && prev?.parent === curAtom)
-        : (isOpNameAtom(prev) && curAtom?.parent === prev) ||
-          (prev?.type === 'first' && isOpNameAtom(prev.parent));
+        ? (curAtom?.type === 'first' && isOpNameAtom(curAtom.parent) && curAtom.parentBranch === 'body') ||
+          (isOpNameAtom(curAtom) && prev?.parent === curAtom && prev?.parentBranch === 'body')
+        : (isOpNameAtom(prev) && curAtom?.parent === prev && curAtom?.parentBranch === 'body') ||
+          (prev?.type === 'first' && isOpNameAtom(prev.parent) && prev.parentBranch === 'body');
     if (!atPhantom) break;
     if (dir === 'forward' ? curPos >= mf.lastOffset : curPos <= 0) break;
     mf.executeCommand(cmd);
@@ -824,7 +918,14 @@ function moveAcrossOperatorname(mf: MathfieldElement, dir: 'forward' | 'backward
 
 function exitRomanAtEnd(mf: MathfieldElement): boolean {
   if (!mf.selectionIsCollapsed || mf.mode === 'latex' || mf.readOnly) return false;
+  const model = (mf as unknown as {
+    _mathfield?: { model?: { at: (i: number) => MlAtomLike | undefined } };
+  })._mathfield?.model;
   const pos = mf.position;
+  const curAtom = model?.at(pos);
+  // \operatorname{…} の本体内の文字は MathLive が部分直列化で \mathrm{…} として返すため、
+  // ここでは再変換しない（下付き・上付きとの境界跨ぎ破壊も防ぐ）
+  if (curAtom && isOpNameAtom(curAtom.parent) && curAtom.parentBranch === 'body') return false;
   const before = mf.getValue(0, pos, 'latex');
   const after = mf.getValue(pos, mf.lastOffset, 'latex');
 
@@ -868,6 +969,8 @@ function exitRomanAtEnd(mf: MathfieldElement): boolean {
   while (end < mf.lastOffset && mf.getValue(0, end + 1, 'latex') === before) end++;
   const start = findRangeStart(mf, end, rawMatch);
   if (start < 0) return false;
+  // 置換範囲がブランチ境界（\operatorname{iter} の本体と下付き _{4} など）を跨がないことを保証する
+  if (model && !sameParentBranch(model.at(start === 0 ? 0 : start + 1), model.at(end))) return false;
   mf.selection = { ranges: [[start, end]] };
   const replacement = inOperatorname(before) ? word : `\\operatorname{${word}}`;
   mf.insert(replacement, { insertionMode: 'replaceSelection', selectionMode: 'after' });
@@ -922,6 +1025,7 @@ function formatAcInsert(name: string): string {
     const sub = name.slice(idx + 1);
     return base.length === 1 ? `${base}_{${sub}}` : `\\operatorname{${base}}_{${sub}}`;
   }
+  if (name.length === 1) return name;
   return `\\operatorname{${name}}`;
 }
 
@@ -946,7 +1050,7 @@ function MathLine(props: LineProps) {
   };
 
   useEffect(() => {
-    installPhotonVirtualKeyboard();
+    installSinorVirtualKeyboard();
     const mf = new MathfieldElement();
     mf.value = latest.current.value;
     mf.mathVirtualKeyboardPolicy = 'manual';
@@ -991,6 +1095,7 @@ function MathLine(props: LineProps) {
       window.requestAnimationFrame(() => ensureVisibleAboveKeyboard(mf));
     });
     mf.addEventListener('blur', () => {
+      commitSmartFences(mf);
       setAc(null);
       if (mf.value !== latest.current.value) latest.current.onChange(mf.value);
     });
@@ -1049,7 +1154,7 @@ function MathLine(props: LineProps) {
             latest.current.onEnter();
           }
         } else if (e.key === '/' && !e.ctrlKey && !e.metaKey && !e.altKey && !e.isComposing && mf.mode === 'math') {
-          if (insertPhotonFraction(mf)) {
+          if (insertSinorFraction(mf)) {
             e.preventDefault();
             e.stopPropagation();
             setAc(null);
@@ -1117,11 +1222,17 @@ function MathLine(props: LineProps) {
           e.preventDefault();
           e.stopPropagation();
           quote();
+        } else if (e.key === "'" && !e.ctrlKey && !e.metaKey && !e.altKey && !e.isComposing && mf.mode === 'math' && !mf.readOnly) {
+          e.preventDefault();
+          e.stopPropagation();
+          insertSinorPrime(mf);
+          setAc(null);
+          latest.current.onChange(mf.value);
         }
       },
       { capture: true },
     );
-    // keydown を経ずに文字が入るとき（日本語入力の「”」など）も横取りする
+    // keydown を経ずに文字が入るとき（日本語入力の「”」や「’」など）も横取りする
     mf.addEventListener(
       'beforeinput',
       (e) => {
@@ -1129,6 +1240,17 @@ function MathLine(props: LineProps) {
           e.preventDefault();
           e.stopPropagation();
           quote();
+        } else if (
+          e.inputType === 'insertText' &&
+          (e.data === "'" || e.data === '’' || e.data === '′') &&
+          mf.mode === 'math' &&
+          !mf.readOnly
+        ) {
+          e.preventDefault();
+          e.stopPropagation();
+          insertSinorPrime(mf);
+          setAc(null);
+          latest.current.onChange(mf.value);
         }
       },
       { capture: true },
@@ -1228,9 +1350,11 @@ export function CompactMathField(props: {
   placeholder?: string;
   ariaLabel: string;
   words: string[];
+  priorityWords?: string[];
   focusTick?: number;
   disabled?: boolean;
   onChange: (latex: string) => void;
+  onBlur?: (value: string) => void;
   onEnter?: (shiftKey: boolean, value: string) => void;
   onEscape?: () => void;
 }) {
@@ -1253,7 +1377,7 @@ export function CompactMathField(props: {
   };
 
   useEffect(() => {
-    installPhotonVirtualKeyboard();
+    installSinorVirtualKeyboard();
     const mf = new MathfieldElement();
     mf.value = latest.current.value;
     mf.mathVirtualKeyboardPolicy = 'manual';
@@ -1279,9 +1403,10 @@ export function CompactMathField(props: {
       if (!mf.readOnly) onQuote(mf);
     };
     const refreshAc = () => {
-      const target = trailingCompletion(mf);
+      const prio = latest.current.priorityWords;
+      const target = trailingCompletion(mf, !!(prio && prio.length > 0));
       if (target) {
-        const items = filterAcItems(target, latest.current.words);
+        const items = filterAcItems(target, latest.current.words, prio);
         setAc(items.length > 0 ? { target, items, idx: 0 } : null);
       } else {
         setAc(null);
@@ -1300,8 +1425,10 @@ export function CompactMathField(props: {
       latest.current.onChange(mf.value);
     });
     mf.addEventListener('blur', () => {
+      commitSmartFences(mf);
       setAc(null);
       if (mf.value !== latest.current.value) latest.current.onChange(mf.value);
+      latest.current.onBlur?.(mf.value);
     });
     mf.addEventListener(
       'keydown',
@@ -1338,7 +1465,7 @@ export function CompactMathField(props: {
           e.stopPropagation();
           latest.current.onEscape?.();
         } else if (e.key === '/' && !e.ctrlKey && !e.metaKey && !e.altKey && !e.isComposing && mf.mode === 'math') {
-          if (insertPhotonFraction(mf)) {
+          if (insertSinorFraction(mf)) {
             e.preventDefault();
             e.stopPropagation();
             setAc(null);
@@ -1370,6 +1497,12 @@ export function CompactMathField(props: {
           e.preventDefault();
           e.stopPropagation();
           quote();
+        } else if (e.key === "'" && !e.ctrlKey && !e.metaKey && !e.altKey && !e.isComposing && mf.mode === 'math' && !mf.readOnly) {
+          e.preventDefault();
+          e.stopPropagation();
+          insertSinorPrime(mf);
+          setAc(null);
+          latest.current.onChange(mf.value);
         } else if (
           /^[0-9]$/.test(e.key) &&
           !e.ctrlKey &&
@@ -1407,6 +1540,17 @@ export function CompactMathField(props: {
           e.preventDefault();
           e.stopPropagation();
           quote();
+        } else if (
+          e.inputType === 'insertText' &&
+          (e.data === "'" || e.data === '’' || e.data === '′') &&
+          mf.mode === 'math' &&
+          !mf.readOnly
+        ) {
+          e.preventDefault();
+          e.stopPropagation();
+          insertSinorPrime(mf);
+          setAc(null);
+          latest.current.onChange(mf.value);
         }
       },
       { capture: true },
