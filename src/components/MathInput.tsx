@@ -431,7 +431,7 @@ interface AcTarget {
 // - 下付き添字の途中（a_{m|} / a_{|}）および直後（t_1| / t_{12}|）
 // - \mathrm / \operatorname / \text / {\rm …} の中・直後（分割された \mathrm{media}22 も結合して拾う）
 // - 通常入力（2文字以上の英数字）
-function trailingCompletion(mf: MathfieldElement): AcTarget | null {
+function trailingCompletion(mf: MathfieldElement, allowSingle = false): AcTarget | null {
   if (!mf.selectionIsCollapsed || mf.mode === 'latex' || mf.readOnly) return null;
   const pos = mf.position;
   const before = mf.getValue(0, pos, 'latex');
@@ -493,13 +493,14 @@ function trailingCompletion(mf: MathfieldElement): AcTarget | null {
   }
 
   // 3. 通常の英数字入力（LaTeX 命令 \sin などの途中は無視）
-  const m = before.match(/(^|[^\\a-zA-Z])([a-zA-Z][a-zA-Z0-9]{1,23})$/);
+  const m = before.match(allowSingle ? /(^|[^\\a-zA-Z])([a-zA-Z][a-zA-Z0-9]{0,23})$/ : /(^|[^\\a-zA-Z])([a-zA-Z][a-zA-Z0-9]{1,23})$/);
   if (m) return { kind: 'plain', prefix: m[2], rawMatch: m[2], deleteCount: m[2].length };
   return null;
 }
 
-function filterAcItems(target: AcTarget, words: string[]): string[] {
-  const pool = Array.from(new Set([...words, ...AC_BUILTINS]));
+function filterAcItems(target: AcTarget, words: string[], priorityWords?: string[]): string[] {
+  const priority = priorityWords && priorityWords.length > 0 ? priorityWords : [];
+  const pool = Array.from(new Set([...priority, ...words, ...AC_BUILTINS]));
   const low = target.prefix.toLowerCase();
   if ((target.kind === 'sub' || target.kind === 'sub-outer') && target.base) {
     const baseLow = target.base.toLowerCase() + '_';
@@ -512,21 +513,31 @@ function filterAcItems(target: AcTarget, words: string[]): string[] {
       })
       .slice(0, 6);
   }
+  const prioritySet = new Set(priority.map((w) => w.toLowerCase()));
+  const prioExact: string[] = [];
+  const prioStarts: string[] = [];
   const exact: string[] = [];
   const starts: string[] = [];
   const loose: string[] = [];
   for (const w of pool) {
     const wl = w.toLowerCase();
+    const isPrio = prioritySet.has(wl);
+    if (target.prefix.length === 1) {
+      // 1文字変数を打ち終わった直後に [ x Tab ] が残って UI を塞がないように、1文字の完全一致は出さない
+      if (!isPrio || wl === low) continue;
+    }
     if (wl === low) {
+      if (isPrio) prioExact.push(w);
       // 通常入力で既に完全一致している単語も Tab で \operatorname に確定できるよう先頭に出す
-      if (target.kind === 'plain' || (target.kind === 'roman' && w !== target.prefix)) exact.push(w);
+      else if (target.kind === 'plain' || (target.kind === 'roman' && w !== target.prefix)) exact.push(w);
     } else if (wl.startsWith(low)) {
-      starts.push(w);
+      if (isPrio) prioStarts.push(w);
+      else starts.push(w);
     } else if (w.includes('_') && wl.replace(/_/g, '').startsWith(low)) {
       loose.push(w);
     }
   }
-  return [...exact, ...starts, ...loose].slice(0, 6);
+  return [...prioExact, ...prioStarts, ...exact, ...starts, ...loose].slice(0, 6);
 }
 
 // end から左へオフセットをたどり、getValue(start, end, 'latex') が rawMatch に一致する開始位置を返す
@@ -967,6 +978,7 @@ function formatAcInsert(name: string): string {
     const sub = name.slice(idx + 1);
     return base.length === 1 ? `${base}_{${sub}}` : `\\operatorname{${base}}_{${sub}}`;
   }
+  if (name.length === 1) return name;
   return `\\operatorname{${name}}`;
 }
 
@@ -1291,6 +1303,7 @@ export function CompactMathField(props: {
   placeholder?: string;
   ariaLabel: string;
   words: string[];
+  priorityWords?: string[];
   focusTick?: number;
   disabled?: boolean;
   onChange: (latex: string) => void;
@@ -1342,9 +1355,10 @@ export function CompactMathField(props: {
       if (!mf.readOnly) onQuote(mf);
     };
     const refreshAc = () => {
-      const target = trailingCompletion(mf);
+      const prio = latest.current.priorityWords;
+      const target = trailingCompletion(mf, !!(prio && prio.length > 0));
       if (target) {
-        const items = filterAcItems(target, latest.current.words);
+        const items = filterAcItems(target, latest.current.words, prio);
         setAc(items.length > 0 ? { target, items, idx: 0 } : null);
       } else {
         setAc(null);

@@ -2172,6 +2172,13 @@ math-field:focus-within::part(virtual-keyboard-toggle) {
   color: var(--warn);
 }
 
+.limits-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 8px;
+}
+
 .sp-slider-label {
   color: var(--text);
   white-space: nowrap;

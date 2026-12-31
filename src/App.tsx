@@ -17,7 +17,7 @@ import { DEFAULT_VIEW_3D, resetView3DPose, type View3D } from './space/geometry'
 import { SpaceCanvas } from './space/SpaceCanvas';
 import { evalCameraOverride } from './space/scene';
 import { clock, DEFAULT_MAX_DEPTH } from './engine/compiler';
-import { buildProgram, folderOf, hsvToRgbTuple, PRELUDE, rgbTupleToHex, type ExportBinding, type ExportTarget, type Row, type SourceFile } from './engine/program';
+import { buildProgram, folderOf, hsvToRgbTuple, PRELUDE, rgbTupleToHex, type ComputeLimits, type ExportBinding, type ExportTarget, type Row, type SourceFile } from './engine/program';
 import { DEFAULT_VIEW, type RenderStats, type View } from './engine/renderer';
 import { DEFAULT_GRAPH_STYLE, type GraphStyle, type RowStyle } from './engine/style';
 import type { SnapshotFn } from './renderProtocol';
@@ -90,6 +90,7 @@ export function App() {
   const [t, setT] = useState(0);
   const [tMax, setTMax] = useState(initial.tMax);
   const [tEnd, setTEnd] = useState<TimeEndMode>(initial.tEnd);
+  const [limits, setLimits] = useState<ComputeLimits>(() => initial.limits ?? {});
   const [media, setMedia] = useState<MediaAsset[]>(() => initial.media ?? []);
   const [mediaEntries, setMediaEntries] = useState<DecodedMediaEntry[]>([]);
   const [loadingMediaIds, setLoadingMediaIds] = useState<Set<string>>(
@@ -254,10 +255,11 @@ export function App() {
   const shownView = snap?.view ?? view;
   const shownRows = shownFiles.find((f) => f.name === shownActive)?.rows ?? [];
 
+  const hasCustomLimits = Object.keys(limits).length > 0;
   // 式の元データ。描画用の Web Worker にも同じものを送って、Worker 側でもプログラムを組み立てる
   const source = useMemo(
-    () => ({ files: shownFiles, active: shownActive, options: { maxDepth, tolerance, space: activeFile.dim === '3d' } }),
-    [shownFiles, shownActive, maxDepth, tolerance, activeFile.dim],
+    () => ({ files: shownFiles, active: shownActive, options: { maxDepth, tolerance, space: activeFile.dim === '3d', ...(hasCustomLimits ? { limits } : {}) } }),
+    [shownFiles, shownActive, maxDepth, tolerance, activeFile.dim, hasCustomLimits, limits],
   );
   const mediaSamplers = useMemo(() => (mediaEntries.length > 0 ? entriesToSamplers(mediaEntries) : undefined), [mediaEntries]);
   const pendingMedia = useMemo(() => {
@@ -310,11 +312,11 @@ export function App() {
   // 少し間をおいて自動保存
   useEffect(() => {
     const id = setTimeout(
-      () => saveProject({ format: 'sinor', version: 2, name, files, active, view, history, graph, tMax, tEnd, ...(media.length > 0 ? { media } : {}) }),
+      () => saveProject({ format: 'sinor', version: 2, name, files, active, view, history, graph, tMax, tEnd, ...(media.length > 0 ? { media } : {}), ...(hasCustomLimits ? { limits } : {}) }),
       300,
     );
     return () => clearTimeout(id);
-  }, [name, files, active, view, history, graph, tMax, tEnd, media]);
+  }, [name, files, active, view, history, graph, tMax, tEnd, media, hasCustomLimits, limits]);
 
   // 視点移動が落ち着いたら現在のタブに視点を保存（出力インポート時にタブ固有の視点で固定描画するため）
   useEffect(() => {
@@ -1044,7 +1046,7 @@ export function App() {
 
   const saveFile = () => {
     downloadProject(
-      { format: 'sinor', version: 2, name, files, active, view, history, graph, tMax, tEnd, ...(media.length > 0 ? { media } : {}) },
+      { format: 'sinor', version: 2, name, files, active, view, history, graph, tMax, tEnd, ...(media.length > 0 ? { media } : {}), ...(hasCustomLimits ? { limits } : {}) },
       mediaBlobsRef.current,
     );
     markSaved(currentSig);
@@ -1061,6 +1063,7 @@ export function App() {
       setGraph(p.graph);
       setTMax(p.tMax);
       setTEnd(p.tEnd);
+      setLimits(p.limits ?? {});
       setMedia(p.media ?? []);
       setLoadingMediaIds(new Set((p.media ?? []).map((m) => m.id)));
       setTime(0);
@@ -1104,6 +1107,7 @@ export function App() {
     setGraph(DEFAULT_GRAPH_STYLE);
     setTMax(DEFAULT_T_MAX);
     setTEnd(DEFAULT_T_END);
+    setLimits({});
     setMedia([]);
     setMediaEntries([]);
     mediaBlobsRef.current.clear();
@@ -1261,6 +1265,8 @@ export function App() {
       onMaxDepthChange={setMaxDepth}
       tolExp={tolExp}
       onTolExpChange={setTolExp}
+      limits={limits}
+      onLimitsChange={setLimits}
       graph={graph}
       onGraphChange={setGraph}
       onExportImage={() => setExporting('image')}
@@ -1482,6 +1488,7 @@ export function App() {
           rows={shownRows}
           results={program.results}
           styleColors={styleColors}
+          styleVars={program.styleVars}
           warnings={warnings}
           focusId={focusId}
           copiedId={snap ? null : copiedRowId}

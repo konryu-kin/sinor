@@ -1285,4 +1285,34 @@ describe('合成モード (blend)', () => {
       expect(plot.gpuShader).not.toMatch(/(?<!p_)v0\(x, y\)/);
     }
   });
+
+  it('スタイル数式欄の補完候補 styleVars に for / where / 媒介変数 / 座標が入る', () => {
+    const prog = buildProgram(
+      [
+        {
+          name: 'main',
+          rows: [
+            {
+              id: 'r1',
+              latex: '(\\cos s, \\sin s)\\operatorname{for}0\\le s\\le 2\\pi\n\\operatorname{where}a=1',
+              color: '#399ee6',
+              style: { colorExpr: '(t, 0.5, 1)', colorSpace: 'hsv', widthExpr: '2 + \\sin t' },
+            },
+          ],
+        },
+      ],
+      'main',
+    );
+    const vars = prog.styleVars.get('r1') ?? [];
+    expect(vars).toEqual(expect.arrayContaining(['s', 'a', 'x', 'y']));
+    expect(prog.styleColors.get('r1')).toMatchObject({ dim: 3, varies: false });
+  });
+
+  it('limits オプションで一般 for の上限を引き上げられる', () => {
+    const rows = [{ id: 'r1', latex: 'x^{2}+y^{2}=k\\operatorname{for}k=1,2,...,2050', color: '#e65050' }];
+    const pDef = buildProgram([{ name: 'main', rows }], 'main');
+    expect(pDef.results.get('r1')?.status).toBe('error');
+    const pRaised = buildProgram([{ name: 'main', rows }], 'main', { limits: { maxInstances: 2500 } });
+    expect(pRaised.results.get('r1')?.status).toBe('plot');
+  });
 });

@@ -10,6 +10,7 @@ interface Props {
   style: RowStyle | undefined;
   visual?: RowVisual;
   words?: string[];
+  priorityWords?: string[];
   colorDim?: number;
   displayColor?: string;
   colorVaries?: boolean;
@@ -120,7 +121,7 @@ function hsvToNormalizedExpr(h: number, s: number, v: number): string {
 }
 
 export function StylePopover(props: Props) {
-  const { color, style, visual, words = [], colorDim, displayColor, colorVaries, styleError, onClose } = props;
+  const { color, style, visual, words = [], priorityWords, colorDim, displayColor, colorVaries, styleError, onClose } = props;
   const ref = useRef<HTMLDivElement>(null);
   const s = resolveStyle(style);
   const [closed, setClosed] = useState<Set<string>>(() => new Set());
@@ -313,6 +314,7 @@ export function StylePopover(props: Props) {
                 placeholder={hexToRgbExpr(color).replace(/\\left|\\right/g, '')}
                 ariaLabel="色の数式"
                 words={words}
+                priorityWords={priorityWords}
                 onChange={(v) => set({ colorExpr: v || undefined })}
               />
               {s.colorExpr && (
@@ -448,6 +450,7 @@ export function StylePopover(props: Props) {
               expr={s.widthExpr}
               exprPlaceholder={String(s.width)}
               words={words}
+              priorityWords={priorityWords}
               error={errorField === 'width' ? styleError : undefined}
               onExprChange={(v) => set({ widthExpr: v || undefined })}
               onChange={(v) => set({ width: v, widthExpr: String(v) })}
@@ -464,6 +467,7 @@ export function StylePopover(props: Props) {
               expr={s.opacityExpr}
               exprPlaceholder={String(Math.round(s.opacity * 100) / 100)}
               words={words}
+              priorityWords={priorityWords}
               disabledNote={opacityDisabledNote}
               error={errorField === 'opacity' ? styleError : undefined}
               onExprChange={(v) => set({ opacityExpr: v || undefined })}
@@ -506,6 +510,7 @@ export function StylePopover(props: Props) {
               expr={s.fillOpacityExpr}
               exprPlaceholder={String(Math.round(s.fillOpacity * 100) / 100)}
               words={words}
+              priorityWords={priorityWords}
               error={errorField === 'fillOpacity' ? styleError : undefined}
               onExprChange={(v) => set({ fillOpacityExpr: v || undefined })}
               onChange={(v) => set({ fillOpacity: v / 100, fillOpacityExpr: String(Math.round(v) / 100) })}
@@ -554,6 +559,7 @@ export function StylePopover(props: Props) {
             expr={s.pointSizeExpr}
             exprPlaceholder={String(s.pointSize)}
             words={words}
+            priorityWords={priorityWords}
             error={errorField === 'pointSize' ? styleError : undefined}
             onExprChange={(v) => set({ pointSizeExpr: v || undefined })}
             onChange={(v) => set({ pointSize: v, pointSizeExpr: String(v) })}
@@ -571,6 +577,7 @@ export function StylePopover(props: Props) {
               expr={s.opacityExpr}
               exprPlaceholder={String(Math.round(s.opacity * 100) / 100)}
               words={words}
+              priorityWords={priorityWords}
               disabledNote={opacityDisabledNote}
               error={errorField === 'opacity' ? styleError : undefined}
               onExprChange={(v) => set({ opacityExpr: v || undefined })}
@@ -653,6 +660,7 @@ export function StylePopover(props: Props) {
             expr={s.opacityExpr}
             exprPlaceholder={String(Math.round(s.opacity * 100) / 100)}
             words={words}
+            priorityWords={priorityWords}
             disabledNote={opacityDisabledNote}
             error={errorField === 'opacity' ? styleError : undefined}
             onExprChange={(v) => set({ opacityExpr: v || undefined })}
@@ -778,6 +786,7 @@ function Slider(p: {
   expr?: string;
   exprPlaceholder?: string;
   words?: string[];
+  priorityWords?: string[];
   disabledNote?: string;
   error?: string;
   onExprChange?: (v: string) => void;
@@ -822,6 +831,7 @@ function Slider(p: {
                 placeholder={p.exprPlaceholder ?? '数式'}
                 ariaLabel={`${p.label}の数式`}
                 words={p.words ?? []}
+                priorityWords={p.priorityWords}
                 onChange={p.onExprChange}
               />
             )}

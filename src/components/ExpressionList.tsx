@@ -19,6 +19,8 @@ interface Props {
   results: Map<string, RowResult>;
   // 式リストの行 ID とその色の数式の成分数・評価済みプレビュー色（アイコン色同期用）
   styleColors?: Map<string, StyleColorEntry>;
+  // スタイル数式欄の入力補完で優先表示する変数名（行 ID -> 変数名配列）
+  styleVars?: Map<string, string[]>;
   // 描画中に起きたエラー（深すぎる再帰など）
   warnings: Map<string, string>;
   focusId: string | null;
@@ -513,6 +515,7 @@ export function ExpressionList(props: Props) {
                 style={row.style}
                 visual={visual}
                 words={props.words}
+                priorityWords={props.styleVars?.get(row.id)}
                 colorDim={props.styleColors?.get(row.id)?.dim}
                 displayColor={props.styleColors?.get(row.id)?.hex}
                 colorVaries={props.styleColors?.get(row.id)?.varies}

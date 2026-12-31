@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import type { ExportTarget, Program } from '../engine/program';
+import { DEFAULT_COMPUTE_LIMITS, type ComputeLimits, type ExportTarget, type Program } from '../engine/program';
 import type { RenderStats, View } from '../engine/renderer';
 import { DEFAULT_GRAPH_STYLE, type GraphStyle } from '../engine/style';
 import { DEFAULT_FOV, DEFAULT_VIEW_3D, eyeOf, MAX_FOV, MIN_FOV, type View3D } from '../space/geometry';
@@ -22,6 +22,9 @@ interface Props {
   // 許容誤差の指数（10^tolExp）。null は 0
   tolExp: number | null;
   onTolExpChange: (exp: number | null) => void;
+  // 上級者向けの計算上限（for の要素数・曲線本数・リスト長）
+  limits?: ComputeLimits;
+  onLimitsChange?: (limits: ComputeLimits) => void;
   graph: GraphStyle;
   onGraphChange: (g: GraphStyle) => void;
   onExportImage: () => void;
@@ -221,6 +224,12 @@ export function MetaPanel(p: Props) {
               )}
             </span>
           </label>
+          {p.onLimitsChange && (
+            <details className="cost-breakdown">
+              <summary>計算上限を変更する（非推奨）</summary>
+              <LimitsControls limits={p.limits} onChange={p.onLimitsChange} />
+            </details>
+          )}
         </div>
       </section>
 
@@ -288,6 +297,76 @@ export function MetaPanel(p: Props) {
           <button onClick={p.onTimelapse}>タイムラプス</button>
         </div>
       </section>
+    </div>
+  );
+}
+
+// 上級者向け: for / リスト / 曲線の上限を警告付きで変更する
+function LimitsControls({ limits, onChange }: { limits?: ComputeLimits; onChange: (l: ComputeLimits) => void }) {
+  const cur = {
+    maxInstances: limits?.maxInstances ?? DEFAULT_COMPUTE_LIMITS.maxInstances,
+    maxCurveInstances: limits?.maxCurveInstances ?? DEFAULT_COMPUTE_LIMITS.maxCurveInstances,
+    maxListLength: limits?.maxListLength ?? DEFAULT_COMPUTE_LIMITS.maxListLength,
+  };
+  const raised =
+    cur.maxInstances > DEFAULT_COMPUTE_LIMITS.maxInstances ||
+    cur.maxCurveInstances > DEFAULT_COMPUTE_LIMITS.maxCurveInstances ||
+    cur.maxListLength > DEFAULT_COMPUTE_LIMITS.maxListLength;
+  const setOne = (key: keyof Required<ComputeLimits>, raw: string, min: number, max: number) => {
+    const n = Number(raw);
+    if (!Number.isFinite(n)) return;
+    const clamped = Math.round(Math.min(max, Math.max(min, n)));
+    const next: ComputeLimits = { ...limits };
+    if (clamped === DEFAULT_COMPUTE_LIMITS[key]) delete next[key];
+    else next[key] = clamped;
+    onChange(next);
+  };
+  return (
+    <div className="limits-controls">
+      {raised && (
+        <div className="meta-warn">上限を既定値より引き上げています。ブラウザが重くなったりメモリ不足になることがあります。</div>
+      )}
+      <label className="view-num-field">
+        <span>一般 for 上限</span>
+        <input
+          type="number"
+          min={100}
+          max={50000}
+          step={500}
+          value={cur.maxInstances}
+          onChange={(e) => setOne('maxInstances', e.target.value, 100, 50000)}
+        />
+      </label>
+      <label className="view-num-field">
+        <span>曲線 for 上限</span>
+        <input
+          type="number"
+          min={1000}
+          max={1000000}
+          step={10000}
+          value={cur.maxCurveInstances}
+          onChange={(e) => setOne('maxCurveInstances', e.target.value, 1000, 1000000)}
+        />
+      </label>
+      <label className="view-num-field">
+        <span>リスト・点群上限</span>
+        <input
+          type="number"
+          min={10000}
+          max={10000000}
+          step={100000}
+          value={cur.maxListLength}
+          onChange={(e) => setOne('maxListLength', e.target.value, 10000, 10000000)}
+        />
+      </label>
+      {(raised ||
+        cur.maxInstances !== DEFAULT_COMPUTE_LIMITS.maxInstances ||
+        cur.maxCurveInstances !== DEFAULT_COMPUTE_LIMITS.maxCurveInstances ||
+        cur.maxListLength !== DEFAULT_COMPUTE_LIMITS.maxListLength) && (
+        <button type="button" onClick={() => onChange({})}>
+          既定値に戻す
+        </button>
+      )}
     </div>
   );
 }

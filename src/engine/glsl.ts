@@ -1145,6 +1145,7 @@ ${body}
           '  float e = 0.0025;',
           '  vec2 k = vec2(1.0, -1.0);',
           '  vec3 g = k.xyy * (-p_in(p + k.xyy * e)) + k.yyx * (-p_in(p + k.yyx * e)) + k.yxy * (-p_in(p + k.yxy * e)) + k.xxx * (-p_in(p + k.xxx * e));',
+          '  if (any(isnan(g)) || any(isinf(g))) return vec3(0.0, 0.0, 1.0);',
           '  float l = length(g);',
           '  return l > 1e-9 ? g / l : vec3(0.0, 0.0, 1.0);',
           '}',
@@ -1154,6 +1155,7 @@ ${body}
           '  float e = 0.0025;',
           '  vec2 k = vec2(1.0, -1.0);',
           '  vec3 g = k.xyy * p_eq(p + k.xyy * e) + k.yyx * p_eq(p + k.yyx * e) + k.yxy * p_eq(p + k.yxy * e) + k.xxx * p_eq(p + k.xxx * e);',
+          '  if (any(isnan(g)) || any(isinf(g))) return vec3(0.0, 0.0, 1.0);',
           '  float l = length(g);',
           '  return l > 1e-9 ? g / l : vec3(0.0, 0.0, 1.0);',
           '}',
@@ -1221,7 +1223,10 @@ ${body}
             '        if ((fa <= 0.0 && fm <= 0.0) || (fa >= 0.0 && fm >= 0.0)) { a = mid; fa = fm; } else { b = mid; }',
             '      }',
             '      vec3 cand = ro + rd * (0.5 * (a + b));',
-            '      if (p_in(cand) >= 0.0) {',
+            '      float fEnd = p_eq(cand);',
+            '      float fMaxEnd = max(abs(fPrev), abs(fCur));',
+            // 極・不連続点（1/x や tan(x) 等）での偽の符号反転を除外する
+            '      if (!isnan(fEnd) && !isinf(fEnd) && abs(fEnd) <= max(1e-3, 0.25 * fMaxEnd) && p_in(cand) >= 0.0) {',
             '        pHit = cand;',
             '        nHit = p_grad(pHit);',
             '        hit = true;',
@@ -1437,7 +1442,7 @@ ${body}
     if (space === 'alpha') {
       sampleBody = [
         `  float a = clamp(${vs[0]}, 0.0, 1.0);`,
-        '  if (isnan(a)) return vec4(0.0);',
+        '  if (isnan(a) || isinf(a)) return vec4(0.0);',
         '  return vec4(uColor, a);',
       ];
     } else if (vs.length >= 3) {
@@ -1449,7 +1454,7 @@ ${body}
       sampleBody = [
         `  vec3 col = ${rgbExpr};`,
         `  float a = ${aExpr};`,
-        '  if (any(isnan(col)) || isnan(a)) return vec4(0.0);',
+        '  if (any(isnan(col)) || any(isinf(col)) || isnan(a) || isinf(a)) return vec4(0.0);',
         '  return vec4(col, a);',
       ];
     } else {
@@ -1505,9 +1510,10 @@ ${body}
       '  float dt = (t1 - t0) / float(steps);',
       '  vec3 accCol = vec3(0.0);',
       '  float accA = 0.0;',
+      '  float jitter = fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453);',
       '  for (int i = 0; i < 256; i++) {',
       '    if (i >= steps) break;',
-      '    vec3 p = ro + rd * (t0 + (float(i) + 0.5) * dt);',
+      '    vec3 p = ro + rd * (t0 + (float(i) + jitter) * dt);',
       '    vec4 s = p_vol(p);',
       '    float a = clamp(s.a * dt * 1.4 * uOpacity, 0.0, 1.0);',
       '    accCol += (1.0 - accA) * s.rgb * a;',

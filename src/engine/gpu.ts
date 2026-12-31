@@ -382,6 +382,52 @@ void main() {
 }
 `;
 
+// スタイル変化付きの媒介変数曲線用（隣接セグメントが辺を共有するマイター接合クアッドで継ぎ目・重なりなし描画）
+const CSEG_VS = `#version 300 es
+in vec2 a_quad;
+in vec2 a_p0;
+in vec2 a_n0;
+in vec4 a_c0;
+in float a_w0;
+in vec2 a_p1;
+in vec2 a_n1;
+in vec4 a_c1;
+in float a_w1;
+uniform vec2 u_size;
+uniform float u_dpr;
+out float v_d;
+out float v_halfW;
+out vec4 v_color;
+void main() {
+  bool isStart = a_quad.x < 0.0;
+  vec2 p = (isStart ? a_p0 : a_p1) * u_dpr;
+  vec2 n = isStart ? a_n0 : a_n1;
+  vec4 c = isStart ? a_c0 : a_c1;
+  float hw = isStart ? a_w0 : a_w1;
+  float pad = hw + 1.0;
+  vec2 pos = p + n * (a_quad.y * pad);
+  v_d = a_quad.y * pad;
+  v_halfW = hw;
+  v_color = c;
+  vec2 ndc = vec2((pos.x / u_size.x) * 2.0 - 1.0, 1.0 - (pos.y / u_size.y) * 2.0);
+  gl_Position = vec4(ndc, 0.0, 1.0);
+}
+`;
+
+const CSEG_FS = `#version 300 es
+precision highp float;
+in float v_d;
+in float v_halfW;
+in vec4 v_color;
+out vec4 outColor;
+void main() {
+  float cov = smoothstep(v_halfW + 0.75, max(0.0, v_halfW - 0.75), abs(v_d));
+  float a = cov * v_color.a;
+  if (a <= 0.001) discard;
+  outColor = vec4(v_color.rgb * a, a);
+}
+`;
+
 const TRI_VS = `#version 300 es
 in vec2 a_pos;
 uniform vec2 u_size;
@@ -413,6 +459,9 @@ export class VectorGpuRenderer {
   private segProg: WebGLProgram | null = null;
   private segVao: WebGLVertexArrayObject | null = null;
   private segBuf: WebGLBuffer | null = null;
+  private csegProg: WebGLProgram | null = null;
+  private csegVao: WebGLVertexArrayObject | null = null;
+  private csegBuf: WebGLBuffer | null = null;
   private triProg: WebGLProgram | null = null;
   private triVao: WebGLVertexArrayObject | null = null;
   private triBuf: WebGLBuffer | null = null;
@@ -462,6 +511,7 @@ export class VectorGpuRenderer {
   private init(gl: WebGL2RenderingContext) {
     this.ptProg = this.buildProg(gl, PT_VS, PT_FS);
     this.segProg = this.buildProg(gl, SEG_VS, SEG_FS);
+    this.csegProg = this.buildProg(gl, CSEG_VS, CSEG_FS);
     this.triProg = this.buildProg(gl, TRI_VS, TRI_FS);
     if (!this.ptProg || !this.segProg || !this.triProg) return;
 
@@ -495,6 +545,34 @@ export class VectorGpuRenderer {
     gl.enableVertexAttribArray(locP1);
     gl.vertexAttribPointer(locP1, 2, gl.FLOAT, false, 16, 8);
     gl.vertexAttribDivisor(locP1, 1);
+
+    // スタイル変化付き線分インスタンス用 VAO（18 floats = 72 bytes / instance）
+    if (this.csegProg) {
+      this.csegVao = gl.createVertexArray();
+      this.csegBuf = gl.createBuffer();
+      gl.bindVertexArray(this.csegVao);
+      gl.bindBuffer(gl.ARRAY_BUFFER, quadBuf);
+      const locCQ = gl.getAttribLocation(this.csegProg, 'a_quad');
+      gl.enableVertexAttribArray(locCQ);
+      gl.vertexAttribPointer(locCQ, 2, gl.FLOAT, false, 0, 0);
+      gl.vertexAttribDivisor(locCQ, 0);
+
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.csegBuf);
+      const bindInst = (name: string, size: number, offset: number) => {
+        const loc = gl.getAttribLocation(this.csegProg!, name);
+        gl.enableVertexAttribArray(loc);
+        gl.vertexAttribPointer(loc, size, gl.FLOAT, false, 72, offset);
+        gl.vertexAttribDivisor(loc, 1);
+      };
+      bindInst('a_p0', 2, 0);
+      bindInst('a_n0', 2, 8);
+      bindInst('a_c0', 4, 16);
+      bindInst('a_w0', 1, 32);
+      bindInst('a_p1', 2, 36);
+      bindInst('a_n1', 2, 44);
+      bindInst('a_c1', 4, 52);
+      bindInst('a_w1', 1, 68);
+    }
 
     // 三角形メッシュ用 VAO（2 変数媒介変数領域の塗り）
     this.triVao = gl.createVertexArray();
@@ -573,6 +651,32 @@ export class VectorGpuRenderer {
     gl.uniform1f(gl.getUniformLocation(p, 'u_halfW'), Math.max(0.5, lineWidth * dpr * 0.5));
     gl.uniform3f(gl.getUniformLocation(p, 'u_color'), rgb[0], rgb[1], rgb[2]);
     gl.uniform1f(gl.getUniformLocation(p, 'u_alpha'), alpha);
+    gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, segCount);
+    gl.bindVertexArray(null);
+    return this.canvas;
+  }
+
+  // セグメントごとの色・不透明度・太さを持つ線分群を 1 回のインスタンス描画で描く
+  get supportsColoredSegments(): boolean {
+    return this.gl !== null && this.csegProg !== null && this.csegVao !== null;
+  }
+
+  drawColoredSegments(
+    dw: number,
+    dh: number,
+    dpr: number,
+    data: Float32Array,
+    segCount: number,
+    additive: boolean,
+  ): HTMLCanvasElement | OffscreenCanvas {
+    const gl = this.prepare(dw, dh, additive);
+    const p = this.csegProg!;
+    gl.useProgram(p);
+    gl.bindVertexArray(this.csegVao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.csegBuf);
+    gl.bufferData(gl.ARRAY_BUFFER, data.subarray(0, segCount * 18), gl.STREAM_DRAW);
+    gl.uniform2f(gl.getUniformLocation(p, 'u_size'), dw, dh);
+    gl.uniform1f(gl.getUniformLocation(p, 'u_dpr'), dpr);
     gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, segCount);
     gl.bindVertexArray(null);
     return this.canvas;

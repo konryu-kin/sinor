@@ -226,6 +226,31 @@ export interface Runtime {
   error: string | null;
 }
 
+// プロジェクトごとに警告付きで引き上げられる計算上限（上級者設定）
+export interface ComputeLimits {
+  maxInstances?: number;
+  maxCurveInstances?: number;
+  maxListLength?: number;
+}
+
+export const DEFAULT_COMPUTE_LIMITS: Required<ComputeLimits> = {
+  maxInstances: 2000,
+  maxCurveInstances: 100_000,
+  maxListLength: 1_000_000,
+};
+
+export function sanitizeComputeLimits(raw: unknown): Required<ComputeLimits> {
+  if (!raw || typeof raw !== 'object') return { ...DEFAULT_COMPUTE_LIMITS };
+  const o = raw as Partial<ComputeLimits>;
+  const clamp = (v: unknown, def: number, min: number, max: number) =>
+    typeof v === 'number' && Number.isFinite(v) ? Math.round(Math.min(max, Math.max(min, v))) : def;
+  return {
+    maxInstances: clamp(o.maxInstances, DEFAULT_COMPUTE_LIMITS.maxInstances, 100, 50_000),
+    maxCurveInstances: clamp(o.maxCurveInstances, DEFAULT_COMPUTE_LIMITS.maxCurveInstances, 1_000, 1_000_000),
+    maxListLength: clamp(o.maxListLength, DEFAULT_COMPUTE_LIMITS.maxListLength, 10_000, 10_000_000),
+  };
+}
+
 // 行のスタイルパネルに入力された数式をコンパイルした結果
 export interface StyleColorPreview {
   dim: number;
@@ -403,6 +428,8 @@ export interface BuildOptions {
   tolerance?: number;
   // 3次元（sinor3D）として組み立てる。z も予約され、z = f(x, y) や x, y の式は曲面になる
   space?: boolean;
+  // プロジェクト単位の計算上限（省略時は既定値）
+  limits?: ComputeLimits;
   // メディア等の外部サンプラー（name -> ExternalSampler）
   samplers?: Map<string, ExternalSampler>;
   // まだ読み込み・デコード中のメディア関数名（未定義エラーの代わりに読み込み中と表示する）
@@ -466,6 +493,8 @@ export interface Program {
   styleErrors: Map<string, string>;
   // 行ごとのスタイル色数式のプレビュー情報（アイコンの色同期用）
   styleColors: Map<string, StyleColorPreview>;
+  // 行ごとのスタイル数式補完で優先表示する変数名（for / where / 媒介変数 / 座標）
+  styleVars: Map<string, string[]>;
   // 読み込み・デコード中のメディア関数名
   pendingMedia?: ReadonlySet<string>;
   // export 欄で紐付けた外部パラメータ評価関数（カメラ位置・注視点・表示範囲など）
@@ -480,9 +509,7 @@ const RESERVED = new Set(['x', 'y', 't', ...Object.keys(CONSTANTS)]);
 const RESERVED_3D = new Set([...RESERVED, 'z']);
 // 添字の引数として無効にする名前（x, y, z, t と数学定数）
 const SUB_RESERVED = new Set(['x', 'y', 'z', 't', ...Object.keys(CONSTANTS)]);
-const MAX_INSTANCES = 2000;
-const MAX_CURVE_INSTANCES = 100_000;
-const MAX_LIST_LENGTH = 1_000_000;
+let activeLimits: Required<ComputeLimits> = { ...DEFAULT_COMPUTE_LIMITS };
 
 type ExprStatement = Extract<Statement, { kind: 'expr' }>;
 
@@ -524,6 +551,7 @@ export function buildProgram(sourceFiles: SourceFile[], activeName: string, opti
     externalSamplers: new Map(),
     styleErrors: new Map(),
     styleColors: new Map(),
+    styleVars: new Map(),
     pendingMedia: options.pendingMedia,
     exportFns: new Map(),
   exportSpaces: new Map(),
@@ -551,6 +579,9 @@ export function buildProgram(sourceFiles: SourceFile[], activeName: string, opti
   for (const f of files) for (const r of f.rows) definedWords(r.latex).forEach((w) => words.add(w));
   program.words = [...words];
 
+  const prevLimits = activeLimits;
+  activeLimits = sanitizeComputeLimits(options.limits);
+  try {
   // 2. パース。各ファイルの imports をたどって、読み込むファイルの順番（優先度の低い順）を決める
   const parsedFiles = new Map<string, Parsed[]>();
   const parseFile = (f: SourceFile, report: boolean) => {
@@ -1011,6 +1042,9 @@ export function buildProgram(sourceFiles: SourceFile[], activeName: string, opti
   }
 
   return program;
+  } finally {
+    activeLimits = prevLimits;
+  }
 }
 
 class Unsupported extends Error {}
@@ -1645,9 +1679,6 @@ function resolveSubscripts(n: Node, entries: SubEntry[]): Node {
   }
 }
 
-// 列の項の数の上限（... で書いた等差数列）
-const MAX_LIST = 1_000_000;
-
 // 数で書かれた項の値（-3 も）。数でなければ null
 const constNum = (n: Node): number | null => (n.k === 'num' ? n.v : n.k === 'neg' && n.a.k === 'num' ? -n.a.v : null);
 
@@ -1676,7 +1707,7 @@ function defineList(def: FnDef, n: string, argParams: string[], list: ListSpec, 
   if (count < before.length || !close(first + (count - 1) * d, end)) {
     throw new CompileError(`終わりの値 ${end} が、${first} から ${d} ずつ進む列の項になっていません`);
   }
-  if (count > MAX_LIST) throw new CompileError(`列の項が多すぎます（${MAX_LIST} 項まで）`);
+  if (count > activeLimits.maxListLength) throw new CompileError(`列の項が多すぎます（${activeLimits.maxListLength.toLocaleString()} 項まで）`);
   // 一般項: 添字が 1 から count までの整数なら first + (n − 1)d、それ以外は未定義
   const v: Node = { k: 'var', name: n };
   const inRange: Node = {
@@ -1706,7 +1737,7 @@ function expandLists(instances: ExpandedInstance[], c: Compiler): ExpandedInstan
       continue;
     }
     const len = Math.min(...lists.values());
-    if (out.length + len > MAX_INSTANCES) throw new CompileError(`列が長すぎます（${MAX_INSTANCES} 個まで描けます）`);
+    if (out.length + len > activeLimits.maxInstances) throw new CompileError(`列が長すぎます（${activeLimits.maxInstances.toLocaleString()} 個まで描けます）`);
     for (let k = 1; k <= len; k++) {
       const map = new Map<string, Node>([...lists.keys()].map((name) => [name, { k: 'apply', name, sub: [num(k)], args: null }]));
       const nextEnv = new Map(inst.env);
@@ -1848,8 +1879,8 @@ function expandClauses(stmt: ExprStatement, c: Compiler): ExpandedInstance[] {
             const e = new Map(env);
             e.set(vl.name, num(v));
             grown.push(e);
-            if (nextStates.length + grown.length > MAX_INSTANCES) {
-              throw new CompileError(`for の組み合わせが多すぎます（${MAX_INSTANCES} 個まで）`);
+            if (nextStates.length + grown.length > activeLimits.maxInstances) {
+              throw new CompileError(`for の組み合わせが多すぎます（${activeLimits.maxInstances.toLocaleString()} 個まで）`);
             }
           }
         }
@@ -1927,7 +1958,7 @@ function listValues(list: { items: Node[]; dotsAt: number | null }, c: Compiler)
     const v = start + step * i;
     if ((step > 0 && v > end + 1e-9 * Math.abs(step)) || (step < 0 && v < end - 1e-9 * Math.abs(step))) break;
     out.push(parseFloat(v.toPrecision(12)));
-    if (out.length > MAX_INSTANCES) throw new CompileError(`リストが長すぎます（${MAX_INSTANCES} 個まで）`);
+    if (out.length > activeLimits.maxInstances) throw new CompileError(`リストが長すぎます（${activeLimits.maxInstances.toLocaleString()} 個まで）`);
   }
   return [...out, ...vals.slice(list.dotsAt + 1)];
 }
@@ -2015,7 +2046,7 @@ function tryCompileParameterizedFor(
 
     const addCount = listItems.length;
     const nextStride = prevStride + addCount;
-    let cap = Math.max(64, Math.min(MAX_LIST_LENGTH, count * 8));
+    let cap = Math.max(64, Math.min(activeLimits.maxListLength, count * 8));
     let nextGrid = new Float64Array(cap * nextStride);
     let nextCount = 0;
     const argBuf = new Array<number>(prevStride);
@@ -2036,8 +2067,8 @@ function tryCompileParameterizedFor(
         const v = start + step * i;
         if ((step > 0 && v > end + 1e-9 * Math.abs(step)) || (step < 0 && v < end - 1e-9 * Math.abs(step))) break;
         out.push(parseFloat(v.toPrecision(12)));
-        if (out.length > MAX_LIST_LENGTH) {
-          throw new CompileError(`リストが長すぎます（${MAX_LIST_LENGTH.toLocaleString()} 個まで）`);
+        if (out.length > activeLimits.maxListLength) {
+          throw new CompileError(`リストが長すぎます（${activeLimits.maxListLength.toLocaleString()} 個まで）`);
         }
       }
       return [...out, ...vals.slice(item.dotsAt + 1)];
@@ -2046,7 +2077,7 @@ function tryCompileParameterizedFor(
     const ensureCap = (need: number) => {
       if (need <= cap) return;
       let nc = cap;
-      while (nc < need) nc = Math.min(MAX_LIST_LENGTH, nc * 2);
+      while (nc < need) nc = Math.min(activeLimits.maxListLength, nc * 2);
       const grown = new Float64Array(nc * nextStride);
       grown.set(nextGrid.subarray(0, nextCount * nextStride));
       nextGrid = grown;
@@ -2056,8 +2087,8 @@ function tryCompileParameterizedFor(
     const curAdded = new Float64Array(addCount);
     const emitCombos = (lists: number[][], depth: number, rowOffset: number) => {
       if (depth === lists.length) {
-        if (nextCount >= MAX_LIST_LENGTH) {
-          throw new CompileError(`for の組み合わせが多すぎます（${MAX_LIST_LENGTH.toLocaleString()} 個まで）`);
+        if (nextCount >= activeLimits.maxListLength) {
+          throw new CompileError(`for の組み合わせが多すぎます（${activeLimits.maxListLength.toLocaleString()} 個まで）`);
         }
         ensureCap(nextCount + 1);
         const dst = nextCount * nextStride;
@@ -2091,8 +2122,8 @@ function tryCompileParameterizedFor(
   const broadcastLists = new Map<string, number>();
   for (const it of items) collectBareLists(it, c, varNames, broadcastLists);
   if (broadcastLists.size > 0) {
-    if (count > MAX_INSTANCES) {
-      throw new CompileError(`この式の種類の for は ${MAX_INSTANCES} 個までです（点・値は ${MAX_LIST_LENGTH.toLocaleString()} 個、曲線は ${MAX_CURVE_INSTANCES.toLocaleString()} 本まで対応）`);
+    if (count > activeLimits.maxInstances) {
+      throw new CompileError(`この式の種類の for は ${activeLimits.maxInstances.toLocaleString()} 個までです（点・値は ${activeLimits.maxListLength.toLocaleString()} 個、曲線は ${activeLimits.maxCurveInstances.toLocaleString()} 本まで対応）`);
     }
     return null;
   }
@@ -2118,14 +2149,14 @@ function tryCompileParameterizedFor(
       rhsBody = lhs;
     }
     if (!axis || !rhsBody) {
-      if (count > MAX_INSTANCES) {
-        throw new CompileError(`陰関数・不等式の for は ${MAX_INSTANCES} 個までです`);
+      if (count > activeLimits.maxInstances) {
+        throw new CompileError(`陰関数・不等式の for は ${activeLimits.maxInstances.toLocaleString()} 個までです`);
       }
       return null;
     }
     if (program.space) return null;
-    if (count > MAX_CURVE_INSTANCES) {
-      throw new CompileError(`曲線の for は ${MAX_CURVE_INSTANCES.toLocaleString()} 本までです`);
+    if (count > activeLimits.maxCurveInstances) {
+      throw new CompileError(`曲線の for は ${activeLimits.maxCurveInstances.toLocaleString()} 本までです`);
     }
     if (count < 16) return null;
     const deps = c.dependencies(rhsBody, varNames);
@@ -2163,8 +2194,8 @@ function tryCompileParameterizedFor(
 
   // 媒介変数表示 (fx(s), fy(s)) for lo <= s <= hi + for リスト（最大 10 万本）
   if (rangeRaw) {
-    if (count > MAX_CURVE_INSTANCES) {
-      throw new CompileError(`媒介変数表示の for は ${MAX_CURVE_INSTANCES.toLocaleString()} 本までです`);
+    if (count > activeLimits.maxCurveInstances) {
+      throw new CompileError(`媒介変数表示の for は ${activeLimits.maxCurveInstances.toLocaleString()} 本までです`);
     }
     if (count < 16) return null;
     const loDeps = c.dependencies(rangeRaw.lo, varNames);
@@ -2222,7 +2253,7 @@ function tryCompileParameterizedFor(
   try {
     shape = c.shape(body, params);
   } catch {
-    if (count > MAX_INSTANCES) throw new CompileError(`for の組み合わせが多すぎます（${MAX_INSTANCES} 個まで）`);
+    if (count > activeLimits.maxInstances) throw new CompileError(`for の組み合わせが多すぎます（${activeLimits.maxInstances.toLocaleString()} 個まで）`);
     return null;
   }
   if (shape === null) return null;
@@ -2234,8 +2265,8 @@ function tryCompileParameterizedFor(
   const label = options.find((o) => o.id === chosen)?.label ?? '点';
 
   if (chosen === 'explicit-y' && !complex && dim === 1 && count >= 16) {
-    if (count > MAX_CURVE_INSTANCES) {
-      throw new CompileError(`曲線の for は ${MAX_CURVE_INSTANCES.toLocaleString()} 本までです`);
+    if (count > activeLimits.maxCurveInstances) {
+      throw new CompileError(`曲線の for は ${activeLimits.maxCurveInstances.toLocaleString()} 本までです`);
     }
     const compiled = c.compile(body, params);
     const fast = !row.hidden ? compileFast(c, body, params)?.[0] : null;
@@ -2277,7 +2308,7 @@ function tryCompileParameterizedFor(
     try {
       compiled = c.compile(body, params);
     } catch {
-      if (count > MAX_INSTANCES) throw new CompileError(`for の組み合わせが多すぎます（${MAX_INSTANCES} 個まで）`);
+      if (count > activeLimits.maxInstances) throw new CompileError(`for の組み合わせが多すぎます（${activeLimits.maxInstances.toLocaleString()} 個まで）`);
       return null;
     }
     const fast = !row.hidden ? compileFast(c, body, params) : null;
@@ -2327,7 +2358,7 @@ function tryCompileParameterizedFor(
     try {
       compiled = c.compile(body, params);
     } catch {
-      if (count > MAX_INSTANCES) throw new CompileError(`for の組み合わせが多すぎます（${MAX_INSTANCES} 個まで）`);
+      if (count > activeLimits.maxInstances) throw new CompileError(`for の組み合わせが多すぎます（${activeLimits.maxInstances.toLocaleString()} 個まで）`);
       return null;
     }
     const fast = compileFast(c, body, params);
@@ -2355,8 +2386,8 @@ function tryCompileParameterizedFor(
     };
   }
 
-  if (count > MAX_INSTANCES) {
-    throw new CompileError(`この式の種類の for は ${MAX_INSTANCES} 個までです（点・値のリストは ${MAX_LIST_LENGTH.toLocaleString()} 個まで対応）`);
+  if (count > activeLimits.maxInstances) {
+    throw new CompileError(`この式の種類の for は ${activeLimits.maxInstances.toLocaleString()} 個までです（点・値のリストは ${activeLimits.maxListLength.toLocaleString()} 個まで対応）`);
   }
   return null;
 }
@@ -2477,6 +2508,22 @@ function compileStyleExprs(
   c: Compiler,
   program: Program,
 ): StyleFns | undefined {
+  // スタイル数式欄の入力補完で優先表示する変数（for / where / 媒介変数 / 座標）を常に記録する
+  const styleVarSet = new Set<string>();
+  for (const p of params) styleVarSet.add(p.name);
+  if (env) for (const k of env.keys()) styleVarSet.add(k);
+  styleVarSet.add('x');
+  styleVarSet.add('y');
+  if (program.space) styleVarSet.add('z');
+  const prevStyleVars = program.styleVars.get(row.id);
+  if (prevStyleVars) {
+    for (const v of styleVarSet) {
+      if (!prevStyleVars.includes(v)) prevStyleVars.push(v);
+    }
+  } else {
+    program.styleVars.set(row.id, [...styleVarSet]);
+  }
+
   const st = row.style;
   if (!st) return undefined;
   const colorRaw = st.colorExpr?.trim() ?? '';

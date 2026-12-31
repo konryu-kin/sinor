@@ -18,6 +18,7 @@ import {
   surfaceMesh,
   tickStep,
   viewProjection,
+  viewProjection64,
 } from './geometry';
 import { buildScene, evalCameraOverride } from './scene';
 
@@ -691,5 +692,38 @@ describe('export 欄（カメラ・表示範囲の変数バインディング）
     expect(next.surfaceRes).toBe(200);
     expect(next.adaptiveQuality).toBe(false);
     expect(next.bgMode).toBe('dark');
+  });
+
+  it('viewProjection64 と invert4 は大きな target オフセットでも精度を保ち、3D シェーダーは発散/不連続対策を含む', () => {
+    const view = { yaw: 0.7, pitch: 0.4, range: 0.001, target: [10, -5, 2] as [number, number, number] };
+    const mvp64 = viewProjection64(view, 1.5);
+    // float64 計算のまま target/range を投影したとき画面中央 (0, 0) に一致すること
+    const tx = view.target[0] / view.range;
+    const ty = view.target[1] / view.range;
+    const tz = view.target[2] / view.range;
+    const cx = mvp64[0] * tx + mvp64[4] * ty + mvp64[8] * tz + mvp64[12];
+    const cy = mvp64[1] * tx + mvp64[5] * ty + mvp64[9] * tz + mvp64[13];
+    const cw = mvp64[3] * tx + mvp64[7] * ty + mvp64[11] * tz + mvp64[15];
+    expect(cx / cw).toBeCloseTo(0, 6);
+    expect(cy / cw).toBeCloseTo(0, 6);
+    const inv = invert4(mvp64);
+    const id = multiply(new Float32Array(mvp64), inv);
+    for (let r = 0; r < 4; r++) {
+      for (let c = 0; c < 4; c++) {
+        expect(id[c * 4 + r]).toBeCloseTo(r === c ? 1 : 0, 1);
+      }
+    }
+
+    const pImp = build3d('\\frac{1}{x}-y=0');
+    const imp = buildScene(pImp, { range: 5, t: 0 }).scene.implicits?.[0];
+    expect(imp?.shader).toContain('abs(fEnd) <= max(1e-3, 0.25 * fMaxEnd)');
+    expect(imp?.shader).toContain('any(isnan(g)) || any(isinf(g))');
+
+    const vol = buildScene(
+      buildProgram([{ name: 'main', rows: [{ id: '0', latex: '(0.5,0.2,0.8,0.3)', color: '#fff', interpret: 'volume-rgb' }] }], 'main', { space: true }),
+      { range: 5, t: 0 },
+    ).scene.volumes?.[0];
+    expect(vol?.shader).toContain('any(isinf(col))');
+    expect(vol?.shader).toContain('float jitter = fract(sin(');
   });
 });

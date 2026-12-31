@@ -5,7 +5,7 @@ import { bindExternalSamplers, extractSamplerUniforms, type CachedTexture, type 
 import type { Program } from '../engine/program';
 import type { SamplerBuffer } from '../engine/samplers';
 import type { BlendMode, LineDash, Material3D, PointShape } from '../engine/style';
-import { eyeOf, invert4, lookAt, multiply, orthographic, normalize, type CameraOverride, type Mesh, tickStep, type Vec3, viewProjection, type View3D } from './geometry';
+import { eyeOf, invert4, lookAt, multiply, orthographic, normalize, type CameraOverride, type Mesh, tickStep, type Vec3, viewProjection64, type View3D } from './geometry';
 
 export type RGB = [number, number, number];
 
@@ -812,7 +812,8 @@ export class SpaceRenderer {
   ) {
     const gl = this.gl;
     const { width: w, height: h } = this.canvas;
-    const mvp = viewProjection(view, w / h, override);
+    const mvp64 = viewProjection64(view, w / h, override);
+    const mvp = new Float32Array(mvp64);
     const eye = eyeOf(view, override);
     const effRange = override?.range ?? view.range;
     const invScale = this.sceneRange > 0 && effRange > 0 ? this.sceneRange / effRange : 1;
@@ -861,7 +862,7 @@ export class SpaceRenderer {
     const isMeshTrans = (m: GpuMesh) => m.opacity < 1 || m.blend !== 'normal';
     const wantMeshAO = aoFlag > 0.5 && this.meshes.some((m) => !isMeshTrans(m) && m.material !== 1);
     const invMvp =
-      this.implicits.length > 0 || this.volumes.length > 0 || wantMeshAO ? invert4(mvp) : null;
+      this.implicits.length > 0 || this.volumes.length > 0 || wantMeshAO ? invert4(mvp64) : null;
     const useSceneFbo = (this.volumes.length > 0 || wantMeshAO) && this.ensureSceneFbo(w, h);
     if (useSceneFbo) {
       // 前フレームの FBO テクスチャがバインドされたままだとフィードバックループになるため先に解除する

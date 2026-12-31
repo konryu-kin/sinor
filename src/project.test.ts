@@ -205,4 +205,16 @@ describe('プロジェクトの名前', () => {
     const pRgb = parseProject(JSON.stringify(rawRgb));
     expect(pRgb.files[0].exports).toEqual([{ target: 'bgColor', varName: 'B' }]);
   });
+
+  it('limits（計算上限）を保存・復元し、既定値は省略・範囲外はクランプする', () => {
+    const pDef = parseProject(
+      JSON.stringify({ ...newProject(), limits: { maxInstances: 2000, maxCurveInstances: 100_000, maxListLength: 1_000_000 } }),
+    );
+    expect(pDef.limits).toBeUndefined();
+
+    const pCustom = parseProject(
+      JSON.stringify({ ...newProject(), limits: { maxInstances: 5000, maxCurveInstances: 999_999_999, maxListLength: 100 } }),
+    );
+    expect(pCustom.limits).toEqual({ maxInstances: 5000, maxCurveInstances: 1_000_000, maxListLength: 10_000 });
+  });
 });

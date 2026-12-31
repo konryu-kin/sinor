@@ -4,7 +4,7 @@
 
 ## 1. `for` / リストの件数上限
 
-定義箇所: [`src/engine/program.ts`](../src/engine/program.ts)
+定義箇所: [`src/engine/program.ts`](../src/engine/program.ts)（**詳細 → 計算上限を変更する（非推奨）** で警告付きにプロジェクト単位で変更可能）
 
 | 対象 | 上限 | 理由・背景 |
 | --- | ---: | --- |

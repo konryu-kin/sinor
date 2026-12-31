@@ -2,8 +2,11 @@
 // ブラウザの localStorage に自動保存し、.sinor.json として書き出し・読み込みもできる。
 
 import {
+  DEFAULT_COMPUTE_LIMITS,
   PRELUDE,
   ROW_INTERPRETS,
+  sanitizeComputeLimits,
+  type ComputeLimits,
   type ExportBinding,
   type ExportTarget,
   type Row,
@@ -47,6 +50,8 @@ export interface Project {
   tEnd: TimeEndMode;
   // アップロードしたメディア（画像・音声・動画）のメタ情報。実体は IndexedDB / .sinor.zip に保存
   media?: MediaAsset[];
+  // 上級者向けの計算上限オーバーライド（既定値のときは省略）
+  limits?: ComputeLimits;
 }
 
 const STORAGE_KEY = 'sinor:project';
@@ -443,6 +448,12 @@ export function parseProject(text: string, fileName?: string): Project {
           ...(typeof m.duration === 'number' ? { duration: m.duration } : {}),
         }))
     : [];
+  const rawLimits = sanitizeComputeLimits(data.limits);
+  const customLimits: ComputeLimits = {};
+  if (rawLimits.maxInstances !== DEFAULT_COMPUTE_LIMITS.maxInstances) customLimits.maxInstances = rawLimits.maxInstances;
+  if (rawLimits.maxCurveInstances !== DEFAULT_COMPUTE_LIMITS.maxCurveInstances) customLimits.maxCurveInstances = rawLimits.maxCurveInstances;
+  if (rawLimits.maxListLength !== DEFAULT_COMPUTE_LIMITS.maxListLength) customLimits.maxListLength = rawLimits.maxListLength;
+  const hasCustomLimits = Object.keys(customLimits).length > 0;
   return {
     format: 'sinor',
     version: 2,
@@ -455,6 +466,7 @@ export function parseProject(text: string, fileName?: string): Project {
     tMax,
     tEnd,
     ...(media.length > 0 ? { media } : {}),
+    ...(hasCustomLimits ? { limits: customLimits } : {}),
   };
 }
 

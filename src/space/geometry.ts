@@ -197,7 +197,7 @@ export function multiply(a: Mat4, b: Mat4): Mat4 {
 }
 
 // 4×4 列優先行列の逆行列（GPU レイマーチングのレイ生成に使う）
-export function invert4(m: Mat4): Mat4 {
+export function invert4(m: ArrayLike<number>): Mat4 {
   const out = new Float32Array(16);
   const a00 = m[0], a01 = m[1], a02 = m[2], a03 = m[3];
   const a10 = m[4], a11 = m[5], a12 = m[6], a13 = m[7];
@@ -248,10 +248,68 @@ function upOf(view: View3D, override?: CameraOverride): Vec3 | undefined {
   return [-sp * Math.cos(view.yaw), -sp * Math.sin(view.yaw), Math.cos(view.pitch)];
 }
 
+function perspective64(aspect: number, fov = DEFAULT_FOV, near = 0.05, far = 200): number[] {
+  const clampedFov = Math.max(0.05, Math.min(Math.PI - 0.05, fov));
+  const f = Math.min(1, aspect) / Math.tan(clampedFov / 2);
+  const m = new Array<number>(16).fill(0);
+  m[0] = f / aspect;
+  m[5] = f;
+  m[10] = (far + near) / (near - far);
+  m[11] = -1;
+  m[14] = (2 * far * near) / (near - far);
+  return m;
+}
+
+function orthographic64(aspect: number, halfH = 1.95, near = -100, far = 100): number[] {
+  const hh = aspect < 1 ? halfH / Math.max(0.1, aspect) : halfH;
+  const hw = hh * aspect;
+  const m = new Array<number>(16).fill(0);
+  m[0] = 1 / hw;
+  m[5] = 1 / hh;
+  m[10] = -2 / (far - near);
+  m[14] = -(far + near) / (far - near);
+  m[15] = 1;
+  return m;
+}
+
+function multiply64(a: ArrayLike<number>, b: ArrayLike<number>): number[] {
+  const m = new Array<number>(16).fill(0);
+  for (let c = 0; c < 4; c++) {
+    for (let r = 0; r < 4; r++) {
+      let s = 0;
+      for (let k = 0; k < 4; k++) s += a[k * 4 + r] * b[c * 4 + k];
+      m[c * 4 + r] = s;
+    }
+  }
+  return m;
+}
+
+// 大拡大・遠距離パン時の float32 桁落ちを防ぐため、float64 でカメラ相対行列を組み立てる
+export function viewProjection64(view: View3D, aspect: number, override?: CameraOverride): number[] {
+  const proj = view.ortho ? orthographic64(aspect) : perspective64(aspect, override?.fov ?? view.fov ?? DEFAULT_FOV);
+  const tgt = targetOf(view, override);
+  const eye = eyeOf(view, override);
+  const relEye: Vec3 = [eye[0] - tgt[0], eye[1] - tgt[1], eye[2] - tgt[2]];
+  const f = normalize(sub([0, 0, 0], relEye));
+  const upRef: Vec3 = upOf(view, override) ?? (Math.abs(f[2]) > 0.999 ? [0, 1, 0] : [0, 0, 1]);
+  const s = normalize(cross(f, upRef));
+  const u = cross(s, f);
+  // 回転行列は原点相対、平行移動だけ float64 で target 分を差し引く
+  const tx = -(s[0] * relEye[0] + s[1] * relEye[1] + s[2] * relEye[2]) - (s[0] * tgt[0] + s[1] * tgt[1] + s[2] * tgt[2]);
+  const ty = -(u[0] * relEye[0] + u[1] * relEye[1] + u[2] * relEye[2]) - (u[0] * tgt[0] + u[1] * tgt[1] + u[2] * tgt[2]);
+  const tz = f[0] * relEye[0] + f[1] * relEye[1] + f[2] * relEye[2] + (f[0] * tgt[0] + f[1] * tgt[1] + f[2] * tgt[2]);
+  const viewMat = [
+    s[0], u[0], -f[0], 0,
+    s[1], u[1], -f[1], 0,
+    s[2], u[2], -f[2], 0,
+    tx, ty, tz, 1,
+  ];
+  return multiply64(proj, viewMat);
+}
+
 // 視点と投影をまとめた行列
 export function viewProjection(view: View3D, aspect: number, override?: CameraOverride): Mat4 {
-  const proj = view.ortho ? orthographic(aspect) : perspective(aspect, override?.fov ?? view.fov ?? DEFAULT_FOV);
-  return multiply(proj, lookAt(eyeOf(view, override), targetOf(view, override), upOf(view, override)));
+  return new Float32Array(viewProjection64(view, aspect, override));
 }
 
 // カメラの右方向・上方向ベクトル（パン操作用）

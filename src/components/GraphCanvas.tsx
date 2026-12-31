@@ -152,20 +152,24 @@ export function GraphCanvas(props: Props) {
       return;
     }
     // 描いたときの画面座標（中央が f.view）を、今の画面座標（中央が v）に写す
+    // 余白に方眼が見えるよう先に現在の方眼を描いてから古い画像をずらして重ねる
     const k = v.scale / f.view.scale;
     const dx = (-f.w / 2) * k + W / 2 + (f.view.cx - v.cx) * v.scale;
     const dy = (-f.h / 2) * k + H / 2 - (f.view.cy - v.cy) * v.scale;
-    ctx.fillStyle = latest.current.bg;
-    ctx.fillRect(0, 0, W, H);
+    render(ctx, W, H, v, EMPTY_PROGRAM, { step, dark, mode, dpr, t: 0, graph });
     ctx.drawImage(f.bitmap, dx, dy, f.w * k, f.h * k);
   };
 
   const paintGridOnly = () => {
     const c = canvas.current;
-    if (!c) return;
+    if (!c || size.w === 0) return;
     const dpr = window.devicePixelRatio || 1;
-    c.width = size.w * dpr;
-    c.height = size.h * dpr;
+    const cw = Math.round(size.w * dpr);
+    const ch = Math.round(size.h * dpr);
+    if (c.width !== cw || c.height !== ch) {
+      c.width = cw;
+      c.height = ch;
+    }
     const ctx = c.getContext('2d')!;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     render(ctx, size.w, size.h, view, EMPTY_PROGRAM, { step, dark, mode, dpr, t: 0, graph });
@@ -242,6 +246,18 @@ export function GraphCanvas(props: Props) {
     worker.postMessage({ type: 'media', entries: mediaEntries ?? [] });
   }, [useWorker, mediaEntries]);
 
+  // タブ切り替え時は前のタブの古い画像を捨て、重い描画の前に新しい方眼をすぐ描く
+  const prevActiveRef = useRef(source.active);
+  useEffect(() => {
+    if (prevActiveRef.current !== source.active) {
+      prevActiveRef.current = source.active;
+      lastFrame.current?.bitmap.close();
+      lastFrame.current = null;
+      paintGridOnly();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [source.active]);
+
   // 式や設定が変わったら、Worker にプログラムを組み立て直させる（描画の依頼より先に送る）
   useEffect(() => {
     const worker = workerRef.current;
@@ -284,10 +300,12 @@ export function GraphCanvas(props: Props) {
     if (useWorker) return;
     const c = canvas.current;
     if (!c || size.w === 0) return;
+    // 重い本描画を始める前に方眼を先にコミットする
+    paintGridOnly();
     const id = requestAnimationFrame(() => {
       const dpr = window.devicePixelRatio || 1;
-      c.width = size.w * dpr;
-      c.height = size.h * dpr;
+      c.width = Math.round(size.w * dpr);
+      c.height = Math.round(size.h * dpr);
       const ctx = c.getContext('2d')!;
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       const stats = render(ctx, size.w, size.h, view, program, {
