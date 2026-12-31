@@ -360,6 +360,12 @@ function substituteFnParams(
       return { ...node, a: s(node.a) };
     case 'call':
       return { ...node, args: node.args.map((a) => s(a)) };
+    case 'matrix':
+      return { k: 'matrix', rows: node.rows.map((r) => r.map((x) => s(x))) };
+    case 'transpose':
+      return { ...node, a: s(node.a) };
+    case 'matIndex':
+      return { k: 'matIndex', a: s(node.a), row: s(node.row), col: s(node.col) };
     case 'apply': {
       const sub = node.sub?.map((x) => s(x)) ?? null;
       const args = node.args?.map((a) => s(a)) ?? null;
@@ -392,6 +398,12 @@ function substituteFnParams(
       return { ...node, f: s(node.f), g: s(node.g) };
     case 'callExpr':
       return { ...node, callee: s(node.callee), args: node.args.map((a) => s(a)) };
+    case 'matrix':
+      return { k: 'matrix', rows: node.rows.map((r) => r.map((x) => s(x))) };
+    case 'transpose':
+      return { ...node, a: s(node.a) };
+    case 'matIndex':
+      return { k: 'matIndex', a: s(node.a), row: s(node.row), col: s(node.col) };
     case 'piecewise':
       return {
         ...node,
@@ -506,6 +518,12 @@ function specializeNode(
       return { ...node, a: s(node.a) };
     case 'call':
       return { ...node, args: node.args.map((a) => s(a)) };
+    case 'matrix':
+      return { k: 'matrix', rows: node.rows.map((r) => r.map((x) => s(x))) };
+    case 'transpose':
+      return { ...node, a: s(node.a) };
+    case 'matIndex':
+      return { k: 'matIndex', a: s(node.a), row: s(node.row), col: s(node.col) };
     case 'lambda':
       return { ...node, body: s(node.body, new Set([...shadowed, ...node.params])) };
     case 'compose':

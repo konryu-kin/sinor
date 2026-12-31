@@ -823,10 +823,20 @@ function ResultLine({
   }
 }
 
-// 点は (1, 2)、複素数は 3 + 4i の形で表示する
+// 点は (1, 2)、複素数は 3 + 4i、行列は [[1, 2], [3, 4]] の形で表示する
 function formatValue(v: Value): string {
   if (Array.isArray(v)) return `(${v.map(formatNumber).join(', ')})`;
-  if (typeof v === 'object') return formatComplex(v.re, v.im, formatNumber);
+  if (typeof v === 'object') {
+    if ('rows' in v) {
+      const rows: string[] = [];
+      for (let r = 0; r < v.rows; r++) {
+        const row = v.data.slice(r * v.cols, (r + 1) * v.cols).map(formatNumber).join(', ');
+        rows.push(`[${row}]`);
+      }
+      return `[${rows.join(', ')}]`;
+    }
+    return formatComplex(v.re, v.im, formatNumber);
+  }
   return formatNumber(v);
 }
 

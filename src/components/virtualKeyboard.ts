@@ -102,6 +102,34 @@ const primeKey: Key = {
 
 const sep: Key = { class: 'separator w5' };
 
+const matrix2x2Key: Key = {
+  label: inline('(<sub>2×2</sub>)'),
+  insert: '\\begin{pmatrix}#?&#?\\\\#?&#?\\end{pmatrix}',
+  tooltip: '2×2 行列（長押しで他サイズ・角括弧）',
+  class: 'small sinor-vk-nowrap',
+  variants: [
+    { label: inline('(<sub>3×3</sub>)'), insert: '\\begin{pmatrix}#?&#?&#?\\\\#?&#?&#?\\\\#?&#?&#?\\end{pmatrix}' },
+    { label: inline('[<sub>2×2</sub>]'), insert: '\\begin{bmatrix}#?&#?\\\\#?&#?\\end{bmatrix}' },
+    { label: inline('[<sub>3×3</sub>]'), insert: '\\begin{bmatrix}#?&#?&#?\\\\#?&#?&#?\\\\#?&#?&#?\\end{bmatrix}' },
+    { label: inline('(<sub>2×1</sub>)'), insert: '\\begin{pmatrix}#?\\\\#?\\end{pmatrix}' },
+    { label: inline('(<sub>3×1</sub>)'), insert: '\\begin{pmatrix}#?\\\\#?\\\\#?\\end{pmatrix}' },
+  ],
+};
+
+const matrix3x3Key: Key = {
+  label: inline('(<sub>3×3</sub>)'),
+  insert: '\\begin{pmatrix}#?&#?&#?\\\\#?&#?&#?\\\\#?&#?&#?\\end{pmatrix}',
+  tooltip: '3×3 行列',
+  class: 'small sinor-vk-nowrap',
+};
+
+const transposeKey: Key = {
+  label: inline('<i>A</i><sup>⊤</sup>'),
+  insert: '^{\\top}',
+  tooltip: '転置（A^⊤）',
+  class: 'small sinor-vk-nowrap',
+};
+
 const kwKey = (word: string, insert: string, width: 1.0 | 1.5 | 2.0 = 1.0, tooltip?: string): Key => ({
   label: inline(word),
   insert,
@@ -256,10 +284,11 @@ export const SINOR_KEYBOARD_LAYOUTS: VirtualKeyboardLayout[] = [
             { label: '∫', insert: '\\int_{#?}^{#?}#?\\differentialD #?', tooltip: '定積分（int）' },
             { label: inline('d/d<i>x</i>'), insert: '\\frac{\\differentialD}{\\differentialD #?}', width: 1.5, tooltip: '1 階微分', class: 'small sinor-vk-nowrap' },
             { label: inline('d<sup><i>n</i></sup>/d<i>x</i><sup><i>n</i></sup>'), insert: '\\frac{\\differentialD^{#?}}{\\differentialD #?^{#?}}', width: 1.5, tooltip: 'n 階微分', class: 'small sinor-vk-nowrap' },
-            { label: inline('bmod'), insert: '\\bmod', width: 1.5, tooltip: '剰余（a bmod b）', class: 'small sinor-vk-nowrap sinor-vk-kw' },
-            { latex: '(' },
-            { latex: ')' },
-            enterKey(1.5, false, false),
+            { label: inline('bmod'), insert: '\\bmod', width: 1.0, tooltip: '剰余（a bmod b）', class: 'small sinor-vk-nowrap sinor-vk-kw' },
+            transposeKey,
+            matrix2x2Key,
+            matrix3x3Key,
+            enterKey(1.0, false, false),
           ],
           [
             kwKey('cases', '\\begin{cases}#?&#?\\\\#?&#?\\end{cases}', 1.5, '場合分け'),
@@ -471,7 +500,7 @@ export const SINOR_MOBILE_KEYBOARD_LAYOUTS: VirtualKeyboardLayout[] = [
             { label: inline('<i>n</i>!'), insert: '!', tooltip: '階乗（非負整数）', class: 'small sinor-vk-nowrap' },
             { label: 'Γ', insert: '\\Gamma\\left(#0\\right)', tooltip: 'ガンマ関数', class: 'small tex' },
             { label: inline('bmod'), insert: '\\bmod', width: 1.0, tooltip: '剰余（a bmod b）', class: 'small sinor-vk-nowrap sinor-vk-kw' },
-            { label: '_', insert: '_{#?}', tooltip: '添字' },
+            transposeKey,
           ],
           [
             kwKey('cases', '\\begin{cases}#?&#?\\\\#?&#?\\end{cases}', 1.5, '場合分け'),
@@ -479,8 +508,8 @@ export const SINOR_MOBILE_KEYBOARD_LAYOUTS: VirtualKeyboardLayout[] = [
             kwKey('for', '\\operatorname{for}', 1.0, '範囲・条件指定'),
             kwKey('otherwise', '\\operatorname{otherwise}', 2.0, 'それ以外（cases 内）'),
             { key: '!', label: '!' },
-            { latex: '[' },
-            { latex: ']' },
+            matrix2x2Key,
+            matrix3x3Key,
             quoteKey,
           ],
           [

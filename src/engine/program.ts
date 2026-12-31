@@ -416,7 +416,13 @@ export type Tone =
 
 // 行の値。数か、点（成分の配列）
 // 行の値。数、点（成分の並び）、複素数（実部と虚部）
-export type Value = number | number[] | ComplexValue;
+export interface MatrixValue {
+  rows: number;
+  cols: number;
+  data: number[];
+}
+
+export type Value = number | number[] | ComplexValue | MatrixValue;
 export interface ComplexValue {
   re: number;
   im: number;
@@ -875,7 +881,7 @@ export function buildProgram(sourceFiles: SourceFile[], activeName: string, opti
       }
       const compiled = compiler.compile(vdef.body, []);
       const exp = EXPORT_DIMS[b.target];
-      if (compiled.pair || !exp.dims.includes(compiled.fns.length)) {
+      if (compiled.pair || (compiled.mat && compiled.mat[1] >= 2) || !exp.dims.includes(compiled.fns.length)) {
         program.exportErrors.set(b.target, `${exp.label} が必要です`);
         continue;
       }
@@ -973,9 +979,10 @@ export function buildProgram(sourceFiles: SourceFile[], activeName: string, opti
         results.set(def.rowId, { status: 'definition', message: `定義（${[...deps].join(', ')} に依存する式）` });
         continue;
       }
-      // 点の定義 P = (1, 2) は、その点も描く（複素数は点ではないので描かない）
+      // 点の定義 P = (1, 2) や列ベクトル v = A(1, 0)^\top は、その点も描く（複素数や 2×2 以上の行列は描かない）
+      const isMat = !!compiled.mat && compiled.mat[1] >= 2;
       const row = rowsById.get(def.rowId)!;
-      if (dim >= 2 && !compiled.pair) {
+      if (dim >= 2 && !compiled.pair && !isMat) {
         const isAnim = deps.has('t');
         if (isAnim) program.animated = true;
         if (!row.hidden) {
@@ -995,8 +1002,14 @@ export function buildProgram(sourceFiles: SourceFile[], activeName: string, opti
       else
         results.set(def.rowId, {
           status: 'definition',
-          message: compiled.pair ? '定義（t で動く複素数）' : dim >= 2 ? `定義（t で動く ${dim} 次元の点）` : '定義（t に依存する式）',
-          ...(!compiled.pair && dim >= 2 ? { visual: 'point' as const } : {}),
+          message: compiled.pair
+            ? '定義（t で動く複素数）'
+            : isMat
+              ? `定義（t で動く ${compiled.mat![0]}×${compiled.mat![1]} 行列）`
+              : dim >= 2
+                ? `定義（t で動く ${dim} 次元の点）`
+                : '定義（t に依存する式）',
+          ...(!compiled.pair && !isMat && dim >= 2 ? { visual: 'point' as const } : {}),
         });
     } catch (e) {
       results.set(def.rowId, { status: 'error', message: errorMessage(e) });
@@ -1092,6 +1105,9 @@ function evaluate(c: Compiled): Value {
     return { re, im };
   }
   const vs = c.fns.map((f) => f(NaN, NaN, []));
+  if (c.mat && c.mat[1] >= 2) {
+    return { rows: c.mat[0], cols: c.mat[1], data: vs };
+  }
   return vs.length === 1 ? vs[0] : vs;
 }
 
@@ -1730,6 +1746,12 @@ function resolveSubscripts(n: Node, entries: SubEntry[]): Node {
       return { ...n, f: r(n.f), g: r(n.g) };
     case 'callExpr':
       return { ...n, callee: r(n.callee), args: n.args.map(r) };
+    case 'matrix':
+      return { k: 'matrix', rows: n.rows.map((row) => row.map(r)) };
+    case 'transpose':
+      return { ...n, a: r(n.a) };
+    case 'matIndex':
+      return { k: 'matIndex', a: r(n.a), row: r(n.row), col: r(n.col) };
   }
 }
 
@@ -2786,6 +2808,13 @@ function compileRow(
     const dim = fns.length;
     const deps = c.dependencies(e, range ? [range.name] : []);
 
+    if (compiled.mat && compiled.mat[1] >= 2) {
+      if (range || deps.size > 0) {
+        throw new Unsupported(`${compiled.mat[0]}×${compiled.mat[1]} 行列はそのまま描けません（ベクトルを掛けるか、成分 A_{i,j} や det / tr を取り出してください）`);
+      }
+      return { kind: 'value', value: evaluate(compiled) };
+    }
+
     if (range) {
       if (dim < 2) throw new Unsupported('連続した範囲の for（媒介変数表示）は、点 (a, b) の式にだけ使えます');
       if (deps.has('x') || deps.has('y')) throw new Unsupported('媒介変数表示の式に x, y は使えません');
@@ -3106,6 +3135,12 @@ function compileRow3d(
     const deps = c.dependencies(e, range ? [range.name] : []);
     if (compiled.pair) {
       if (deps.size > 0) throw new Unsupported('3次元では複素数の式は描けません（Re、Im で実数にしてください）');
+      return { kind: 'value', value: evaluate(compiled) };
+    }
+    if (compiled.mat && compiled.mat[1] >= 2) {
+      if (range || deps.size > 0) {
+        throw new Unsupported(`${compiled.mat[0]}×${compiled.mat[1]} 行列はそのまま描けません（ベクトルを掛けるか、成分 A_{i,j} や det / tr を取り出してください）`);
+      }
       return { kind: 'value', value: evaluate(compiled) };
     }
     if (range) {

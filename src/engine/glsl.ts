@@ -8,7 +8,8 @@
 import { fnKey, type Cond, type Node } from './ast';
 import { CONSTANTS } from './builtins';
 import { COMPLEX, CompileError, findParam, findRecurrence, layout, paramsSize, PREV, slots, type Compiler, type Param, type Recurrence } from './compiler';
-import { extractCse, optimizeAst } from './optimize';
+import { isMatrixShape, shapeDims } from './matrix';
+import { extractCse, foldConstants, optimizeAst } from './optimize';
 import type { ColorSpace, ImplicitRel } from './program';
 import type { BlendMode, Style } from './style';
 
@@ -126,6 +127,9 @@ vec3 p_domain(vec2 z) {
   float a = min(l, 1.0 - l);
   return l - a * clamp(min(k - 3.0, 9.0 - k), -1.0, 1.0);
 }
+mat2 p_inv2(mat2 m) { float d = determinant(m); return d == 0.0 || isnan(d) ? mat2(P_NAN) : inverse(m); }
+mat3 p_inv3(mat3 m) { float d = determinant(m); return d == 0.0 || isnan(d) ? mat3(P_NAN) : inverse(m); }
+mat4 p_inv4(mat4 m) { float d = determinant(m); return d == 0.0 || isnan(d) ? mat4(P_NAN) : inverse(m); }
 `;
 
 // 複素数を受け取る関数（vec2 → vec2）
@@ -143,9 +147,34 @@ const COMPLEX_GLSL: Record<string, (a: string) => string> = {
   conj: (a) => `(${a} * vec2(1.0, -1.0))`,
 };
 
-// 式を成分ごとの GLSL の式にしたもの。複素数は vec2 の式1つで、complex の印がつく
-type GExpr = string[] & { complex?: boolean };
+// 式を成分ごとの GLSL の式にしたもの。複素数は vec2 の式1つで、complex の印がつく。
+// 2×2 / 3×3 / 4×4 正方行列は glslMat にネイティブ mat2/mat3/mat4 式も保持する。
+type GExpr = string[] & { complex?: boolean; mat?: [number, number]; glslMat?: string };
 const cx = (v: string): GExpr => Object.assign([v], { complex: true });
+const withGMat = (arr: string[], mat?: [number, number], glslMat?: string): GExpr => {
+  if (!mat) return arr;
+  return glslMat ? Object.assign(arr, { mat, glslMat }) : Object.assign(arr, { mat });
+};
+const gDims = (e: GExpr): [number, number] => e.mat ?? [1, e.length];
+const isGlslSquare = (mat?: [number, number]): mat is [2, 2] | [3, 3] | [4, 4] =>
+  !!mat && mat[0] === mat[1] && mat[0] >= 2 && mat[0] <= 4;
+// 行優先の GExpr を GLSL 列優先の mat2 / mat3 / mat4 式へ変換する
+const toGlslMat = (e: GExpr, n: 2 | 3 | 4): string => {
+  if (e.glslMat) return e.glslMat;
+  const cols: string[] = [];
+  for (let c = 0; c < n; c++) {
+    for (let r = 0; r < n; r++) cols.push(e[r * n + c]);
+  }
+  return `mat${n}(${cols.join(', ')})`;
+};
+// GLSL の mat2 / mat3 / mat4 式から行優先の GExpr を組み立てる
+const fromGlslMat = (expr: string, n: 2 | 3 | 4): GExpr => {
+  const arr: string[] = [];
+  for (let r = 0; r < n; r++) {
+    for (let c = 0; c < n; c++) arr.push(`(${expr})[${c}][${r}]`);
+  }
+  return withGMat(arr, [n, n], expr);
+};
 // 数か複素数を vec2 の式にする（数は虚部 0 にする）
 const asVec2 = (e: GExpr): string => (e.complex ? e[0] : `vec2(${e[0]}, 0.0)`);
 
@@ -400,7 +429,7 @@ ${body}
     return this.names.get(k)!;
   }
 
-  // 変数の定義を成分ごとの関数（複素数なら vec2 を返す関数1つ）にして、その呼び出しを返す
+  // 変数の定義を成分ごとの関数（複素数は vec2、2×2〜4×4 正方行列は mat2/mat3/mat4 を返す関数1つ）にして、その呼び出しを返す
   private emitVar(name: string): GExpr {
     const id = 'v:' + name;
     const def = this.c.vars.get(name);
@@ -408,10 +437,15 @@ ${body}
     const body = def.body;
     const shape = this.c.shape(body) ?? 1;
     const complex = shape === COMPLEX;
-    const fnames = Array.from({ length: complex ? 1 : shape }, (_, i) => this.name('v', `${name}#${i}`));
+    const mat = isMatrixShape(shape) ? shapeDims(shape)! : undefined;
+    const dim = slots(shape);
+    const nativeN = isGlslSquare(mat) ? mat[0] : null;
+    const fnames = Array.from({ length: complex || nativeN ? 1 : dim }, (_, i) => this.name('v', `${name}#${i}`));
     const calls = (): GExpr => {
       const ca = this.coordArgs().join(', ');
-      return complex ? cx(`${fnames[0]}(${ca})`) : fnames.map((f) => `${f}(${ca})`);
+      if (complex) return cx(`${fnames[0]}(${ca})`);
+      if (nativeN) return fromGlslMat(`${fnames[0]}(${ca})`, nativeN);
+      return withGMat(fnames.map((f) => `${f}(${ca})`), mat);
     };
     if (this.done.has(id) || this.emitting.has(id)) return calls();
     this.emitting.add(id);
@@ -420,6 +454,9 @@ ${body}
     if (complex) {
       this.protos.push(`vec2 ${fnames[0]}(${cp});`);
       this.defs.push(`vec2 ${fnames[0]}(${cp}) { return ${asVec2(vs)}; }`);
+    } else if (nativeN) {
+      this.protos.push(`mat${nativeN} ${fnames[0]}(${cp});`);
+      this.defs.push(`mat${nativeN} ${fnames[0]}(${cp}) { return ${toGlslMat(vs, nativeN)}; }`);
     } else {
       vs.forEach((v, i) => {
         this.protos.push(`float ${fnames[i]}(${cp});`);
@@ -430,14 +467,17 @@ ${body}
     return calls();
   }
 
-  // 関数を（引数の形ごとに）GLSL 関数にする。点は成分ごとの関数、複素数は vec2 を返す関数1つ
-  private emitFn(key: string, argDims: number[]): { fnames: string[]; complex: boolean } {
+  // 関数を（引数の形ごとに）GLSL 関数にする。点は成分ごとの関数、複素数は vec2、2×2〜4×4 正方行列は mat2/mat3/mat4 を返す関数1つ
+  private emitFn(key: string, argDims: number[]): { fnames: string[]; complex: boolean; mat?: [number, number]; nativeN?: 2 | 3 | 4 } {
     const sig = `${key}|${argDims.join(',')}`;
     const def = this.c.fns.get(key)!;
     const shape = this.c.fnShape(key, argDims) ?? 1;
     const complex = shape === COMPLEX;
-    const fnames = Array.from({ length: complex ? 1 : shape }, (_, i) => this.name('f', `${sig}#${i}`));
-    if (this.done.has(sig)) return { fnames, complex };
+    const mat = isMatrixShape(shape) ? shapeDims(shape)! : undefined;
+    const dim = slots(shape);
+    const nativeN = isGlslSquare(mat) ? mat[0] : undefined;
+    const fnames = Array.from({ length: complex || nativeN ? 1 : dim }, (_, i) => this.name('f', `${sig}#${i}`));
+    if (this.done.has(sig)) return { fnames, complex, mat, nativeN };
     if (def.external) {
       const ext = def.external;
       const slot = this.registerSampler(ext.id, ext.kind);
@@ -469,7 +509,7 @@ ${body}
     if (this.emitting.has(sig)) throw new GlslUnsupported('再帰する関数は GPU では計算できません');
     // z_n(c) = f(z_{n-1}(c)) の形の漸化式は、再帰ではなくループの関数にすれば GPU でも計算できる
     const rec = findRecurrence(def);
-    if (rec && (complex || shape <= 4)) {
+    if (rec && (complex || (!mat && shape <= 4))) {
       this.emitRecurrence(rec, argDims, shape, fnames);
       this.done.add(sig);
       return { fnames, complex };
@@ -487,8 +527,14 @@ ${body}
       lines.push(`return ${general ? asVec2(general) : 'vec2(P_NAN)'};`);
       this.protos.push(sigText + ';');
       this.defs.push(`${sigText} { ${lines.join(' ')} }`);
+    } else if (nativeN) {
+      const sigText = `mat${nativeN} ${fnames[0]}(${cp}${n ? ', ' + params : ''})`;
+      const lines = cases.map((c) => `if (${test(c.key)}) return ${toGlslMat(c.vs, nativeN)};`);
+      lines.push(`return ${general ? toGlslMat(general, nativeN) : `mat${nativeN}(P_NAN)`};`);
+      this.protos.push(sigText + ';');
+      this.defs.push(`${sigText} { ${lines.join(' ')} }`);
     } else {
-      for (let comp = 0; comp < shape; comp++) {
+      for (let comp = 0; comp < dim; comp++) {
         const sigText = `float ${fnames[comp]}(${cp}${n ? ', ' + params : ''})`;
         const lines = cases.map((c) => `if (${test(c.key)}) return ${c.vs[comp]};`);
         lines.push(`return ${general ? general[comp] : 'P_NAN'};`);
@@ -498,7 +544,7 @@ ${body}
     }
     this.emitting.delete(sig);
     this.done.add(sig);
-    return { fnames, complex };
+    return { fnames, complex, mat, nativeN };
   }
 
   // 漸化式を、初期値から n まで順に計算するループの関数にする。
@@ -557,7 +603,7 @@ ${body}
         if (this.cseVars.has(node.name)) return [node.name];
         const p = findParam(params, node.name);
         if (p?.complex) return cx(`vec2(a${p.offset}, a${p.offset + 1})`);
-        if (p) return Array.from({ length: p.dim }, (_, i) => `a${p.offset + i}`);
+        if (p) return withGMat(Array.from({ length: p.dim }, (_, i) => `a${p.offset + i}`), p.mat);
         if (node.name === 'x' || node.name === 'y' || (this.space3d && node.name === 'z')) return [node.name];
         if (node.name === 't') return ['u_t'];
         if (node.name in CONSTANTS) return [lit(CONSTANTS[node.name])];
@@ -566,7 +612,53 @@ ${body}
       }
       case 'neg': {
         const a = this.expr(node.a, params);
-        return a.complex ? cx(`(-${a[0]})`) : a.map((v) => `(-${v})`);
+        if (a.complex) return cx(`(-${a[0]})`);
+        if (isGlslSquare(a.mat)) return fromGlslMat(`(-${toGlslMat(a, a.mat[0])})`, a.mat[0]);
+        return withGMat(a.map((v) => `(-${v})`), a.mat);
+      }
+      case 'matrix': {
+        const rows = node.rows.length;
+        const cols = node.rows[0].length;
+        const arr: string[] = [];
+        for (let r = 0; r < rows; r++) {
+          for (let c = 0; c < cols; c++) arr.push(this.scalar(node.rows[r][c], params));
+        }
+        const mat: [number, number] | undefined = rows >= 2 ? [rows, cols] : undefined;
+        return withGMat(arr, mat);
+      }
+      case 'transpose': {
+        const unwrapped = this.c.rewriteUnparenTranspose(node, params);
+        if (unwrapped) return this.expr(unwrapped, params);
+        const a = this.expr(node.a, params);
+        if (a.complex) throw new GlslUnsupported('複素数は転置できません');
+        if (isGlslSquare(a.mat) && a.glslMat) {
+          return fromGlslMat(`transpose(${a.glslMat})`, a.mat[0]);
+        }
+        const [rows, cols] = gDims(a);
+        const out = new Array<string>(rows * cols);
+        for (let r = 0; r < rows; r++) {
+          for (let c = 0; c < cols; c++) out[c * rows + r] = a[r * cols + c];
+        }
+        return withGMat(out, cols >= 2 ? [cols, rows] : undefined);
+      }
+      case 'matIndex': {
+        const a = this.expr(node.a, params);
+        if (a.complex) throw new GlslUnsupported('複素数の成分');
+        const [rows, cols] = gDims(a);
+        const fr = foldConstants(node.row);
+        const fc = foldConstants(node.col);
+        if (fr.k === 'num' && fc.k === 'num' && Number.isInteger(fr.v) && Number.isInteger(fc.v)) {
+          return [fr.v >= 1 && fr.v <= rows && fc.v >= 1 && fc.v <= cols ? a[(fr.v - 1) * cols + (fc.v - 1)] : 'P_NAN'];
+        }
+        const rExpr = this.scalar(node.row, params);
+        const cExpr = this.scalar(node.col, params);
+        let out = 'P_NAN';
+        for (let r = rows - 1; r >= 0; r--) {
+          for (let c = cols - 1; c >= 0; c--) {
+            out = `((${rExpr} == ${lit(r + 1)} && ${cExpr} == ${lit(c + 1)}) ? ${a[r * cols + c]} : ${out})`;
+          }
+        }
+        return [out];
       }
       case 'bin': {
         // expr * { cond } / { cond } * expr の定義域制限は、0.0 * P_NAN が GPU で 0.0 に畳み込まれないよう条件分岐にする
@@ -576,7 +668,9 @@ ${body}
           const [guard, body] = isGuard(node.a) ? [node.a, node.b] : [node.b as Extract<Node, { k: 'piecewise' }>, node.a];
           const cond = this.cond(guard.branches[0].cond, params);
           const v = this.expr(body, params);
-          return v.complex ? cx(`(${cond} ? ${v[0]} : vec2(P_NAN))`) : v.map((comp) => `(${cond} ? ${comp} : P_NAN)`);
+          if (v.complex) return cx(`(${cond} ? ${v[0]} : vec2(P_NAN))`);
+          if (isGlslSquare(v.mat) && v.glslMat) return fromGlslMat(`(${cond} ? ${v.glslMat} : mat${v.mat[0]}(P_NAN))`, v.mat[0]);
+          return withGMat(v.map((comp) => `(${cond} ? ${comp} : P_NAN)`), v.mat);
         }
         const a = this.expr(node.a, params);
         const b = this.expr(node.b, params);
@@ -601,15 +695,73 @@ ${body}
         switch (node.op) {
           case '+':
           case '-':
-            return a.map((v, i) => `(${v} ${node.op} ${b[i]})`);
+            if (isGlslSquare(a.mat) && (a.glslMat || b.glslMat)) {
+              const n = a.mat[0];
+              return fromGlslMat(`(${toGlslMat(a, n)} ${node.op} ${toGlslMat(b, n)})`, n);
+            }
+            return withGMat(a.map((v, i) => `(${v} ${node.op} ${b[i]})`), a.mat);
           case '*':
             if (a.length === 1 && b.length === 1) return [mul(a[0], b[0])];
-            if (a.length === 1) return b.map((v) => mul(a[0], v));
-            if (b.length === 1) return a.map((v) => mul(v, b[0]));
-            return [`(${a.map((v, i) => mul(v, b[i])).join(' + ')})`];
+            if (a.length === 1) {
+              if (isGlslSquare(b.mat) && b.glslMat) return fromGlslMat(`(${a[0]} * ${b.glslMat})`, b.mat[0]);
+              return withGMat(b.map((v) => mul(a[0], v)), b.mat);
+            }
+            if (b.length === 1) {
+              if (isGlslSquare(a.mat) && a.glslMat) return fromGlslMat(`(${a.glslMat} * ${b[0]})`, a.mat[0]);
+              return withGMat(a.map((v) => mul(v, b[0])), a.mat);
+            }
+            if (!a.mat && !b.mat) return [`(${a.map((v, i) => mul(v, b[i])).join(' + ')})`];
+            {
+              const [ra, ca] = gDims(a);
+              const [rb, cb] = gDims(b);
+              // 2×2 / 3×3 / 4×4 同士の積は GLSL の mat2/mat3/mat4 積に直訳する
+              if (isGlslSquare(a.mat) && isGlslSquare(b.mat) && a.mat[0] === b.mat[0]) {
+                const n = a.mat[0];
+                return fromGlslMat(`(${toGlslMat(a, n)} * ${toGlslMat(b, n)})`, n);
+              }
+              // (n×n) * (n×1) は matN * vecN に直訳する
+              if (isGlslSquare(a.mat) && cb === 1 && rb === ra) {
+                const n = a.mat[0];
+                const mv = `(${toGlslMat(a, n)} * vec${n}(${b.join(', ')}))`;
+                const swiz = ['x', 'y', 'z', 'w'];
+                return withGMat(Array.from({ length: n }, (_, i) => `${mv}.${swiz[i]}`), [n, 1]);
+              }
+              // (1×n) * (n×n) は vecN * matN に直訳する
+              if (ra === 1 && isGlslSquare(b.mat) && ca === rb) {
+                const n = b.mat[0];
+                const vm = `(vec${n}(${a.join(', ')}) * ${toGlslMat(b, n)})`;
+                const swiz = ['x', 'y', 'z', 'w'];
+                return Array.from({ length: n }, (_, i) => `${vm}.${swiz[i]}`);
+              }
+              const out: string[] = [];
+              for (let r = 0; r < ra; r++) {
+                for (let c = 0; c < cb; c++) {
+                  const terms: string[] = [];
+                  for (let j = 0; j < ca; j++) terms.push(mul(a[r * ca + j], b[j * cb + c]));
+                  out.push(`(${terms.join(' + ')})`);
+                }
+              }
+              return withGMat(out, ra >= 2 ? [ra, cb] : undefined);
+            }
           case '/':
-            return a.map((v) => `(${v} / ${b[0]})`);
+            if (isGlslSquare(a.mat) && a.glslMat) return fromGlslMat(`(${a.glslMat} / ${b[0]})`, a.mat[0]);
+            return withGMat(a.map((v) => `(${v} / ${b[0]})`), a.mat);
           case '^':
+            if (a.mat) {
+              if (!isGlslSquare(a.mat)) throw new GlslUnsupported('5×5 以上の行列の累乗・逆行列は GPU 非対応です');
+              const n = a.mat[0];
+              const fb = foldConstants(node.b);
+              const exp = fb.k === 'num' && Number.isInteger(fb.v) ? fb.v : fb.k === 'neg' && fb.a.k === 'num' && Number.isInteger(fb.a.v) ? -fb.a.v : null;
+              if (exp === null) throw new GlslUnsupported('行列の指数は定数整数のみ GPU 対応です');
+              if (exp === 0) return fromGlslMat(`mat${n}(1.0)`, n);
+              const baseExpr = exp < 0 ? `p_inv${n}(${toGlslMat(a, n)})` : toGlslMat(a, n);
+              const absExp = Math.abs(exp);
+              if (absExp === 1) return fromGlslMat(baseExpr, n);
+              if (absExp > 8) throw new GlslUnsupported('行列の大きい指数は GPU 非対応です');
+              let acc = baseExpr;
+              for (let k = 1; k < absExp; k++) acc = `(${acc} * ${baseExpr})`;
+              return fromGlslMat(acc, n);
+            }
             return [`p_pow(${a[0]}, ${b[0]})`];
         }
         break;
@@ -635,8 +787,24 @@ ${body}
           }
           throw new GlslUnsupported(`${node.name} は複素数に使えません`);
         }
+        if ((node.name === 'det' || node.name === 'tr') && parts.length === 1) {
+          const a0 = parts[0];
+          const [r] = gDims(a0);
+          if (r === 1) return [a0[0]];
+          if (node.name === 'tr') {
+            const diag = Array.from({ length: r }, (_, i) => a0[i * r + i]);
+            return [`(${diag.join(' + ')})`];
+          }
+          if (isGlslSquare(a0.mat)) return [`determinant(${toGlslMat(a0, a0.mat[0])})`];
+          throw new GlslUnsupported('5×5 以上の行列式は GPU 非対応です');
+        }
         if (node.name === 'abs' && parts.length === 1 && parts[0].length > 1) {
-          return [`sqrt(${parts[0].map((v) => `${v} * ${v}`).join(' + ')})`];
+          const a0 = parts[0];
+          if (a0.mat && a0.mat[1] !== 1) {
+            if (isGlslSquare(a0.mat)) return [`determinant(${toGlslMat(a0, a0.mat[0])})`];
+            throw new GlslUnsupported('5×5 以上の行列式は GPU 非対応です');
+          }
+          return [`sqrt(${a0.map((v) => `${v} * ${v}`).join(' + ')})`];
         }
         const args = parts.map((p) => p[0]);
         if (node.name in UNARY && args.length === 1) return [UNARY[node.name](args[0])];
@@ -654,10 +822,13 @@ ${body}
         throw new GlslUnsupported(`${node.name} は GPU では使えません`);
       }
       case 'apply': {
-        const r = this.c.resolveApply(node);
+        const r = this.c.resolveApply(node, params);
         if (r.kind === 'multiply') return this.expr(r.node, params);
+        if (r.kind === 'matIndex') {
+          return this.expr({ k: 'matIndex', a: r.target, row: r.row, col: r.col }, params);
+        }
         const argDims = r.args.map((a) => this.c.shape(a, params) ?? 1);
-        const { fnames, complex } = this.emitFn(fnKey(node.name, node.sub?.length ?? 0), argDims);
+        const { fnames, complex, mat, nativeN } = this.emitFn(fnKey(node.name, node.sub?.length ?? 0), argDims);
         // 複素数の引数は (実部, 虚部) の2つの float にして渡す（数を渡したときも虚部 0 にする）
         const args = r.args.flatMap((a, i) => {
           const e = this.expr(a, params);
@@ -666,7 +837,9 @@ ${body}
           return [`(${v}).x`, `(${v}).y`];
         });
         const call = (f: string) => `${f}(${this.coordArgs().join(', ')}${args.length ? ', ' + args.join(', ') : ''})`;
-        return complex ? cx(call(fnames[0])) : fnames.map(call);
+        if (complex) return cx(call(fnames[0]));
+        if (nativeN) return fromGlslMat(call(fnames[0]), nativeN);
+        return withGMat(fnames.map(call), mat);
       }
       case 'piecewise': {
         const conds = node.branches.map((b) => this.cond(b.cond, params));
@@ -678,11 +851,20 @@ ${body}
           for (let i = conds.length - 1; i >= 0; i--) out = `(${conds[i]} ? ${asVec2(vals[i])} : ${out})`;
           return cx(out);
         }
-        return vals[0].map((_, comp) => {
-          let out = other ? other[comp] : 'P_NAN';
-          for (let i = conds.length - 1; i >= 0; i--) out = `(${conds[i]} ? ${vals[i][comp]} : ${out})`;
-          return out;
-        });
+        if (isGlslSquare(vals[0].mat)) {
+          const n = vals[0].mat[0];
+          let out = other ? toGlslMat(other, n) : `mat${n}(P_NAN)`;
+          for (let i = conds.length - 1; i >= 0; i--) out = `(${conds[i]} ? ${toGlslMat(vals[i], n)} : ${out})`;
+          return fromGlslMat(out, n);
+        }
+        return withGMat(
+          vals[0].map((_, comp) => {
+            let out = other ? other[comp] : 'P_NAN';
+            for (let i = conds.length - 1; i >= 0; i--) out = `(${conds[i]} ? ${vals[i][comp]} : ${out})`;
+            return out;
+          }),
+          vals[0].mat,
+        );
       }
       case 'tuple':
         return node.items.map((n) => this.scalar(n, params));

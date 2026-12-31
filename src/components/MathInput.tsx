@@ -40,6 +40,11 @@ const BASE_SHORTCUTS: Record<string, string> = {
   Im: '\\operatorname{Im}',
   conj: '\\operatorname{conj}',
   arg: '\\arg',
+  // 行列
+  det: '\\det',
+  tr: '\\operatorname{tr}',
+  pmatrix: '\\begin{pmatrix}#?&#?\\\\#?&#?\\end{pmatrix}',
+  bmatrix: '\\begin{bmatrix}#?&#?\\\\#?&#?\\end{bmatrix}',
 };
 
 // ローマン体の名前。MathLive は \operatorname{\mathrm{speed}} のように入れ子で出す
@@ -256,7 +261,10 @@ function unifySelection(mf: MathfieldElement) {
 }
 
 const countCases = (s: string) =>
-  Math.min((s.match(/\\begin\{d?cases\}/g) ?? []).length, (s.match(/\\end\{d?cases\}/g) ?? []).length);
+  Math.min(
+    (s.match(/\\begin\{(?:d?cases|[pb]?matrix|smallmatrix)\}/g) ?? []).length,
+    (s.match(/\\end\{(?:d?cases|[pb]?matrix|smallmatrix)\}/g) ?? []).length,
+  );
 
 // カーソルが \begin{cases} ... \end{cases} の中にあるか
 function inCases(mf: MathfieldElement): boolean {
@@ -409,11 +417,12 @@ const AC_BUILTINS = [
   'sqrt', 'exp', 'ln', 'log', 'abs', 'sign', 'sgn',
   'floor', 'ceil', 'round', 'mod', 'min', 'max', 'gcd', 'lcm', 'binom', 'Gamma',
   'arg', 'conj', 'Re', 'Im',
+  'det', 'tr', 'top',
   'where', 'for', 'otherwise', 'cases',
 ];
 
 const TEX_CMDS = new Set([
-  'sin', 'cos', 'tan', 'sec', 'csc', 'cot', 'ln', 'log', 'exp', 'min', 'max', 'gcd', 'arg',
+  'sin', 'cos', 'tan', 'sec', 'csc', 'cot', 'ln', 'log', 'exp', 'min', 'max', 'gcd', 'arg', 'det', 'top',
   'arcsin', 'arccos', 'arctan', 'sinh', 'cosh', 'tanh', 'Gamma',
 ]);
 
@@ -434,6 +443,25 @@ interface AcTarget {
 function trailingCompletion(mf: MathfieldElement, allowSingle = false): AcTarget | null {
   if (!mf.selectionIsCollapsed || mf.mode === 'latex' || mf.readOnly) return null;
   const pos = mf.position;
+  // 上付き添字の中（例: A^{top|} や (x, y)^{to|}）では、同じ superscript ブランチ内の末尾英数字だけを抽出する
+  const model = (mf as unknown as {
+    _mathfield?: { model?: { at: (i: number) => MlAtomLike | undefined } };
+  })._mathfield?.model;
+  const curAtom = model?.at(pos);
+  if (model && curAtom && curAtom.parentBranch === 'superscript') {
+    let branchStart = pos;
+    while (branchStart > 0) {
+      const prev = model.at(branchStart - 1);
+      if (!prev || prev.parent !== curAtom.parent || prev.parentBranch !== 'superscript') break;
+      branchStart--;
+    }
+    const supBefore = mf.getValue(branchStart, pos, 'latex');
+    const sm = supBefore.match(
+      allowSingle ? /(^|[^\\a-zA-Z])([a-zA-Z][a-zA-Z0-9]{0,23})$/ : /(^|[^\\a-zA-Z])([a-zA-Z][a-zA-Z0-9]{1,23})$/,
+    );
+    if (sm) return { kind: 'plain', prefix: sm[2], rawMatch: sm[2], deleteCount: sm[2].length };
+    return null;
+  }
   const before = mf.getValue(0, pos, 'latex');
   if (!before) return null;
 

@@ -16,6 +16,7 @@ import { BUILTINS, CONSTANTS } from './builtins';
 import { cadd, cdiv, cmul, COMPLEX_COST, COMPLEX_FNS, COMPLEX_TO_REAL, cpow, csub, type C } from './complex';
 import * as iv from './interval';
 import type { Iv } from './interval';
+import { isMatrixShape, ivMatDet, ivMatInv, matDet, matInv, matMul, matPow, matTrace, shapeDims, shapeFromDims } from './matrix';
 import type { ExternalSampler } from './samplers';
 
 export type Evaluator = (x: number, y: number, a: number[]) => number;
@@ -156,6 +157,7 @@ export interface Param {
   offset: number;
   dim: number;
   complex?: boolean;
+  mat?: [number, number];
 }
 
 // 複素数の値を (実部, 虚部) の組でまとめて返す関数。
@@ -165,15 +167,17 @@ export type IvPair = [Iv, Iv];
 export type IvPairEvaluator = (x: Iv, y: Iv, a: Iv[]) => IvPair;
 
 export interface Compiled {
-  // 成分ごとの関数。数なら1つ、複素数なら (実部, 虚部) の2つ
+  // 成分ごとの関数。数なら1つ、複素数なら (実部, 虚部) の2つ、行列なら行優先で rows*cols 個
   fns: Evaluator[];
   cost: number;
   // 複素数のときだけある
   pair?: PairEvaluator;
+  // rows >= 2 の行列（列ベクトル n×1 を含む）のときだけ [rows, cols] が入る
+  mat?: [number, number];
 }
 
-// 区間版の成分ごとの関数。複素数のときは pair がつく
-export type IvCompiled = IvEvaluator[] & { pair?: IvPairEvaluator };
+// 区間版の成分ごとの関数。複素数のときは pair、行列のときは mat がつく
+export type IvCompiled = IvEvaluator[] & { pair?: IvPairEvaluator; mat?: [number, number] };
 
 interface Entry<F> {
   impls: F[];
@@ -184,12 +188,35 @@ interface Entry<F> {
   // 複素数を返す関数なら、(実部, 虚部) をまとめて返す実装
   pair?: F extends Evaluator ? PairEvaluator : IvPairEvaluator;
   complex?: boolean;
+  mat?: [number, number];
 }
 
-// 形（shape）で「複素数」を表す値。数は 1、点は次元の数（2, 3, …）
+// 形（shape）で「複素数」を表す値。数は 1、点は次元の数（2, 3, …）、行列（rows>=2）は -(rows*1000+cols)
 export const COMPLEX = -2;
 // その形が引数の配列で何個分の場所をとるか
-export const slots = (d: number) => (d === COMPLEX ? 2 : d);
+export const slots = (d: number) => {
+  if (d === COMPLEX) return 2;
+  const dims = shapeDims(d);
+  return dims ? dims[0] * dims[1] : d;
+};
+
+const withMat = <T extends object>(obj: T, mat?: [number, number]): T & { mat?: [number, number] } =>
+  mat ? Object.assign(obj, { mat }) : obj;
+
+const compiledShape = (c: { fns?: unknown[]; length?: number; pair?: unknown; mat?: [number, number] }): number => {
+  if (c.pair) return COMPLEX;
+  if (c.mat) return shapeFromDims(c.mat[0], c.mat[1]);
+  return c.fns ? c.fns.length : (c.length ?? 1);
+};
+
+const compiledDims = (c: { fns?: unknown[]; length?: number; pair?: unknown; mat?: [number, number] }): [number, number] | null =>
+  shapeDims(compiledShape(c));
+
+const constIntNode = (n: Node): number | null => {
+  if (n.k === 'num' && Number.isInteger(n.v)) return n.v;
+  if (n.k === 'neg' && n.a.k === 'num' && Number.isInteger(n.a.v)) return -n.a.v;
+  return null;
+};
 
 const fromPair = (pair: PairEvaluator, cost: number): Compiled => ({
   fns: [(x, y, a) => pair(x, y, a)[0], (x, y, a) => pair(x, y, a)[1]],
@@ -224,17 +251,31 @@ const SIMPSON_N = 128;
 // 数値微分の刻み（値の大きさに合わせて変える）
 const DIFF_H = 1e-4;
 
-// 引数の名前と形から、引数の置き場所を決める（複素数は 2 つ分）
+// 引数の名前と形から、引数の置き場所を決める（複素数は 2 つ分、行列は rows*cols 個分）
 export function layout(names: string[], dims: number[]): Param[] {
   let offset = 0;
   return names.map((name, i) => {
-    const p: Param = dims[i] === COMPLEX ? { name, offset, dim: 2, complex: true } : { name, offset, dim: dims[i] };
-    offset += slots(dims[i]);
+    const d = dims[i];
+    const p: Param =
+      d === COMPLEX
+        ? { name, offset, dim: 2, complex: true }
+        : isMatrixShape(d)
+          ? { name, offset, dim: slots(d), mat: shapeDims(d)! }
+          : { name, offset, dim: d };
+    offset += slots(d);
     return p;
   });
 }
 
-const dimText = (d: number) => (d === 1 ? '数' : d === COMPLEX ? '複素数' : `${d} 次元の点`);
+const dimText = (d: number) => {
+  if (d === 1) return '数';
+  if (d === COMPLEX) return '複素数';
+  if (isMatrixShape(d)) {
+    const [r, c] = shapeDims(d)!;
+    return `${r}×${c} 行列`;
+  }
+  return `${d} 次元の点`;
+};
 
 // 数と複素数を混ぜた形（数は複素数に広げる）。合わなければ null
 function mergeShape(a: number, b: number): number | null {
@@ -291,7 +332,7 @@ export class Compiler {
             if (f.external?.animated) out.add('t');
             if (f.general) walkBody(f.general);
             f.cases.forEach(walkBody);
-          } else if (!f && !n.sub) {
+          } else if (!f && (!n.sub || (n.sub.length === 2 && !n.args))) {
             walk({ k: 'var', name: n.name });
           }
           return;
@@ -335,7 +376,7 @@ export class Compiler {
         return 1;
       case 'var': {
         const p = findParam(params, node.name);
-        if (p) return p.complex ? COMPLEX : p.dim;
+        if (p) return p.complex ? COMPLEX : p.mat ? shapeFromDims(p.mat[0], p.mat[1]) : p.dim;
         if (this.vars.has(node.name)) {
           if (stack.has('var:' + node.name)) return null;
           return this.shape(this.vars.get(node.name)!.body, [], new Set([...stack, 'var:' + node.name]));
@@ -345,6 +386,34 @@ export class Compiler {
       }
       case 'neg':
         return this.shape(node.a, params, stack);
+      case 'matrix': {
+        for (const row of node.rows) {
+          for (const cell of row) {
+            const s = this.shape(cell, params, stack);
+            if (s !== null && s !== 1) throw new ShapeError('行列の要素には実数（スカラー）を書いてください');
+          }
+        }
+        return shapeFromDims(node.rows.length, node.rows[0].length);
+      }
+      case 'transpose': {
+        const unwrapped = this.rewriteUnparenTranspose(node, params);
+        if (unwrapped) return this.shape(unwrapped, params, stack);
+        const a = this.shape(node.a, params, stack);
+        if (a === null) return null;
+        if (a === COMPLEX) throw new ShapeError('複素数は転置できません');
+        const dims = shapeDims(a);
+        if (!dims) throw new ShapeError('転置できない式です');
+        return shapeFromDims(dims[1], dims[0]);
+      }
+      case 'matIndex': {
+        const a = this.shape(node.a, params, stack);
+        if (a === COMPLEX) throw new ShapeError('複素数の実部・虚部は Re z、Im z で取り出してください');
+        if (a === 1) throw new ShapeError('数には添字をつけられません');
+        const r = this.shape(node.row, params, stack);
+        const c = this.shape(node.col, params, stack);
+        if ((r !== null && r !== 1) || (c !== null && c !== 1)) throw new ShapeError('行列の添字には実数を書いてください');
+        return 1;
+      }
       case 'bin': {
         const a = this.shape(node.a, params, stack);
         const b = this.shape(node.b, params, stack);
@@ -368,12 +437,28 @@ export class Compiler {
             if (a === null || b === null) return a === 1 ? b : b === 1 ? a : null;
             if (a === 1) return b;
             if (b === 1) return a;
-            if (a !== b) throw new ShapeError(`${dimText(a)}と${dimText(b)}は掛けられません`);
-            return 1; // 内積
+            if (!isMatrixShape(a) && !isMatrixShape(b)) {
+              if (a !== b) throw new ShapeError(`${dimText(a)}と${dimText(b)}は掛けられません`);
+              return 1; // 既存の行ベクトル（タプル）同士の内積
+            }
+            {
+              const [ra, ca] = shapeDims(a)!;
+              const [rb, cb] = shapeDims(b)!;
+              if (ca !== rb) {
+                throw new ShapeError(`${ra}×${ca} 行列と ${rb}×${cb} 行列は掛けられません（列数 ${ca} と行数 ${rb} が一致しません）`);
+              }
+              return shapeFromDims(ra, cb);
+            }
           case '/':
-            if (b !== null && b !== 1) throw new ShapeError('点で割ることはできません');
+            if (b !== null && b !== 1) throw new ShapeError(isMatrixShape(b) ? '行列で割ることはできません（逆行列 A^{-1} を使ってください）' : '点で割ることはできません');
             return a;
           case '^':
+            if (a !== null && isMatrixShape(a)) {
+              const [ra, ca] = shapeDims(a)!;
+              if (ra !== ca) throw new ShapeError(`非正方行列（${ra}×${ca}）の逆行列・累乗はできません`);
+              if (b !== null && b !== 1) throw new ShapeError('行列の指数には整数を書いてください');
+              return a;
+            }
             if ((a !== null && a !== 1) || (b !== null && b !== 1)) throw new ShapeError('点の累乗はできません');
             return 1;
         }
@@ -382,6 +467,23 @@ export class Compiler {
       case 'call': {
         // exp(z) などは複素数を返す。|z|、Re z、Im z、arg z は実数
         if (node.name in COMPLEX_FNS && node.args.length === 1 && this.shape(node.args[0], params, stack) === COMPLEX) return COMPLEX;
+        if ((node.name === 'det' || node.name === 'tr') && node.args.length === 1) {
+          const a = this.shape(node.args[0], params, stack);
+          if (a === COMPLEX) throw new ShapeError(`${node.name} には複素数を使えません`);
+          if (a !== null) {
+            const [r, c] = shapeDims(a)!;
+            if (r !== c) throw new ShapeError(`${node.name} は正方行列にだけ使えます（${r}×${c} 行列が来ました）`);
+          }
+          return 1;
+        }
+        if (node.name === 'abs' && node.args.length === 1) {
+          const a = this.shape(node.args[0], params, stack);
+          if (a !== null && isMatrixShape(a)) {
+            const [r, c] = shapeDims(a)!;
+            if (r !== c && c !== 1) throw new ShapeError(`行列式は正方行列にだけ使えます（${r}×${c} 行列が来ました）`);
+          }
+          return 1;
+        }
         return 1;
       }
       case 'member':
@@ -400,8 +502,9 @@ export class Compiler {
         });
       }
       case 'apply': {
-        const r = this.resolveApply(node);
+        const r = this.resolveApply(node, params);
         if (r.kind === 'multiply') return this.shape(r.node, params, stack);
+        if (r.kind === 'matIndex') return this.shape({ k: 'matIndex', a: r.target, row: r.row, col: r.col }, params, stack);
         const argDims = r.args.map((a) => this.shape(a, params, stack));
         if (argDims.some((d) => d === null)) return null;
         return this.fnShape(r.key, argDims as number[], stack);
@@ -526,6 +629,7 @@ export class Compiler {
               return lastVals[i];
             }),
             cost: 1,
+            ...(raw.mat ? { mat: raw.mat } : {}),
           };
         }
       }
@@ -561,8 +665,9 @@ export class Compiler {
     const shape = this.fnShape(key, argDims);
     if (shape === null) throw new CompileError(`${displayName(def)} は止まる場合（初期値や条件分岐の枝）がないため、値の形が決まりません`);
     const complex = shape === COMPLEX;
+    const mat = isMatrixShape(shape) ? shapeDims(shape)! : undefined;
     const dim = slots(shape);
-    const e: Entry<Evaluator> = { impls: [], dim, cost: 0, compiling: true, recursive: false, complex };
+    const e: Entry<Evaluator> = { impls: [], dim, cost: 0, compiling: true, recursive: false, complex, ...(mat ? { mat } : {}) };
     this.entries.set(sig, e);
 
     const general = def.general ? this.compile(def.general.body, layout(def.general.params, argDims)) : null;
@@ -763,8 +868,17 @@ export class Compiler {
   compileScalar(node: Node, params: Param[], what = 'ここ'): { fn: Evaluator; cost: number } {
     const c = this.compile(node, params);
     if (c.pair) throw new ShapeError(`${what}には実数が必要です（複素数が来ました。Re、Im、|…| で実数にできます）`);
-    if (c.fns.length !== 1) throw new ShapeError(`${what}には数が必要です（${dimText(c.fns.length)}が来ました）`);
+    if (c.fns.length !== 1) throw new ShapeError(`${what}には数が必要です（${dimText(compiledShape(c))}が来ました）`);
     return { fn: c.fns[0], cost: c.cost };
+  }
+
+  // A (x, y)^\top のように、関数でない変数 A の直後に (x, y)^\top が来たときは A * ((x, y)^\top) に解釈する
+  rewriteUnparenTranspose(node: Extract<Node, { k: 'transpose' }>, params: Param[]): Node | null {
+    if (node.paren || node.a.k !== 'apply' || node.a.sub || !node.a.args) return null;
+    const r = this.resolveApply(node.a, params);
+    if (r.kind !== 'multiply') return null;
+    const b: Node = node.a.args.length === 1 ? node.a.args[0] : { k: 'tuple', items: node.a.args };
+    return { k: 'bin', op: '*', a: { k: 'var', name: node.a.name }, b: { k: 'transpose', a: b, paren: true } };
   }
 
   // 数か複素数を (実部, 虚部) の組を返す関数にする。数は虚部 0 の複素数に広げる
@@ -828,7 +942,11 @@ export class Compiler {
           return fromPair((_x, _y, a) => [a[o], a[o + 1]], 0);
         }
         if (p) {
-          return { fns: Array.from({ length: p.dim }, (_, i) => (_x: number, _y: number, a: number[]) => a[p.offset + i]), cost: 0 };
+          return {
+            fns: Array.from({ length: p.dim }, (_, i) => (_x: number, _y: number, a: number[]) => a[p.offset + i]),
+            cost: 0,
+            ...(p.mat ? { mat: p.mat } : {}),
+          };
         }
         if (node.name === 'x') return one((x) => x);
         if (node.name === 'y') return one((_x, y) => y);
@@ -843,7 +961,11 @@ export class Compiler {
             const vp = v.pair;
             return fromPair((x, y) => vp(x, y, NO_ARGS), v.cost);
           }
-          return { fns: v.fns.map((f) => (x: number, y: number) => f(x, y, NO_ARGS)), cost: v.cost };
+          return {
+            fns: v.fns.map((f) => (x: number, y: number) => f(x, y, NO_ARGS)),
+            cost: v.cost,
+            ...(v.mat ? { mat: v.mat } : {}),
+          };
         }
         if (this.isImaginaryUnit(node.name, params)) {
           const unit: C = [0, 1];
@@ -868,60 +990,168 @@ export class Compiler {
             return [-v[0], -v[1]];
           }, a.cost + 2);
         }
-        return { fns: a.fns.map((f) => (x: number, y: number, p: number[]) => -f(x, y, p)), cost: a.cost + a.fns.length };
+        return {
+          fns: a.fns.map((f) => (x: number, y: number, p: number[]) => -f(x, y, p)),
+          cost: a.cost + a.fns.length,
+          ...(a.mat ? { mat: a.mat } : {}),
+        };
+      }
+
+      case 'matrix': {
+        const rows = node.rows.length;
+        const cols = node.rows[0].length;
+        const fns: Evaluator[] = [];
+        let cost = 0;
+        for (let r = 0; r < rows; r++) {
+          for (let c = 0; c < cols; c++) {
+            const cell = this.compileScalar(node.rows[r][c], params, `行列の (${r + 1}, ${c + 1}) 成分`);
+            fns.push(cell.fn);
+            cost += cell.cost;
+          }
+        }
+        return rows >= 2 ? { fns, cost, mat: [rows, cols] } : { fns, cost };
+      }
+
+      case 'transpose': {
+        const unwrapped = this.rewriteUnparenTranspose(node, params);
+        if (unwrapped) return this.compile(unwrapped, params);
+        const a = this.compile(node.a, params);
+        if (a.pair) throw new ShapeError('複素数は転置できません');
+        const [rows, cols] = compiledDims(a)!;
+        const fns = new Array<Evaluator>(rows * cols);
+        for (let r = 0; r < rows; r++) {
+          for (let c = 0; c < cols; c++) {
+            fns[c * rows + r] = a.fns[r * cols + c];
+          }
+        }
+        return cols >= 2 ? { fns, cost: a.cost, mat: [cols, rows] } : { fns, cost: a.cost };
+      }
+
+      case 'matIndex': {
+        const a = this.compile(node.a, params);
+        if (a.pair) throw new ShapeError('複素数の実部・虚部は Re z、Im z で取り出してください');
+        const [rows, cols] = compiledDims(a)!;
+        if (rows === 1 && cols === 1) throw new ShapeError('数には添字をつけられません');
+        const cr = constIntNode(foldConstants(node.row));
+        const cc = constIntNode(foldConstants(node.col));
+        if (cr !== null && cc !== null) {
+          const f = cr >= 1 && cr <= rows && cc >= 1 && cc <= cols ? a.fns[(cr - 1) * cols + (cc - 1)] : () => NaN;
+          return one(f, a.cost);
+        }
+        const rf = this.compileScalar(node.row, params, '行の添字');
+        const cf = this.compileScalar(node.col, params, '列の添字');
+        const fs = a.fns;
+        return one((x, y, p) => {
+          const r = rf.fn(x, y, p);
+          const c = cf.fn(x, y, p);
+          if (r >= 1 && r <= rows && r === Math.floor(r) && c >= 1 && c <= cols && c === Math.floor(c)) {
+            return fs[(r - 1) * cols + (c - 1)](x, y, p);
+          }
+          return NaN;
+        }, a.cost + rf.cost + cf.cost + 4);
       }
 
       case 'bin': {
         const a = this.compile(node.a, params);
         const b = this.compile(node.b, params);
         if (a.pair || b.pair) {
-          // 複素数と点は混ぜられない（点 (a, b) と複素数 a + bi は別のもの）
+          // 複素数と点・行列は混ぜられない
           const other = a.pair ? b : a;
           if (!other.pair && other.fns.length !== 1) {
             const verb = { '+': '足せません', '-': '引けません', '*': '掛けられません', '/': '割れません', '^': '累乗にできません' }[node.op];
-            throw new ShapeError(`複素数と${dimText(other.fns.length)}は${verb}`);
+            throw new ShapeError(`複素数と${dimText(compiledShape(other))}は${verb}`);
           }
           return this.complexBin(node.op, a, b);
         }
+        const [sa, sb] = [compiledShape(a), compiledShape(b)];
         const [da, db] = [a.fns.length, b.fns.length];
         const cost = a.cost + b.cost;
         switch (node.op) {
           case '+':
           case '-': {
-            if (da !== db) throw new ShapeError(`${dimText(da)}と${dimText(db)}は${node.op === '+' ? '足せません' : '引けません'}`);
+            if (sa !== sb) throw new ShapeError(`${dimText(sa)}と${dimText(sb)}は${node.op === '+' ? '足せません' : '引けません'}`);
             const fns = a.fns.map((fa, i) => {
               const fb = b.fns[i];
               return node.op === '+'
                 ? (x: number, y: number, p: number[]) => fa(x, y, p) + fb(x, y, p)
                 : (x: number, y: number, p: number[]) => fa(x, y, p) - fb(x, y, p);
             });
-            return { fns, cost: cost + da };
+            return { fns, cost: cost + da, ...(a.mat ? { mat: a.mat } : {}) };
           }
           case '*': {
-            if (da === 1 && db === 1) {
+            if (sa === 1 && sb === 1) {
               const [fa, fb] = [a.fns[0], b.fns[0]];
               return one((x, y, p) => fa(x, y, p) * fb(x, y, p), cost + 1);
             }
-            if (da === 1 || db === 1) {
-              // 数 × 点: 各成分を定数倍
-              const [k, v] = da === 1 ? [a.fns[0], b.fns] : [b.fns[0], a.fns];
-              return { fns: v.map((f) => (x: number, y: number, p: number[]) => k(x, y, p) * f(x, y, p)), cost: cost + v.length };
+            if (sa === 1 || sb === 1) {
+              // 数 × 点/行列: 各成分を定数倍
+              const [k, v] = sa === 1 ? [a.fns[0], b] : [b.fns[0], a];
+              return {
+                fns: v.fns.map((f) => (x: number, y: number, p: number[]) => k(x, y, p) * f(x, y, p)),
+                cost: cost + v.fns.length,
+                ...(v.mat ? { mat: v.mat } : {}),
+              };
             }
-            if (da !== db) throw new ShapeError(`${dimText(da)}と${dimText(db)}は掛けられません`);
-            // 点 · 点: 内積
-            const [fa, fb] = [a.fns, b.fns];
-            return one((x, y, p) => {
-              let s = 0;
-              for (let i = 0; i < fa.length; i++) s += fa[i](x, y, p) * fb[i](x, y, p);
-              return s;
-            }, cost + 2 * da);
+            if (!a.mat && !b.mat) {
+              if (da !== db) throw new ShapeError(`${dimText(da)}と${dimText(db)}は掛けられません`);
+              // 既存の行ベクトル（タプル）同士の内積
+              const [fa, fb] = [a.fns, b.fns];
+              return one((x, y, p) => {
+                let s = 0;
+                for (let i = 0; i < fa.length; i++) s += fa[i](x, y, p) * fb[i](x, y, p);
+                return s;
+              }, cost + 2 * da);
+            }
+            // 行列積（rows >= 2 を少なくとも片方に含む）
+            const [ra, ca] = compiledDims(a)!;
+            const [rb, cb] = compiledDims(b)!;
+            if (ca !== rb) {
+              throw new ShapeError(`${ra}×${ca} 行列と ${rb}×${cb} 行列は掛けられません（列数 ${ca} と行数 ${rb} が一致しません）`);
+            }
+            const fa = a.fns;
+            const fb = b.fns;
+            const fns: Evaluator[] = [];
+            for (let r = 0; r < ra; r++) {
+              const ro = r * ca;
+              for (let c = 0; c < cb; c++) {
+                fns.push((x, y, p) => {
+                  let s = 0;
+                  for (let j = 0; j < ca; j++) s += fa[ro + j](x, y, p) * fb[j * cb + c](x, y, p);
+                  return s;
+                });
+              }
+            }
+            return ra >= 2
+              ? { fns, cost: cost + 2 * ra * ca * cb, mat: [ra, cb] }
+              : { fns, cost: cost + 2 * ra * ca * cb };
           }
           case '/': {
-            if (db !== 1) throw new ShapeError('点で割ることはできません');
+            if (sb !== 1) throw new ShapeError(b.mat ? '行列で割ることはできません（逆行列 A^{-1} を使ってください）' : '点で割ることはできません');
             const fb = b.fns[0];
-            return { fns: a.fns.map((fa) => (x: number, y: number, p: number[]) => fa(x, y, p) / fb(x, y, p)), cost: cost + da };
+            return {
+              fns: a.fns.map((fa) => (x: number, y: number, p: number[]) => fa(x, y, p) / fb(x, y, p)),
+              cost: cost + da,
+              ...(a.mat ? { mat: a.mat } : {}),
+            };
           }
           case '^': {
+            if (a.mat) {
+              const [ra, ca] = a.mat;
+              if (ra !== ca) throw new ShapeError(`非正方行列（${ra}×${ca}）の逆行列・累乗はできません`);
+              if (sb !== 1) throw new ShapeError('行列の指数には整数を書いてください');
+              const fa = a.fns;
+              const fb = b.fns[0];
+              const constExp = constIntNode(foldConstants(node.b));
+              const evalMat = (x: number, y: number, p: number[]): number[] => {
+                const vals = new Array<number>(fa.length);
+                for (let i = 0; i < fa.length; i++) vals[i] = fa[i](x, y, p);
+                if (constExp === -1) return matInv(vals, ra);
+                if (constExp !== null) return matPow(vals, ra, constExp);
+                return matPow(vals, ra, fb(x, y, p));
+              };
+              const fns = Array.from({ length: ra * ra }, (_, idx): Evaluator => (x, y, p) => evalMat(x, y, p)[idx]);
+              return { fns, cost: cost + ra * ra * ra * 2, mat: [ra, ra] };
+            }
             if (da !== 1 || db !== 1) throw new ShapeError('点の累乗はできません');
             const [fa, fb] = [a.fns[0], b.fns[0]];
             const z00 = this.zeroPowZero;
@@ -955,9 +1185,40 @@ export class Compiler {
           }
           throw new ShapeError(`${node.name} には複素数を使えません`);
         }
-        // |P| は点の長さ
+        // det(A) / tr(A)
+        if ((node.name === 'det' || node.name === 'tr') && args.length === 1) {
+          const a0 = args[0];
+          const [r, c] = compiledDims(a0)!;
+          if (r !== c) throw new ShapeError(`${node.name} は正方行列にだけ使えます（${r}×${c} 行列が来ました）`);
+          if (r === 1) return one(a0.fns[0], a0.cost);
+          const fs = a0.fns;
+          if (node.name === 'tr') {
+            return one((x, y, p) => {
+              let s = 0;
+              for (let i = 0; i < r; i++) s += fs[i * r + i](x, y, p);
+              return s;
+            }, a0.cost + r);
+          }
+          return one((x, y, p) => {
+            const vals = new Array<number>(fs.length);
+            for (let i = 0; i < fs.length; i++) vals[i] = fs[i](x, y, p);
+            return matDet(vals, r);
+          }, a0.cost + r * r * r);
+        }
+        // |A| は正方行列なら行列式、点・列ベクトルなら長さ（ノルム）
         if (node.name === 'abs' && args.length === 1 && args[0].fns.length > 1) {
-          const fs = args[0].fns;
+          const a0 = args[0];
+          if (a0.mat && a0.mat[1] !== 1) {
+            const [r, c] = a0.mat;
+            if (r !== c) throw new ShapeError(`行列式は正方行列にだけ使えます（${r}×${c} 行列が来ました）`);
+            const fs = a0.fns;
+            return one((x, y, p) => {
+              const vals = new Array<number>(fs.length);
+              for (let i = 0; i < fs.length; i++) vals[i] = fs[i](x, y, p);
+              return matDet(vals, r);
+            }, a0.cost + r * r * r);
+          }
+          const fs = a0.fns;
           return one((x, y, p) => {
             let s = 0;
             for (const f of fs) {
@@ -967,7 +1228,10 @@ export class Compiler {
             return Math.sqrt(s);
           }, args[0].cost + 2 * fs.length + 4);
         }
-        if (args.some((a) => a.fns.length !== 1)) throw new ShapeError(`${node.name} の引数には数が必要です（点が来ました）`);
+        if (args.some((a) => a.fns.length !== 1)) {
+          const bad = args.find((a) => a.fns.length !== 1)!;
+          throw new ShapeError(`${node.name} の引数には数が必要です（${dimText(compiledShape(bad))}が来ました）`);
+        }
         if (b.arity !== 'variadic' && b.arity !== node.args.length) {
           throw new CompileError(`${node.name} の引数は ${b.arity} 個です（${node.args.length} 個渡されました）`);
         }
@@ -987,8 +1251,11 @@ export class Compiler {
       }
 
       case 'apply': {
-        const resolved = this.resolveApply(node);
+        const resolved = this.resolveApply(node, params);
         if (resolved.kind === 'multiply') return this.compile(resolved.node, params);
+        if (resolved.kind === 'matIndex') {
+          return this.compile({ k: 'matIndex', a: resolved.target, row: resolved.row, col: resolved.col }, params);
+        }
         const argDims = this.argDimsOf(resolved.def, resolved.args, params);
         const e = this.fnEntry(resolved.key, argDims);
         const args = resolved.args.map((a, i) => {
@@ -1023,7 +1290,7 @@ export class Compiler {
           counters.calls++;
           return e.impls[comp](x, y, a);
         });
-        return { fns, cost };
+        return e.mat ? { fns, cost, mat: e.mat } : { fns, cost };
       }
 
       case 'piecewise': {
@@ -1042,9 +1309,11 @@ export class Compiler {
             return op ? op(x, y, p) : [NaN, NaN];
           }, cost);
         }
-        const dims = [...vals, ...(other ? [other] : [])].map((v) => v.fns.length);
-        if (dims.some((d) => d !== dims[0])) throw new ShapeError('条件分岐の枝ごとに、数か点か（次元）が違います');
-        const fns = Array.from({ length: dims[0] }, (_, comp) => {
+        const allVals = [...vals, ...(other ? [other] : [])];
+        const shapes = allVals.map((v) => compiledShape(v));
+        if (shapes.some((s) => s !== shapes[0])) throw new ShapeError('条件分岐の枝ごとに、数か点か行列（サイズ）が違います');
+        const mat = allVals[0].mat;
+        const fns = Array.from({ length: allVals[0].fns.length }, (_, comp) => {
           const vf = vals.map((v) => v.fns[comp]);
           const of = other?.fns[comp] ?? null;
           return (x: number, y: number, p: number[]) => {
@@ -1054,7 +1323,7 @@ export class Compiler {
             return of ? of(x, y, p) : NaN;
           };
         });
-        return { fns, cost };
+        return mat ? { fns, cost, mat } : { fns, cost };
       }
 
       case 'tuple': {
@@ -1069,6 +1338,7 @@ export class Compiler {
         }
         const a = this.compile(node.a, params);
         if (a.pair) throw new ShapeError('複素数の実部・虚部は Re z、Im z で取り出してください');
+        if (a.mat && a.mat[1] !== 1) throw new ShapeError('行列の成分は A_{i, j}（行, 列）で取り出してください');
         if (a.fns.length === 1) throw new ShapeError('数には添字をつけられません（点や列にだけ使えます）');
         if (node.at) {
           // p_k: 1 から数えた k 番目の成分。範囲外や整数でない k は未定義
@@ -1131,7 +1401,7 @@ export class Compiler {
           }
           return s;
         });
-        return { fns, cost: (body.cost + 1) * terms };
+        return body.mat ? { fns, cost: (body.cost + 1) * terms, mat: body.mat } : { fns, cost: (body.cost + 1) * terms };
       }
 
       case 'integral': {
@@ -1382,10 +1652,14 @@ export class Compiler {
   }
 
   // f(x) が関数呼び出しか掛け算かを決める
-  // f(x) が関数呼び出しか、ほかの式に書き換えるもの（掛け算、添字で成分を取り出す）かを決める
-  resolveApply(node: Extract<Node, { k: 'apply' }>):
+  // f(x) が関数呼び出しか、ほかの式に書き換えるもの（掛け算、行列の成分参照 A_{i,j}）かを決める
+  resolveApply(
+    node: Extract<Node, { k: 'apply' }>,
+    params: Param[] = [],
+  ):
     | { kind: 'call'; key: string; def: FnDef; args: Node[] }
-    | { kind: 'multiply'; node: Node } {
+    | { kind: 'multiply'; node: Node }
+    | { kind: 'matIndex'; target: Node; row: Node; col: Node } {
     const subCount = node.sub?.length ?? 0;
     const key = fnKey(node.name, subCount);
     const def = this.fns.get(key);
@@ -1394,6 +1668,9 @@ export class Compiler {
         // 関数でなければ掛け算: a(x+1) → a * (x+1)、k(1, 2) → k * (1, 2)
         const b: Node = node.args.length === 1 ? node.args[0] : { k: 'tuple', items: node.args };
         return { kind: 'multiply', node: { k: 'bin', op: '*', a: { k: 'var', name: node.name }, b } };
+      }
+      if (node.sub && node.sub.length === 2 && !node.args && (this.vars.has(node.name) || findParam(params, node.name))) {
+        return { kind: 'matIndex', target: { k: 'var', name: node.name }, row: node.sub[0], col: node.sub[1] };
       }
       if (node.sub) throw new CompileError(`数列 ${node.name}_{…}（添字 ${subCount} 個）が定義されていません`);
       throw new CompileError(`"${node.name}" は関数として定義されていません`);
@@ -1431,8 +1708,9 @@ export class Compiler {
     }
     const shape = this.fnShape(key, argDims) ?? 1;
     const complex = shape === COMPLEX;
+    const mat = isMatrixShape(shape) ? shapeDims(shape)! : undefined;
     const dim = slots(shape);
-    const e: Entry<IvEvaluator> = { impls: [], dim, cost: 0, compiling: true, recursive: false, complex };
+    const e: Entry<IvEvaluator> = { impls: [], dim, cost: 0, compiling: true, recursive: false, complex, ...(mat ? { mat } : {}) };
     this.ivEntries.set(sig, e);
     // 複素数を返す関数は、(実部, 虚部) をまとめて返す
     if (complex) e.pair = (x, y, a) => [e.impls[0](x, y, a), e.impls[1](x, y, a)];
@@ -1682,7 +1960,7 @@ export class Compiler {
           const o = p.offset;
           return fromIvPair((_x, _y, a) => [a[o], a[o + 1]]);
         }
-        if (p) return Array.from({ length: p.dim }, (_, i) => (_x: Iv, _y: Iv, a: Iv[]) => a[p.offset + i]);
+        if (p) return withMat(Array.from({ length: p.dim }, (_, i) => (_x: Iv, _y: Iv, a: Iv[]) => a[p.offset + i]), p.mat);
         if (node.name === 'x') return [(x) => x];
         if (node.name === 'y') return [(_x, y) => y];
         if (node.name === 't') return [() => iv.point(clock.t)];
@@ -1703,7 +1981,7 @@ export class Compiler {
           const vp = cached.pair;
           return fromIvPair((x, y) => vp(x, y, NO_IV_ARGS));
         }
-        return cached.map((f) => (x: Iv, y: Iv) => f(x, y, NO_IV_ARGS));
+        return withMat(cached.map((f) => (x: Iv, y: Iv) => f(x, y, NO_IV_ARGS)), cached.mat);
       }
 
       case 'neg': {
@@ -1715,7 +1993,55 @@ export class Compiler {
             return [iv.neg(v[0]), iv.neg(v[1])];
           });
         }
-        return a.map((f) => (x: Iv, y: Iv, p: Iv[]) => iv.neg(f(x, y, p)));
+        return withMat(a.map((f) => (x: Iv, y: Iv, p: Iv[]) => iv.neg(f(x, y, p))), a.mat);
+      }
+
+      case 'matrix': {
+        const rows = node.rows.length;
+        const cols = node.rows[0].length;
+        const fns: IvEvaluator[] = [];
+        for (let r = 0; r < rows; r++) {
+          for (let c = 0; c < cols; c++) fns.push(this.compileInterval(node.rows[r][c], params)[0]);
+        }
+        return withMat(fns, rows >= 2 ? [rows, cols] : undefined);
+      }
+
+      case 'transpose': {
+        const unwrapped = this.rewriteUnparenTranspose(node, params);
+        if (unwrapped) return this.compileInterval(unwrapped, params);
+        const a = this.compileInterval(node.a, params);
+        const [rows, cols] = compiledDims(a)!;
+        const fns = new Array<IvEvaluator>(rows * cols);
+        for (let r = 0; r < rows; r++) {
+          for (let c = 0; c < cols; c++) fns[c * rows + r] = a[r * cols + c];
+        }
+        return withMat(fns, cols >= 2 ? [cols, rows] : undefined);
+      }
+
+      case 'matIndex': {
+        const a = this.compileInterval(node.a, params);
+        const [rows, cols] = compiledDims(a)!;
+        const cr = constIntNode(foldConstants(node.row));
+        const cc = constIntNode(foldConstants(node.col));
+        if (cr !== null && cc !== null) {
+          return [cr >= 1 && cr <= rows && cc >= 1 && cc <= cols ? a[(cr - 1) * cols + (cc - 1)] : () => iv.EMPTY];
+        }
+        const rf = this.compileInterval(node.row, params)[0];
+        const cf = this.compileInterval(node.col, params)[0];
+        return [
+          (x, y, p) => {
+            const rv = rf(x, y, p);
+            const cv = cf(x, y, p);
+            if (rv.def === 0 || cv.def === 0) return iv.EMPTY;
+            if (rv.lo === rv.hi && rv.def === 2 && cv.lo === cv.hi && cv.def === 2) {
+              if (Number.isInteger(rv.lo) && rv.lo >= 1 && rv.lo <= rows && Number.isInteger(cv.lo) && cv.lo >= 1 && cv.lo <= cols) {
+                return a[(rv.lo - 1) * cols + (cv.lo - 1)](x, y, p);
+              }
+              return iv.EMPTY;
+            }
+            return iv.UNKNOWN;
+          },
+        ];
       }
 
       case 'bin': {
@@ -1726,10 +2052,13 @@ export class Compiler {
           case '+':
           case '-': {
             const op = node.op === '+' ? iv.add : iv.sub;
-            return a.map((fa, i) => {
-              const fb = b[i];
-              return (x: Iv, y: Iv, p: Iv[]) => op(fa(x, y, p), fb(x, y, p));
-            });
+            return withMat(
+              a.map((fa, i) => {
+                const fb = b[i];
+                return (x: Iv, y: Iv, p: Iv[]) => op(fa(x, y, p), fb(x, y, p));
+              }),
+              a.mat,
+            );
           }
           case '*': {
             if (a.length === 1 && b.length === 1) {
@@ -1738,21 +2067,48 @@ export class Compiler {
             }
             if (a.length === 1 || b.length === 1) {
               const [k, v] = a.length === 1 ? [a[0], b] : [b[0], a];
-              return v.map((f) => (x: Iv, y: Iv, p: Iv[]) => iv.mul(k(x, y, p), f(x, y, p)));
+              return withMat(v.map((f) => (x: Iv, y: Iv, p: Iv[]) => iv.mul(k(x, y, p), f(x, y, p))), v.mat);
             }
-            return [
-              (x, y, p) => {
-                let s = iv.point(0);
-                for (let i = 0; i < a.length; i++) s = iv.add(s, iv.mul(a[i](x, y, p), b[i](x, y, p)));
-                return s;
-              },
-            ];
+            if (!a.mat && !b.mat) {
+              return [
+                (x, y, p) => {
+                  let s = iv.point(0);
+                  for (let i = 0; i < a.length; i++) s = iv.add(s, iv.mul(a[i](x, y, p), b[i](x, y, p)));
+                  return s;
+                },
+              ];
+            }
+            const [ra, ca] = compiledDims(a)!;
+            const [, cb] = compiledDims(b)!;
+            const fns: IvEvaluator[] = [];
+            for (let r = 0; r < ra; r++) {
+              const ro = r * ca;
+              for (let c = 0; c < cb; c++) {
+                fns.push((x, y, p) => {
+                  let s = iv.point(0);
+                  for (let j = 0; j < ca; j++) s = iv.add(s, iv.mul(a[ro + j](x, y, p), b[j * cb + c](x, y, p)));
+                  return s;
+                });
+              }
+            }
+            return withMat(fns, ra >= 2 ? [ra, cb] : undefined);
           }
           case '/': {
             const fb = b[0];
-            return a.map((fa) => (x: Iv, y: Iv, p: Iv[]) => iv.div(fa(x, y, p), fb(x, y, p)));
+            return withMat(a.map((fa) => (x: Iv, y: Iv, p: Iv[]) => iv.div(fa(x, y, p), fb(x, y, p))), a.mat);
           }
           case '^': {
+            if (a.mat) {
+              const [ra] = a.mat;
+              const constExp = constIntNode(foldConstants(node.b));
+              if (constExp === -1) {
+                return withMat(
+                  Array.from({ length: ra * ra }, (_, idx): IvEvaluator => (x, y, p) => ivMatInv(a.map((f) => f(x, y, p)), ra)[idx]),
+                  a.mat,
+                );
+              }
+              return withMat(Array.from({ length: ra * ra }, () => () => iv.UNKNOWN), a.mat);
+            }
             const [fa, fb] = [a[0], b[0]];
             return [(x, y, p) => iv.pow(fa(x, y, p), fb(x, y, p))];
           }
@@ -1800,8 +2156,28 @@ export class Compiler {
           // ほかの複素数の関数は区間では絞り込めないので「わからない」（数値の計算で描く）
           return fromIvPair(() => [iv.UNKNOWN, iv.UNKNOWN]);
         }
+        if ((node.name === 'det' || node.name === 'tr') && args.length === 1) {
+          const a0 = args[0];
+          const [r] = compiledDims(a0)!;
+          if (r === 1) return [a0[0]];
+          if (node.name === 'tr') {
+            return [
+              (x, y, p) => {
+                let s = iv.point(0);
+                for (let i = 0; i < r; i++) s = iv.add(s, a0[i * r + i](x, y, p));
+                return s;
+              },
+            ];
+          }
+          return [(x, y, p) => ivMatDet(a0.map((f) => f(x, y, p)), r)];
+        }
         if (node.name === 'abs' && args.length === 1 && args[0].length > 1) {
-          const fs = args[0];
+          const a0 = args[0];
+          if (a0.mat && a0.mat[1] !== 1) {
+            const [r] = a0.mat;
+            return [(x, y, p) => ivMatDet(a0.map((f) => f(x, y, p)), r)];
+          }
+          const fs = a0;
           const two = iv.point(2);
           return [
             (x, y, p) => {
@@ -1822,8 +2198,11 @@ export class Compiler {
       }
 
       case 'apply': {
-        const resolved = this.resolveApply(node);
+        const resolved = this.resolveApply(node, params);
         if (resolved.kind === 'multiply') return this.compileInterval(resolved.node, params);
+        if (resolved.kind === 'matIndex') {
+          return this.compileInterval({ k: 'matIndex', a: resolved.target, row: resolved.row, col: resolved.col }, params);
+        }
         const argDims = this.argDimsOf(resolved.def, resolved.args, params);
         const e = this.ivFnEntry(resolved.key, argDims);
         // 引数を平らな配列にする。複素数の引数（数を渡したときも）は (実部, 虚部) をまとめて入れる
@@ -1844,7 +2223,10 @@ export class Compiler {
           return out;
         };
         if (e.complex) return fromIvPair((x, y, p) => e.pair!(x, y, argv(x, y, p)));
-        return Array.from({ length: e.dim }, (_, comp) => (x: Iv, y: Iv, p: Iv[]) => e.impls[comp](x, y, argv(x, y, p)));
+        return withMat(
+          Array.from({ length: e.dim }, (_, comp) => (x: Iv, y: Iv, p: Iv[]) => e.impls[comp](x, y, argv(x, y, p))),
+          e.mat,
+        );
       }
 
       case 'piecewise': {
@@ -2109,6 +2491,12 @@ function mapChildren(n: Node, f: (c: Node) => Node): Node {
       return { ...n, f: f(n.f), g: f(n.g) };
     case 'callExpr':
       return { ...n, callee: f(n.callee), args: n.args.map(f) };
+    case 'matrix':
+      return { k: 'matrix', rows: n.rows.map((r) => r.map(f)) };
+    case 'transpose':
+      return { ...n, a: f(n.a) };
+    case 'matIndex':
+      return { k: 'matIndex', a: f(n.a), row: f(n.row), col: f(n.col) };
   }
 }
 
@@ -2127,6 +2515,12 @@ function childrenOf(n: Node): Node[] {
       return [...n.branches.flatMap((b) => [...b.cond.items, b.value]), ...(n.otherwise ? [n.otherwise] : [])];
     case 'tuple':
       return n.items;
+    case 'matrix':
+      return n.rows.flat();
+    case 'transpose':
+      return [n.a];
+    case 'matIndex':
+      return [n.a, n.row, n.col];
     default:
       return [];
   }

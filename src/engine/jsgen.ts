@@ -20,6 +20,7 @@ import {
   type Recurrence,
 } from './compiler';
 import { cadd, cdiv, cmul, COMPLEX_FNS, cpow, csub } from './complex';
+import { isMatrixShape, matDet, matInv, matPow, shapeDims, shapeFromDims } from './matrix';
 import { extractCse, optimizeAst } from './optimize';
 
 class JsUnsupported extends Error {}
@@ -34,6 +35,9 @@ const HELPERS = {
   cmul,
   cdiv,
   cpow,
+  matDet,
+  matInv,
+  matPow,
 };
 
 // 直接 Math.xxx に落とせる組み込み関数（関数テーブル参照より速い）
@@ -69,8 +73,11 @@ const DIRECT_MATH: Record<string, string> = {
   max: 'Math.max',
 };
 
-type JExpr = string[] & { complex?: true };
+type JExpr = string[] & { complex?: true; mat?: [number, number] };
 const cx = (code: string): JExpr => Object.assign([code], { complex: true as const });
+const withJMat = (arr: string[], mat?: [number, number]): JExpr => (mat ? Object.assign(arr, { mat }) : arr);
+const jDims = (e: JExpr): [number, number] => e.mat ?? [1, e.length];
+const jShape = (e: JExpr): number => (e.complex ? COMPLEX : e.mat ? shapeFromDims(e.mat[0], e.mat[1]) : e.length);
 const asPair = (e: JExpr) => (e.complex ? e[0] : `[${e[0]}, 0]`);
 
 const lit = (v: number): string => {
@@ -140,6 +147,7 @@ class JsGenerator {
     const body = def.body;
     const shape = this.c.shape(body) ?? 1;
     const complex = shape === COMPLEX;
+    const mat = isMatrixShape(shape) ? shapeDims(shape)! : undefined;
     const dim = slots(shape);
     const deps = this.c.dependencies(body, []);
 
@@ -156,7 +164,7 @@ class JsGenerator {
         );
         return res;
       }
-      const res: JExpr = Array.from({ length: dim }, (_, i) => `(${base}(), ${base}_${i})`);
+      const res: JExpr = withJMat(Array.from({ length: dim }, (_, i) => `(${base}(), ${base}_${i})`), mat);
       this.varCache.set(name, res);
       const decls = Array.from({ length: dim }, (_, i) => `${base}_${i} = NaN`).join(', ');
       const assigns = vs.map((v, i) => `${base}_${i} = ${v};`).join(' ');
@@ -168,7 +176,7 @@ class JsGenerator {
 
     // x, y に依存する変数は成分ごとの関数にする
     const fnames = complex ? [this.name('v', name)] : Array.from({ length: dim }, (_, i) => this.name('v', `${name}:${i}`));
-    const res: JExpr = complex ? cx(`${fnames[0]}(x, y)`) : fnames.map((f) => `${f}(x, y)`);
+    const res: JExpr = complex ? cx(`${fnames[0]}(x, y)`) : withJMat(fnames.map((f) => `${f}(x, y)`), mat);
     this.varCache.set(name, res);
     const vs = this.expr(body, []);
     if (complex) {
@@ -179,16 +187,17 @@ class JsGenerator {
     return res;
   }
 
-  private emitFn(key: string, argDims: number[]): { fnames: string[]; complex: boolean } {
+  private emitFn(key: string, argDims: number[]): { fnames: string[]; complex: boolean; mat?: [number, number] } {
     const sig = `${key}|${argDims.join(',')}`;
     const def = this.c.fns.get(key)!;
     if (def.external) throw new JsUnsupported('外部サンプラー');
     const shape = this.c.fnShape(key, argDims);
     if (shape === null) throw new JsUnsupported('形が決まらない関数');
     const complex = shape === COMPLEX;
+    const mat = isMatrixShape(shape) ? shapeDims(shape)! : undefined;
     const dim = slots(shape);
     const fnames = complex ? [this.name('f', sig)] : Array.from({ length: dim }, (_, i) => this.name('f', `${sig}:${i}`));
-    if (this.done.has(sig)) return { fnames, complex };
+    if (this.done.has(sig)) return { fnames, complex, mat };
     if (this.active.has(sig)) throw new JsUnsupported('再帰する関数');
     this.active.add(sig);
 
@@ -197,7 +206,7 @@ class JsGenerator {
       this.emitRecurrence(rec, argDims, shape, fnames);
       this.done.add(sig);
       this.active.delete(sig);
-      return { fnames, complex };
+      return { fnames, complex, mat };
     }
 
     const total = argDims.reduce((s, d) => s + slots(d), 0);
@@ -219,7 +228,7 @@ class JsGenerator {
     }
     this.done.add(sig);
     this.active.delete(sig);
-    return { fnames, complex };
+    return { fnames, complex, mat };
   }
 
   // 1つ前の項だけで決まる漸化式を JS のループとして出す
@@ -277,7 +286,7 @@ class JsGenerator {
         if (this.cseVars.has(node.name)) return [node.name];
         const p = findParam(params, node.name);
         if (p?.complex) return cx(`[a${p.offset}, a${p.offset + 1}]`);
-        if (p) return Array.from({ length: p.dim }, (_, i) => `a${p.offset + i}`);
+        if (p) return withJMat(Array.from({ length: p.dim }, (_, i) => `a${p.offset + i}`), p.mat);
         if (node.name === 'x' || node.name === 'y') return [node.name];
         if (node.name === 't') return ['clock.t'];
         if (Object.hasOwn(CONSTANTS, node.name)) return [lit(CONSTANTS[node.name])];
@@ -287,7 +296,39 @@ class JsGenerator {
       case 'neg': {
         const a = this.expr(node.a, params);
         if (a.complex) return cx(`((_c) => [-_c[0], -_c[1]])(${a[0]})`);
-        return a.map((v) => `(-(${v}))`);
+        return withJMat(a.map((v) => `(-(${v}))`), a.mat);
+      }
+      case 'matrix': {
+        const rows = node.rows.length;
+        const cols = node.rows[0].length;
+        const out: string[] = [];
+        for (let r = 0; r < rows; r++) {
+          for (let c = 0; c < cols; c++) out.push(this.scalar(node.rows[r][c], params));
+        }
+        return withJMat(out, rows >= 2 ? [rows, cols] : undefined);
+      }
+      case 'transpose': {
+        const unwrapped = this.c.rewriteUnparenTranspose(node, params);
+        if (unwrapped) return this.expr(unwrapped, params);
+        const a = this.expr(node.a, params);
+        if (a.complex) throw new JsUnsupported('複素数の転置');
+        const [rows, cols] = jDims(a);
+        const out = new Array<string>(rows * cols);
+        for (let r = 0; r < rows; r++) {
+          for (let c = 0; c < cols; c++) out[c * rows + r] = a[r * cols + c];
+        }
+        return withJMat(out, cols >= 2 ? [cols, rows] : undefined);
+      }
+      case 'matIndex': {
+        const a = this.expr(node.a, params);
+        if (a.complex) throw new JsUnsupported('複素数の成分');
+        const [rows, cols] = jDims(a);
+        if (node.row.k === 'num' && node.col.k === 'num' && Number.isInteger(node.row.v) && Number.isInteger(node.col.v)) {
+          const r = node.row.v;
+          const c = node.col.v;
+          return [r >= 1 && r <= rows && c >= 1 && c <= cols ? a[(r - 1) * cols + (c - 1)] : 'NaN'];
+        }
+        throw new JsUnsupported('動的行列添字');
       }
       case 'bin': {
         const a = this.expr(node.a, params);
@@ -311,15 +352,40 @@ class JsGenerator {
         switch (node.op) {
           case '+':
           case '-':
-            return a.map((v, i) => `(${v} ${node.op} ${b[i]})`);
+            return withJMat(a.map((v, i) => `(${v} ${node.op} ${b[i]})`), a.mat);
           case '*':
             if (a.length === 1 && b.length === 1) return [`(${a[0]} * ${b[0]})`];
-            if (a.length === 1) return b.map((v) => `(${a[0]} * ${v})`);
-            if (b.length === 1) return a.map((v) => `(${v} * ${b[0]})`);
-            return [`(${a.map((v, i) => `(${v} * ${b[i]})`).join(' + ')})`];
+            if (a.length === 1) return withJMat(b.map((v) => `(${a[0]} * ${v})`), b.mat);
+            if (b.length === 1) return withJMat(a.map((v) => `(${v} * ${b[0]})`), a.mat);
+            if (!a.mat && !b.mat) return [`(${a.map((v, i) => `(${v} * ${b[i]})`).join(' + ')})`];
+            {
+              const [ra, ca] = jDims(a);
+              const [, cb] = jDims(b);
+              const out: string[] = [];
+              for (let r = 0; r < ra; r++) {
+                for (let c = 0; c < cb; c++) {
+                  const terms: string[] = [];
+                  for (let j = 0; j < ca; j++) terms.push(`(${a[r * ca + j]} * ${b[j * cb + c]})`);
+                  out.push(`(${terms.join(' + ')})`);
+                }
+              }
+              return withJMat(out, ra >= 2 ? [ra, cb] : undefined);
+            }
           case '/':
-            return a.map((v) => `(${v} / ${b[0]})`);
+            return withJMat(a.map((v) => `(${v} / ${b[0]})`), a.mat);
           case '^':
+            if (a.mat) {
+              const [ra] = a.mat;
+              const arrExpr = `[${a.join(', ')}]`;
+              const fn = this.name('m', `${this.tmpSeq++}`);
+              const off = paramsSize(params);
+              const sig = ['x', 'y', ...Array.from({ length: off }, (_, i) => `a${i}`)].join(', ');
+              const callArgs = ['x', 'y', ...Array.from({ length: off }, (_, i) => `a${i}`)].join(', ');
+              const isInv = node.b.k === 'neg' && node.b.a.k === 'num' && node.b.a.v === 1;
+              const body = isInv ? `H.matInv(${arrExpr}, ${ra})` : `H.matPow(${arrExpr}, ${ra}, ${b[0]})`;
+              this.defs.push(`function ${fn}(${sig}) { return ${body}; }`);
+              return withJMat(Array.from({ length: ra * ra }, (_, idx) => `${fn}(${callArgs})[${idx}]`), a.mat);
+            }
             if (node.b.k === 'num' && node.b.v === 2) {
               const t = `_s${this.tmpSeq++}`;
               return [`((${t}) => ${t} * ${t})(${a[0]})`];
@@ -356,8 +422,20 @@ class JsGenerator {
           throw new JsUnsupported(`複素数の関数 ${node.name}`);
         }
         if (parts.some((p) => p.complex)) throw new JsUnsupported(`複素数の関数 ${node.name}`);
+        if ((node.name === 'det' || node.name === 'tr') && parts.length === 1) {
+          const a0 = parts[0];
+          const [r] = jDims(a0);
+          if (r === 1) return [a0[0]];
+          if (node.name === 'tr') {
+            const diag = Array.from({ length: r }, (_, i) => a0[i * r + i]);
+            return [`(${diag.join(' + ')})`];
+          }
+          return [`H.matDet([${a0.join(', ')}], ${r})`];
+        }
         if (node.name === 'abs' && parts.length === 1 && parts[0].length > 1) {
-          return [`Math.hypot(${parts[0].join(', ')})`];
+          const a0 = parts[0];
+          if (a0.mat && a0.mat[1] !== 1) return [`H.matDet([${a0.join(', ')}], ${a0.mat[0]})`];
+          return [`Math.hypot(${a0.join(', ')})`];
         }
         if (parts.some((p) => p.length !== 1)) throw new JsUnsupported(`点の関数 ${node.name}`);
         const args = parts.map((p) => p[0]);
@@ -368,27 +446,24 @@ class JsGenerator {
         throw new JsUnsupported(`未対応の関数 ${node.name}`);
       }
       case 'apply': {
-        const sub = node.sub ?? [];
-        const argsList = node.args ?? [];
-        const key = fnKey(node.name, sub.length);
-        // 暗黙の掛け算（a(x+1)）や点の成分参照（p_1）など、ユーザー定義関数でない apply はフォールバック
-        if (!this.c.fns.has(key)) throw new JsUnsupported('非関数 apply');
-        const all = [...sub, ...argsList].map((a) => this.expr(a, params));
-        const argDims = all.map((a) => (a.complex ? COMPLEX : a.length));
-        const { fnames, complex } = this.emitFn(key, argDims);
+        const resolved = this.c.resolveApply(node, params);
+        if (resolved.kind === 'multiply') return this.expr(resolved.node, params);
+        if (resolved.kind === 'matIndex') {
+          return this.expr({ k: 'matIndex', a: resolved.target, row: resolved.row, col: resolved.col }, params);
+        }
+        const all = resolved.args.map((a) => this.expr(a, params));
+        const argDims = all.map((a) => jShape(a));
+        const { fnames, complex, mat } = this.emitFn(resolved.key, argDims);
         const flatArgs: string[] = [];
         all.forEach((a) => {
           if (a.complex) {
-            const t = `_z${this.tmpSeq++}`;
-            // 複素数引数は 1 回だけ評価して実部・虚部に分解したいが、式位置なのでヘルパーで展開する
             flatArgs.push(`...(${a[0]})`);
-            void t;
           } else {
             flatArgs.push(...a);
           }
         });
         const call = (f: string) => `${f}(x, y${flatArgs.length ? ', ' + flatArgs.join(', ') : ''})`;
-        return complex ? cx(call(fnames[0])) : fnames.map(call);
+        return complex ? cx(call(fnames[0])) : withJMat(fnames.map(call), mat);
       }
       case 'piecewise': {
         const conds = node.branches.map((b) => this.cond(b.cond, params));
@@ -399,11 +474,14 @@ class JsGenerator {
           for (let i = conds.length - 1; i >= 0; i--) out = `(${conds[i]} ? ${asPair(vals[i])} : ${out})`;
           return cx(out);
         }
-        return vals[0].map((_, comp) => {
-          let out = other ? other[comp] : 'NaN';
-          for (let i = conds.length - 1; i >= 0; i--) out = `(${conds[i]} ? ${vals[i][comp]} : ${out})`;
-          return out;
-        });
+        return withJMat(
+          vals[0].map((_, comp) => {
+            let out = other ? other[comp] : 'NaN';
+            for (let i = conds.length - 1; i >= 0; i--) out = `(${conds[i]} ? ${vals[i][comp]} : ${out})`;
+            return out;
+          }),
+          vals[0].mat,
+        );
       }
       case 'tuple':
         return node.items.map((n) => this.scalar(n, params));
@@ -428,17 +506,20 @@ class JsGenerator {
         const op = isSum ? '+=' : '*=';
         const sig = ['x', 'y', ...Array.from({ length: off }, (_, i) => `a${i}`)].join(', ');
         const callArgs = ['x', 'y', ...Array.from({ length: off }, (_, i) => `a${i}`)].join(', ');
-        return body.map((expr) => {
-          const fn = this.name('b', `${this.tmpSeq++}`);
-          this.defs.push(
-            `function ${fn}(${sig}) { ` +
-              `const _lo = Math.ceil((${lo}) - 1e-9), _hi = Math.floor((${hi}) + 1e-9); ` +
-              `if (!Number.isFinite(_lo) || !Number.isFinite(_hi)) return NaN; ` +
-              `if (_hi - _lo > 100000) return NaN; ` +
-              `let _acc = ${init}; for (let a${off} = _lo; a${off} <= _hi; a${off}++) { _acc ${op} (${expr}); } return _acc; }`,
-          );
-          return `${fn}(${callArgs})`;
-        });
+        return withJMat(
+          body.map((expr) => {
+            const fn = this.name('b', `${this.tmpSeq++}`);
+            this.defs.push(
+              `function ${fn}(${sig}) { ` +
+                `const _lo = Math.ceil((${lo}) - 1e-9), _hi = Math.floor((${hi}) + 1e-9); ` +
+                `if (!Number.isFinite(_lo) || !Number.isFinite(_hi)) return NaN; ` +
+                `if (_hi - _lo > 100000) return NaN; ` +
+                `let _acc = ${init}; for (let a${off} = _lo; a${off} <= _hi; a${off}++) { _acc ${op} (${expr}); } return _acc; }`,
+            );
+            return `${fn}(${callArgs})`;
+          }),
+          body.mat,
+        );
       }
       case 'integral':
       case 'deriv':

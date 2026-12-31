@@ -98,6 +98,12 @@ export function foldConstants(node: Node): Node {
     case 'compose':
     case 'callExpr':
       return node;
+    case 'matrix':
+      return { k: 'matrix', rows: node.rows.map((r) => r.map(foldConstants)) };
+    case 'transpose':
+      return { ...node, a: foldConstants(node.a) };
+    case 'matIndex':
+      return { k: 'matIndex', a: foldConstants(node.a), row: foldConstants(node.row), col: foldConstants(node.col) };
   }
 }
 
@@ -280,6 +286,17 @@ export function expandDerivs(node: Node, fns: Map<string, FnDef>, vars: Map<stri
     case 'compose':
     case 'callExpr':
       return node;
+    case 'matrix':
+      return { k: 'matrix', rows: node.rows.map((r) => r.map((a) => expandDerivs(a, fns, vars))) };
+    case 'transpose':
+      return { ...node, a: expandDerivs(node.a, fns, vars) };
+    case 'matIndex':
+      return {
+        k: 'matIndex',
+        a: expandDerivs(node.a, fns, vars),
+        row: expandDerivs(node.row, fns, vars),
+        col: expandDerivs(node.col, fns, vars),
+      };
     case 'deriv': {
       const body = expandDerivs(node.body, fns, vars);
       const at = node.at ? expandDerivs(node.at, fns, vars) : null;

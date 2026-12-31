@@ -11,7 +11,7 @@ function cval(...latex: string[]): ComplexValue {
   const r = result(...latex);
   if (r.status !== 'value') throw new Error(JSON.stringify(r));
   const v = r.values[0];
-  if (typeof v !== 'object' || Array.isArray(v)) throw new Error('複素数ではありません: ' + JSON.stringify(v));
+  if (typeof v !== 'object' || Array.isArray(v) || 'rows' in v) throw new Error('複素数ではありません: ' + JSON.stringify(v));
   return v;
 }
 function rval(...latex: string[]): number {
