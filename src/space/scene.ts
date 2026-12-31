@@ -12,6 +12,8 @@ export interface SceneOptions {
   clip?: boolean;
   // 曲面の格子の分割数
   resolution?: number;
+  // 媒介変数曲面の格子の分割数
+  parametricRes?: number;
   // 空間曲線の分割数
   curveSteps?: number;
 }
@@ -99,8 +101,9 @@ export function buildScene(program: Program, o: SceneOptions): { scene: Scene; e
   const errors = new Map<string, string>();
   const span = o.clip === false ? 10 : 1;
   const surfRes = o.resolution ?? (o.clip === false ? 200 : 120);
+  const paramRes = o.parametricRes ?? 96;
   for (const plot of program.plots) {
-    const { material } = plot.style;
+    const { material, blend, dash, pointShape } = plot.style;
     const baseSt = evalPlotStyle(plot, NaN, NaN, [NaN]);
     try {
       switch (plot.kind) {
@@ -108,17 +111,20 @@ export function buildScene(program: Program, o: SceneOptions): { scene: Scene; e
           scene.surfaces.push({
             mesh: surfaceMesh(plot.fn, o.range, surfRes, plot.axis ?? 'z', span),
             color: baseSt.rgb,
-            opacity: baseSt.opacity,
+            // 4 成分 colorExpr（tex2d 等）は NaN 評価で 0 になり得るため、シェーダー側評価時は静的 opacity を使う
+            opacity: plot.meshShader && plot.styleFns?.color && plot.styleFns.color.length >= 4 ? plot.style.opacity : baseSt.opacity,
             material,
+            blend,
             ...(plot.meshShader ? { shader: plot.meshShader } : {}),
           });
           break;
         case 'parametric-surface':
           scene.surfaces.push({
-            mesh: parametricSurfaceMesh(plot.fns, plot.ranges, o.range, 96, 96),
+            mesh: parametricSurfaceMesh(plot.fns, plot.ranges, o.range, paramRes, paramRes),
             color: baseSt.rgb,
-            opacity: baseSt.opacity,
+            opacity: plot.meshShader && plot.styleFns?.color && plot.styleFns.color.length >= 4 ? plot.style.opacity : baseSt.opacity,
             material,
+            blend,
             zoomInvariant: true,
             ...(plot.meshShader ? { shader: plot.meshShader } : {}),
           });
@@ -127,12 +133,13 @@ export function buildScene(program: Program, o: SceneOptions): { scene: Scene; e
           (scene.implicits ??= []).push({
             shader: plot.shader,
             color: baseSt.rgb,
-            opacity: baseSt.opacity,
+            opacity: plot.styleFns?.color && plot.styleFns.color.length >= 4 ? plot.style.opacity : baseSt.opacity,
             material,
+            blend,
           });
           break;
         case 'volume3d':
-          (scene.volumes ??= []).push({ shader: plot.shader, color: baseSt.rgb, opacity: baseSt.opacity });
+          (scene.volumes ??= []).push({ shader: plot.shader, color: baseSt.rgb, opacity: baseSt.opacity, blend });
           break;
         case 'parametric': {
           if (plot.style.lineHidden) break;
@@ -141,8 +148,19 @@ export function buildScene(program: Program, o: SceneOptions): { scene: Scene; e
           if (!Number.isFinite(tMin) || !Number.isFinite(tMax) || tMin >= tMax) break;
           const steps = o.curveSteps ?? 1500;
           if (!plot.styleFns) {
-            for (const points of curvePolylines(plot.fns, tMin, tMax, o.range, steps)) {
-              scene.lines.push({ points, color: baseSt.rgb, width: baseSt.width, opacity: baseSt.opacity });
+            const polylines = curvePolylines(plot.fns, tMin, tMax, o.range, steps);
+            if (polylines.length === 1) {
+              scene.lines.push({ points: polylines[0], color: baseSt.rgb, width: baseSt.width, opacity: baseSt.opacity, dash, blend });
+            } else if (polylines.length > 1) {
+              scene.lines.push({
+                points: [],
+                segments: polylines.map((points) => ({ points })),
+                color: baseSt.rgb,
+                width: baseSt.width,
+                opacity: baseSt.opacity,
+                dash,
+                blend,
+              });
             }
             break;
           }
@@ -152,16 +170,14 @@ export function buildScene(program: Program, o: SceneOptions): { scene: Scene; e
           const invR = 1 / o.range;
           const hasDynColor = !!(plot.styleFns.color || plot.styleFns.opacity);
           const hasDynWidth = !!plot.styleFns.width;
+          const segs: { points: Vec3[]; colors?: Float32Array; widths?: Float32Array }[] = [];
           let curPts: Vec3[] = [];
           let curCols: number[] = [];
           let curWidths: number[] = [];
           const flush = () => {
             if (curPts.length > 1) {
-              scene.lines.push({
+              segs.push({
                 points: curPts,
-                color: baseSt.rgb,
-                width: baseSt.width,
-                opacity: baseSt.opacity,
                 ...(hasDynColor ? { colors: new Float32Array(curCols) } : {}),
                 ...(hasDynWidth ? { widths: new Float32Array(curWidths) } : {}),
               });
@@ -190,6 +206,11 @@ export function buildScene(program: Program, o: SceneOptions): { scene: Scene; e
             }
           }
           flush();
+          if (segs.length === 1) {
+            scene.lines.push({ ...segs[0], color: baseSt.rgb, width: baseSt.width, opacity: baseSt.opacity, dash, blend });
+          } else if (segs.length > 1) {
+            scene.lines.push({ points: [], segments: segs, color: baseSt.rgb, width: baseSt.width, opacity: baseSt.opacity, dash, blend });
+          }
           break;
         }
         case 'parametric-batch': {
@@ -203,6 +224,7 @@ export function buildScene(program: Program, o: SceneOptions): { scene: Scene; e
           const pArg = new Array<number>(1 + plot.forStride);
           const sArg = new Array<number>(1 + plot.forStride + 1);
           const [fx, fy, fz] = plot.fns;
+          const segs: { points: Vec3[]; colors?: Float32Array; widths?: Float32Array }[] = [];
           for (let ci = 0; ci < plot.count; ci++) {
             const off = ci * plot.forStride;
             for (let k = 0; k < plot.forStride; k++) {
@@ -219,11 +241,8 @@ export function buildScene(program: Program, o: SceneOptions): { scene: Scene; e
             let curWidths: number[] = [];
             const flush = () => {
               if (curPts.length > 1) {
-                scene.lines.push({
+                segs.push({
                   points: curPts,
-                  color: baseSt.rgb,
-                  width: baseSt.width,
-                  opacity: baseSt.opacity,
                   ...(hasDynColor ? { colors: new Float32Array(curCols) } : {}),
                   ...(hasDynWidth ? { widths: new Float32Array(curWidths) } : {}),
                 });
@@ -253,6 +272,18 @@ export function buildScene(program: Program, o: SceneOptions): { scene: Scene; e
             }
             flush();
           }
+          // 大量の空間曲線を 1 ドローコールにまとめる
+          if (segs.length > 0) {
+            scene.lines.push({
+              points: [],
+              segments: segs,
+              color: baseSt.rgb,
+              width: baseSt.width,
+              opacity: baseSt.opacity,
+              dash,
+              blend,
+            });
+          }
           break;
         }
         case 'point': {
@@ -260,7 +291,7 @@ export function buildScene(program: Program, o: SceneOptions): { scene: Scene; e
           const p = pointOf(coords, o.range);
           if (p) {
             const st = plot.styleFns ? evalPlotStyle(plot, coords[0] ?? 0, coords[1] ?? 0, [coords[2] ?? 0]) : baseSt;
-            scene.points.push({ p, color: st.rgb, size: st.pointSize, opacity: st.opacity });
+            scene.points.push({ p, color: st.rgb, size: st.pointSize, opacity: st.opacity, shape: pointShape, blend });
           }
           break;
         }
@@ -308,6 +339,8 @@ export function buildScene(program: Program, o: SceneOptions): { scene: Scene; e
               color: baseSt.rgb,
               size: baseSt.pointSize,
               opacity: baseSt.opacity,
+              shape: pointShape,
+              blend,
               ...(colors ? { colors: colors.subarray(0, outCount * 4) } : {}),
               ...(sizes ? { sizes: sizes.subarray(0, outCount) } : {}),
             });

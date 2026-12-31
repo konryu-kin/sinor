@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { Program } from '../engine/program';
 import type { RenderStats, View } from '../engine/renderer';
 import { DEFAULT_GRAPH_STYLE, type GraphStyle } from '../engine/style';
-import { DEFAULT_FOV, DEFAULT_VIEW_3D, MAX_FOV, MIN_FOV, type View3D } from '../space/geometry';
+import { DEFAULT_FOV, DEFAULT_VIEW_3D, eyeOf, MAX_FOV, MIN_FOV, type View3D } from '../space/geometry';
 import { compact, sci, timeOrder, type Throughput } from '../timeOrder';
 import type { TimeEndMode } from '../project';
 import { END_MODES, SPEEDS } from './PlayBar';
@@ -133,6 +133,21 @@ export function MetaPanel(p: Props) {
           <>
             <div className="meta-range-text">
               x, y, z ∈ [-{fmt(p.view3d.range, 4)}, {fmt(p.view3d.range, 4)}]
+            </div>
+            <div className="meta-cam-info">
+              {(() => {
+                const v = p.view3d;
+                const e = eyeOf(v);
+                const tgt = v.target ?? [0, 0, 0];
+                const fovDeg = Math.round(((v.fov ?? DEFAULT_FOV) * 180) / Math.PI);
+                return (
+                  <>
+                    <span>位置 ({fmt(e[0] * v.range, 3)}, {fmt(e[1] * v.range, 3)}, {fmt(e[2] * v.range, 3)})</span>
+                    <span>注視点 ({fmt(tgt[0], 3)}, {fmt(tgt[1], 3)}, {fmt(tgt[2], 3)})</span>
+                    <span>{v.ortho ? '平行投影' : `画角 ${fovDeg}°`}</span>
+                  </>
+                );
+              })()}
             </div>
             {p.onView3dChange && <View3dInputs view={p.view3d} onChange={p.onView3dChange} />}
           </>
@@ -521,6 +536,10 @@ export function SpaceSettings({
   const ortho = view.ortho === true;
   const ao = view.ao !== false;
   const shadows = view.shadows === true;
+  const cullBack = view.cullBack === true;
+  const rayQuality = view.rayQuality ?? 1;
+  const surfaceRes = view.surfaceRes ?? (view.clip === false ? 200 : 120);
+  const adaptiveQuality = view.adaptiveQuality !== false;
   const fovRad = fovLocked && overrideFov !== undefined ? overrideFov : (view.fov ?? DEFAULT_FOV);
   const fovDeg = Math.round((fovRad * 180) / Math.PI);
   const fovDisabled = ortho || fovLocked;
@@ -647,14 +666,14 @@ export function SpaceSettings({
 
           <div className="sp-section">
             <div className="sp-head">
-              <span className="sp-label">陰影（陰関数・立体）</span>
+              <span className="sp-label">陰影・カリング</span>
             </div>
             <div className="sp-row">
               <button
                 type="button"
                 className={'sp-toggle' + (ao ? ' active' : '')}
                 aria-pressed={ao}
-                title="くぼみに自然な影を落とす（環境遮蔽）"
+                title="くぼみに自然な影を落とす（環境遮蔽・曲面/陰関数）"
                 onClick={() => onChange({ ...view, ao: !ao })}
               >
                 AO
@@ -668,6 +687,56 @@ export function SpaceSettings({
               >
                 シャドウ
               </button>
+            </div>
+            <div className="gs-check-list" style={{ marginTop: 6 }}>
+              <label className="gs-check-item" title="曲面の裏面を描画せず軽量化する">
+                <input
+                  type="checkbox"
+                  checked={cullBack}
+                  onChange={() => onChange({ ...view, cullBack: !cullBack })}
+                />
+                <span>背面カリング</span>
+              </label>
+            </div>
+          </div>
+
+          <div className="sp-section">
+            <div className="sp-head">
+              <span className="sp-label">品質</span>
+            </div>
+            <div className="meta-controls" style={{ flexDirection: 'column', alignItems: 'stretch', gap: 6 }}>
+              <label style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                <span>レイマーチング</span>
+                <select
+                  value={rayQuality}
+                  onChange={(e) => onChange({ ...view, rayQuality: Number(e.target.value) })}
+                >
+                  <option value={0.5}>軽量 (0.5×)</option>
+                  <option value={1}>標準 (1×)</option>
+                  <option value={1.5}>精細 (1.5×)</option>
+                  <option value={2}>超精細 (2×)</option>
+                </select>
+              </label>
+              <label style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                <span>曲面解像度</span>
+                <select
+                  value={surfaceRes}
+                  onChange={(e) => onChange({ ...view, surfaceRes: Number(e.target.value) })}
+                >
+                  <option value={60}>軽量 (60)</option>
+                  <option value={120}>標準 (120)</option>
+                  <option value={200}>精細 (200)</option>
+                  <option value={280}>超精細 (280)</option>
+                </select>
+              </label>
+              <label className="gs-check-item" title="ドラッグ・ズーム中は一時的にステップ数と格子解像度を落として滑らかに操作する">
+                <input
+                  type="checkbox"
+                  checked={adaptiveQuality}
+                  onChange={() => onChange({ ...view, adaptiveQuality: !adaptiveQuality })}
+                />
+                <span>操作中の動的品質調整</span>
+              </label>
             </div>
           </div>
 

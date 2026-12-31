@@ -513,9 +513,10 @@ describe('export 欄（カメラ・表示範囲の変数バインディング）
     expect(p.results.get('1')).toMatchObject({ status: 'plot', message: '空間曲線 × 30', visual: 'curve3d' });
     expect(p.plots[0].kind).toBe('parametric-batch');
     const { scene } = buildScene(p, { range: 5, t: 0, curveSteps: 40 });
-    expect(scene.lines.length).toBe(30);
-    expect(scene.lines[0].colors).toBeDefined();
-    expect(scene.lines[29].colors).toBeDefined();
+    expect(scene.lines.length).toBe(1);
+    expect(scene.lines[0].segments?.length).toBe(30);
+    expect(scene.lines[0].segments?.[0].colors).toBeDefined();
+    expect(scene.lines[0].segments?.[29].colors).toBeDefined();
   });
 
   it('styleColors が定数色・4 成分色・座標/変数依存色を正しく分類する（非表示行も含む）', () => {
@@ -580,5 +581,42 @@ describe('export 欄（カメラ・表示範囲の変数バインディング）
     );
     expect(pVal.results.get('0')).toMatchObject({ status: 'value' });
     expect(pVal.plots).toEqual([]);
+  });
+
+  it('3D の点形状・線種・合成モード・品質設定が正しく引き継がれる', () => {
+    const v = sanitizeView3D({ cullBack: true, rayQuality: 1.5, surfaceRes: 200, adaptiveQuality: false });
+    expect(v.cullBack).toBe(true);
+    expect(v.rayQuality).toBe(1.5);
+    expect(v.surfaceRes).toBe(200);
+    expect(v.adaptiveQuality).toBe(false);
+    const vClamp = sanitizeView3D({ rayQuality: 99, surfaceRes: 9999 });
+    expect(vClamp.rayQuality).toBe(2);
+    expect(vClamp.surfaceRes).toBe(320);
+
+    const p = buildProgram(
+      [
+        {
+          name: 'main',
+          rows: [
+            { id: 'pt', latex: '\\left(1,2,3\\right)', color: '#e65050', style: { pointShape: 'cross', blend: 'add' } },
+            {
+              id: 'ln',
+              latex: '\\left(\\cos s,\\sin s,0\\right)\\operatorname{for}0\\le s\\le 2\\pi',
+              color: '#399ee6',
+              style: { dash: 'dashed', blend: 'screen' },
+            },
+            { id: 'sf', latex: 'z=x+y', color: '#2e9e7c', style: { blend: 'multiply' } },
+          ],
+        },
+      ],
+      'main',
+      { space: true },
+    );
+    const { scene } = buildScene(p, { range: 5, t: 0, resolution: 16, curveSteps: 20 });
+    expect(scene.points[0].shape).toBe('cross');
+    expect(scene.points[0].blend).toBe('add');
+    expect(scene.lines[0].dash).toBe('dashed');
+    expect(scene.lines[0].blend).toBe('screen');
+    expect(scene.surfaces[0].blend).toBe('multiply');
   });
 });

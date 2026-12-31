@@ -164,6 +164,10 @@ export interface TabView3D {
   showGrid?: boolean;
   ao?: boolean;
   shadows?: boolean;
+  cullBack?: boolean;
+  rayQuality?: number;
+  surfaceRes?: number;
+  adaptiveQuality?: boolean;
 }
 
 export type ExportTarget =

@@ -24,6 +24,14 @@ export interface View3D {
   // 陰関数・立体の環境遮蔽 (AO) とソフトシャドウ
   ao?: boolean;
   shadows?: boolean;
+  // 陽関数・媒介変数曲面の背面カリング（既定 false = 両面描画）
+  cullBack?: boolean;
+  // 陰関数・ボリュームのレイマーチングステップ倍率（既定 1）
+  rayQuality?: number;
+  // 陽関数曲面の格子分割数（既定 120）
+  surfaceRes?: number;
+  // ドラッグ・ズーム中に品質を一時的に落とすか（既定 true）
+  adaptiveQuality?: boolean;
 }
 
 // export 欄で数式から上書きされるカメラ・環境パラメータ（数学座標・ラジアン・RGB 0..1）
@@ -48,6 +56,10 @@ export const DEFAULT_VIEW_3D: View3D = {
   showGrid: true,
   ao: true,
   shadows: false,
+  cullBack: false,
+  rayQuality: 1,
+  surfaceRes: 120,
+  adaptiveQuality: true,
 };
 
 // カメラの距離（シーンの座標）と、短い方の辺の視野角。箱（対角の半分 √3）がどの向きでも収まる大きさ
@@ -80,6 +92,10 @@ export function sanitizeView3D(raw: unknown): View3D {
     showGrid: v.showGrid !== false,
     ao: v.ao !== false,
     shadows: Boolean(v.shadows),
+    cullBack: Boolean(v.cullBack),
+    rayQuality: ok(v.rayQuality) ? Math.min(2, Math.max(0.25, v.rayQuality)) : DEFAULT_VIEW_3D.rayQuality,
+    surfaceRes: ok(v.surfaceRes) ? Math.round(Math.min(320, Math.max(24, v.surfaceRes))) : DEFAULT_VIEW_3D.surfaceRes,
+    adaptiveQuality: v.adaptiveQuality !== false,
   };
 }
 
@@ -299,41 +315,56 @@ export function surfaceMesh(
         positions[k] = u;
         positions[k + 1] = v;
         positions[k + 2] = w;
-        const nv = normalize([-du, -dv, 1]);
-        normals[k] = nv[0];
-        normals[k + 1] = nv[1];
-        normals[k + 2] = nv[2];
+        const len = Math.hypot(-du, -dv, 1) || 1;
+        normals[k] = -du / len;
+        normals[k + 1] = -dv / len;
+        normals[k + 2] = 1 / len;
       } else if (axis === 'x') {
         positions[k] = w;
         positions[k + 1] = u;
         positions[k + 2] = v;
-        const nv = normalize([1, -du, -dv]);
-        normals[k] = nv[0];
-        normals[k + 1] = nv[1];
-        normals[k + 2] = nv[2];
+        const len = Math.hypot(1, -du, -dv) || 1;
+        normals[k] = 1 / len;
+        normals[k + 1] = -du / len;
+        normals[k + 2] = -dv / len;
       } else {
         positions[k] = u;
         positions[k + 1] = w;
         positions[k + 2] = v;
-        const nv = normalize([-du, 1, -dv]);
-        normals[k] = nv[0];
-        normals[k + 1] = nv[1];
-        normals[k + 2] = nv[2];
+        const len = Math.hypot(-du, 1, -dv) || 1;
+        normals[k] = -du / len;
+        normals[k + 1] = 1 / len;
+        normals[k + 2] = -dv / len;
       }
     }
   }
-  const idx: number[] = [];
+  const indices = new Uint32Array(n * n * 6);
+  let ptr = 0;
   for (let j = 0; j < n; j++) {
     for (let i = 0; i < n; i++) {
       const a = j * m + i;
       const b = a + 1;
       const c = a + m;
       const d = c + 1;
-      if ([a, b, c, d].some((q) => Number.isNaN(val[q]))) continue;
-      idx.push(a, b, d, a, d, c);
+      if (Number.isNaN(val[a]) || Number.isNaN(val[b]) || Number.isNaN(val[c]) || Number.isNaN(val[d])) continue;
+      if (axis === 'y') {
+        indices[ptr++] = a;
+        indices[ptr++] = d;
+        indices[ptr++] = b;
+        indices[ptr++] = a;
+        indices[ptr++] = c;
+        indices[ptr++] = d;
+      } else {
+        indices[ptr++] = a;
+        indices[ptr++] = b;
+        indices[ptr++] = d;
+        indices[ptr++] = a;
+        indices[ptr++] = d;
+        indices[ptr++] = c;
+      }
     }
   }
-  return { positions, normals, indices: new Uint32Array(idx) };
+  return { positions, normals, indices: indices.subarray(0, ptr) };
 }
 
 // 2 変数の媒介変数曲面 (u, v) -> (x, y, z) を nu × nv の格子でメッシュにする
@@ -411,7 +442,8 @@ export function parametricSurfaceMesh(
     }
   }
 
-  const indices: number[] = [];
+  const indices = new Uint32Array(nu * nv * 6);
+  let ptr = 0;
   for (let i = 0; i < nu; i++) {
     for (let j = 0; j < nv; j++) {
       const a = i * mv + j;
@@ -419,11 +451,16 @@ export function parametricSurfaceMesh(
       const c = i * mv + (j + 1);
       const d = (i + 1) * mv + (j + 1);
       if (valid[a] && valid[b] && valid[c] && valid[d]) {
-        indices.push(a, b, d, a, d, c);
+        indices[ptr++] = a;
+        indices[ptr++] = b;
+        indices[ptr++] = d;
+        indices[ptr++] = a;
+        indices[ptr++] = d;
+        indices[ptr++] = c;
       }
     }
   }
-  return { positions, normals, indices: new Uint32Array(indices) };
+  return { positions, normals, indices: indices.subarray(0, ptr) };
 }
 
 function slope(prev: number, cur: number, next: number, h: number): number {

@@ -3,8 +3,9 @@
 
 import { useEffect, useRef, useState, type RefObject } from 'react';
 import type { Program } from '../engine/program';
+import { prepareTextures } from '../engine/renderer';
 import type { SamplerBuffer } from '../engine/samplers';
-import type { SnapshotFn } from '../renderProtocol';
+import type { ProgramSource, SnapshotFn } from '../renderProtocol';
 import {
   cameraBasis,
   clampPitch,
@@ -22,9 +23,11 @@ import {
 } from './geometry';
 import { type RGB, type Scene, SpaceRenderer, type Theme } from './renderer3d';
 import { buildScene, evalCameraOverride } from './scene';
+import type { SurfaceWorkerReply, SurfaceWorkerRequest } from './surface.worker';
 
 interface Props {
   program: Program;
+  source?: ProgramSource;
   t: number;
   view: View3D;
   dark: boolean;
@@ -42,7 +45,26 @@ interface Props {
 const LIGHT: Theme & { text: string } = { background: rgb('#fcfcfc'), frame: rgb('#6b6e73'), text: '#5c6166' };
 const DARK: Theme & { text: string } = { background: rgb('#242936'), frame: rgb('#8a9199'), text: '#cccac2' };
 
-export function SpaceCanvas({ program, t, view, dark, onViewChange, onErrors, snapshotRef, onSize, onDrawMs }: Props) {
+function sameCamView(a: View3D, b: View3D): boolean {
+  const ta = a.target ?? [0, 0, 0];
+  const tb = b.target ?? [0, 0, 0];
+  return (
+    Math.abs(a.yaw - b.yaw) < 1e-4 &&
+    Math.abs(a.pitch - b.pitch) < 1e-4 &&
+    Math.abs(a.range - b.range) < 1e-6 &&
+    Math.abs((a.fov ?? DEFAULT_FOV) - (b.fov ?? DEFAULT_FOV)) < 1e-4 &&
+    Math.abs(ta[0] - tb[0]) < 1e-5 &&
+    Math.abs(ta[1] - tb[1]) < 1e-5 &&
+    Math.abs(ta[2] - tb[2]) < 1e-5 &&
+    Boolean(a.ortho) === Boolean(b.ortho)
+  );
+}
+
+function cloneCamView(v: View3D): View3D {
+  return { ...v, target: v.target ? [v.target[0], v.target[1], v.target[2]] : [0, 0, 0] };
+}
+
+export function SpaceCanvas({ program, source, t, view, dark, onViewChange, onErrors, snapshotRef, onSize, onDrawMs }: Props) {
   const glRef = useRef<HTMLCanvasElement>(null);
   const labelRef = useRef<HTMLCanvasElement>(null);
   const renderer = useRef<SpaceRenderer | null>(null);
@@ -66,6 +88,125 @@ export function SpaceCanvas({ program, t, view, dark, onViewChange, onErrors, sn
   const programRef = useRef(program);
   programRef.current = program;
   const effRange = override?.range ?? view.range;
+  const darkRef = useRef(dark);
+  darkRef.current = dark;
+  const adaptive = view.adaptiveQuality !== false;
+  const baseRayQuality = view.rayQuality ?? 1;
+  const baseSurfRes = view.surfaceRes ?? (view.clip === false ? 200 : 120);
+  const [interacting, setInteracting] = useState(false);
+  const interactingRef = useRef(false);
+  const interactTimerRef = useRef<number | null>(null);
+  const activeStepScale = interacting && adaptive ? Math.min(baseRayQuality, 0.45) : baseRayQuality;
+  const activeSurfRes = interacting && adaptive ? Math.min(baseSurfRes, 52) : baseSurfRes;
+  const activeStepScaleRef = useRef(activeStepScale);
+  activeStepScaleRef.current = activeStepScale;
+
+  // カメラ操作の「元に戻す / やり直す」履歴
+  const camPastRef = useRef<View3D[]>([]);
+  const camFutureRef = useRef<View3D[]>([]);
+  const camStartRef = useRef<View3D | null>(null);
+  const camApplyingRef = useRef(false);
+  const [camHistVer, setCamHistVer] = useState(0);
+  const canCamUndo = camPastRef.current.length > 0;
+  const canCamRedo = camFutureRef.current.length > 0;
+
+  const pushCamHistory = (prev: View3D, next: View3D) => {
+    if (camApplyingRef.current || sameCamView(prev, next)) return;
+    const past = camPastRef.current;
+    if (past.length === 0 || !sameCamView(past[past.length - 1], prev)) {
+      past.push(cloneCamView(prev));
+      if (past.length > 60) past.shift();
+      camFutureRef.current = [];
+      setCamHistVer((v) => v + 1);
+    }
+  };
+
+  const undoCam = () => {
+    const prev = camPastRef.current.pop();
+    if (!prev) return;
+    camFutureRef.current.push(cloneCamView(viewRef.current));
+    camApplyingRef.current = true;
+    onViewChange(() => prev);
+    camApplyingRef.current = false;
+    setCamHistVer((v) => v + 1);
+  };
+
+  const redoCam = () => {
+    const next = camFutureRef.current.pop();
+    if (!next) return;
+    camPastRef.current.push(cloneCamView(viewRef.current));
+    camApplyingRef.current = true;
+    onViewChange(() => next);
+    camApplyingRef.current = false;
+    setCamHistVer((v) => v + 1);
+  };
+  void camHistVer;
+
+  const markInteracting = (holdMs = 160) => {
+    if (!interactingRef.current) {
+      interactingRef.current = true;
+      setInteracting(true);
+    }
+    if (interactTimerRef.current !== null) window.clearTimeout(interactTimerRef.current);
+    interactTimerRef.current = window.setTimeout(() => {
+      interactTimerRef.current = null;
+      interactingRef.current = false;
+      setInteracting(false);
+      if (camStartRef.current) {
+        pushCamHistory(camStartRef.current, viewRef.current);
+        camStartRef.current = null;
+      }
+    }, holdMs);
+  };
+
+  // 数式入力にフォーカスがないときの Ctrl+Z / Ctrl+Shift+Z でカメラ移動を戻す / やり直す
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
+      const el = document.activeElement;
+      if (
+        el &&
+        (el.tagName === 'INPUT' ||
+          el.tagName === 'TEXTAREA' ||
+          el.tagName === 'SELECT' ||
+          el.tagName === 'MATH-FIELD' ||
+          (el as HTMLElement).isContentEditable)
+      ) {
+        return;
+      }
+      const key = e.key.toLowerCase();
+      if (key === 'z' && !e.shiftKey && camPastRef.current.length > 0) {
+        e.preventDefault();
+        undoCam();
+      } else if (((key === 'z' && e.shiftKey) || key === 'y') && camFutureRef.current.length > 0) {
+        e.preventDefault();
+        redoCam();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // 陽関数曲面メッシュ再計算用 Web Worker
+  const surfWorkerRef = useRef<Worker | null>(null);
+  const surfReqIdRef = useRef(0);
+  const surfSourceKeyRef = useRef('');
+  const lastSceneRef = useRef<Scene | null>(null);
+  const prevSurfResRef = useRef(baseSurfRes);
+  useEffect(() => {
+    if (typeof Worker === 'undefined') return;
+    try {
+      const w = new Worker(new URL('./surface.worker.ts', import.meta.url), { type: 'module' });
+      surfWorkerRef.current = w;
+      return () => {
+        w.terminate();
+        surfWorkerRef.current = null;
+      };
+    } catch {
+      surfWorkerRef.current = null;
+    }
+  }, []);
 
   useEffect(() => {
     try {
@@ -96,7 +237,7 @@ export function SpaceCanvas({ program, t, view, dark, onViewChange, onErrors, sn
     }
   }, [size]);
 
-  // 書き出し用の 1 枚（PNG / 透過 PNG / 連番 PNG / MP4 / GIF 対応）
+  // 書き出し用の 1 枚（PNG / 透過 PNG / 連番 PNG / MP4 / GIF 対応）。書き出し時は精細品質で描画する
   useEffect(() => {
     if (!snapshotRef) return;
     snapshotRef.current = async ({ w, h, opts }) => {
@@ -108,10 +249,20 @@ export function SpaceCanvas({ program, t, view, dark, onViewChange, onErrors, sn
       try {
         const snapOv = evalCameraOverride(program, snapT);
         const snapRange = snapOv?.range ?? view.range;
-        const { scene } = buildScene(program, { range: snapRange, t: snapT, clip: view.clip });
+        const snapSurfRes = Math.max(view.surfaceRes ?? (view.clip === false ? 200 : 120), 180);
+        const snapStepScale = Math.max(view.rayQuality ?? 1, 1.5);
+        const { scene } = buildScene(program, { range: snapRange, t: snapT, clip: view.clip, resolution: snapSurfRes });
         snapRenderer.setScene(scene);
         const snapTheme = opts.dark ? DARK : LIGHT;
-        snapRenderer.draw(view, snapTheme, !!opts.transparent, snapOv, snapT, collectTextures(program));
+        snapRenderer.draw(
+          view,
+          snapTheme,
+          !!opts.transparent,
+          snapOv,
+          snapT,
+          collectTextures(program, snapT, opts.dark),
+          snapStepScale,
+        );
         const out = document.createElement('canvas');
         out.width = off.width;
         out.height = off.height;
@@ -143,23 +294,34 @@ export function SpaceCanvas({ program, t, view, dark, onViewChange, onErrors, sn
     }
   };
 
-  // program / clip / buildRange 変化時のシーン構築とシェーダーコンパイル。
+  // program / clip / buildRange / surfaceRes 変化時のシーン構築とシェーダーコンパイル。
   // t の変化ではキャンセルしない（再生中に陰関数シェーダーが毎回キャンセルされて固まるのを防ぐ）
   useEffect(() => {
     const r = renderer.current;
     if (!r) return;
     mountedBuildRef.current = true;
     prevTRef.current = tRef.current;
+    const prevRes = prevSurfResRef.current;
+    prevSurfResRef.current = baseSurfRes;
     const commitScene = (scene: Scene, errors: Map<string, string>, builtT: number) => {
       let finalScene = scene;
       let finalErrors = errors;
       if (builtT !== tRef.current && program.animated) {
-        const latest = buildScene(program, { range: effRange, t: tRef.current, clip: view.clip });
+        const latest = buildScene(program, { range: effRange, t: tRef.current, clip: view.clip, resolution: activeSurfRes });
         finalScene = latest.scene;
         finalErrors = latest.errors;
       }
+      lastSceneRef.current = finalScene;
       r.setScene(finalScene);
-      r.draw(viewRef.current, themeRef.current, false, overrideRef.current, tRef.current, collectTextures(programRef.current));
+      r.draw(
+        viewRef.current,
+        themeRef.current,
+        false,
+        overrideRef.current,
+        tRef.current,
+        collectTextures(programRef.current, tRef.current, darkRef.current),
+        activeStepScaleRef.current,
+      );
       if (labelRef.current) drawLabels(labelRef.current, viewRef.current, themeRef.current.text, overrideRef.current);
       applyBuildErrors(finalErrors);
       compilingRef.current = false;
@@ -173,18 +335,16 @@ export function SpaceCanvas({ program, t, view, dark, onViewChange, onErrors, sn
       let raf2: number | undefined;
       compilingRef.current = true;
       setComputing(true);
-      // 2 回の rAF を挟んでブラウザが「計算中…」を実際に画面へ描いてから重いコンパイルを始める
       const raf1 = window.requestAnimationFrame(() => {
         raf2 = window.requestAnimationFrame(() => {
           if (cancelled || renderer.current !== r) return;
           const builtT = tRef.current;
-          const { scene, errors } = buildScene(program, { range: effRange, t: builtT, clip: view.clip });
+          const { scene, errors } = buildScene(program, { range: effRange, t: builtT, clip: view.clip, resolution: activeSurfRes });
           const step = () => {
             if (cancelled || renderer.current !== r) return;
             if (r.compileNextPendingShader(scene)) {
               timer = window.setTimeout(step, 0);
             } else {
-              // 最後の描画（ドライバの遅延コンパイル含む）も少し譲って「計算中…」を維持する
               timer = window.setTimeout(() => {
                 if (cancelled || renderer.current !== r) return;
                 commitScene(scene, errors, builtT);
@@ -203,12 +363,76 @@ export function SpaceCanvas({ program, t, view, dark, onViewChange, onErrors, sn
       };
     }
     compilingRef.current = false;
-    const { scene, errors } = buildScene(program, { range: effRange, t: tRef.current, clip: view.clip });
+    const worker = surfWorkerRef.current;
+    const resIncreased = baseSurfRes !== prevRes;
+    // 高解像度の陽関数曲面が Worker で計算可能なときはメインスレッドをブロックせずに更新する
+    if (worker && source && hasDomainSurface && (baseSurfRes >= 100 || resIncreased) && !interactingRef.current) {
+      const quickRes = Math.min(activeSurfRes, 48);
+      const builtT = tRef.current;
+      const { scene, errors } = buildScene(program, { range: effRange, t: builtT, clip: view.clip, resolution: quickRes });
+      lastSceneRef.current = scene;
+      r.setScene(scene);
+      applyBuildErrors(errors);
+      setComputing(false);
+
+      const reqId = ++surfReqIdRef.current;
+      const sourceKey = `${source.active}:${source.files.length}:${source.files.map((f) => f.rows.map((row) => row.latex + (row.hidden ? 'h' : '')).join('|')).join(';')}`;
+      const needSource = sourceKey !== surfSourceKeyRef.current;
+      if (needSource) surfSourceKeyRef.current = sourceKey;
+      const onMsg = (ev: MessageEvent<SurfaceWorkerReply>) => {
+        const rep = ev.data;
+        if (rep.id !== reqId || !lastSceneRef.current || renderer.current !== r) return;
+        worker.removeEventListener('message', onMsg);
+        const s = lastSceneRef.current;
+        const surfPlots = programRef.current.plots.filter((p) => p.kind === 'surface');
+        let surfIdx = 0;
+        for (let i = 0; i < s.surfaces.length && surfIdx < rep.meshes.length; i++) {
+          if (s.surfaces[i].zoomInvariant) continue;
+          const plot = surfPlots[surfIdx];
+          const resMesh = rep.meshes[surfIdx];
+          if (plot && resMesh && plot.rowId === resMesh.rowId) {
+            s.surfaces[i] = {
+              ...s.surfaces[i],
+              mesh: { positions: resMesh.positions, normals: resMesh.normals, indices: resMesh.indices },
+            };
+          }
+          surfIdx++;
+        }
+        r.setScene(s);
+        r.draw(
+          viewRef.current,
+          themeRef.current,
+          false,
+          overrideRef.current,
+          tRef.current,
+          collectTextures(programRef.current, tRef.current, darkRef.current),
+          activeStepScaleRef.current,
+        );
+        if (rep.errors.length > 0) applyBuildErrors(new Map(rep.errors));
+      };
+      worker.addEventListener('message', onMsg);
+      const req: SurfaceWorkerRequest = {
+        id: reqId,
+        sourceKey,
+        ...(needSource ? { source } : {}),
+        range: effRange,
+        t: builtT,
+        clip: view.clip !== false,
+        resolution: activeSurfRes,
+      };
+      worker.postMessage(req);
+      return () => {
+        worker.removeEventListener('message', onMsg);
+      };
+    }
+
+    const { scene, errors } = buildScene(program, { range: effRange, t: tRef.current, clip: view.clip, resolution: activeSurfRes });
+    lastSceneRef.current = scene;
     r.setScene(scene);
     applyBuildErrors(errors);
     setComputing(false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [program, view.clip, buildRange]);
+  }, [program, source, view.clip, buildRange, activeSurfRes]);
 
   // 再生・シークで t だけが変わったときの図形更新（シェーダーコンパイル中は割り込まない）
   useEffect(() => {
@@ -216,7 +440,8 @@ export function SpaceCanvas({ program, t, view, dark, onViewChange, onErrors, sn
     prevTRef.current = t;
     const r = renderer.current;
     if (!r || compilingRef.current) return;
-    const { scene, errors } = buildScene(program, { range: effRange, t, clip: view.clip });
+    const { scene, errors } = buildScene(program, { range: effRange, t, clip: view.clip, resolution: activeSurfRes });
+    lastSceneRef.current = scene;
     r.setScene(scene);
     applyBuildErrors(errors);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -231,7 +456,7 @@ export function SpaceCanvas({ program, t, view, dark, onViewChange, onErrors, sn
     const r = renderer.current;
     if (!r) return;
     const t0 = performance.now();
-    r.draw(view, theme, false, override, t, collectTextures(program));
+    r.draw(view, theme, false, override, t, collectTextures(program, t, dark), activeStepScale);
     drawLabels(labelRef.current!, view, theme.text, override);
     const now = performance.now();
     if (now - lastDrawMsAt.current >= 500) {
@@ -239,7 +464,7 @@ export function SpaceCanvas({ program, t, view, dark, onViewChange, onErrors, sn
       onDrawMsRef.current?.(now - t0);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [program, view, theme, ovKey, t, size]);
+  }, [program, view, theme, ovKey, t, size, activeStepScale]);
 
   const orbitBy = (dx: number, dy: number, speed = 0.008) => {
     const ov = overrideRef.current;
@@ -285,7 +510,9 @@ export function SpaceCanvas({ program, t, view, dark, onViewChange, onErrors, sn
   };
 
   const onPointerDown = (e: React.PointerEvent) => {
+    if (e.button === 1) e.preventDefault();
     (e.target as Element).setPointerCapture(e.pointerId);
+    if (!camStartRef.current) camStartRef.current = cloneCamView(viewRef.current);
     pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
     if (pointers.current.size === 2) {
       const [a, b] = Array.from(pointers.current.values());
@@ -296,7 +523,9 @@ export function SpaceCanvas({ program, t, view, dark, onViewChange, onErrors, sn
       };
       drag.current = null;
     } else if (pointers.current.size === 1) {
-      drag.current = { x: e.clientX, y: e.clientY, pan: e.shiftKey || e.button === 2 };
+      // Blender 風の中ボタン回転 / Shift+中ボタンパン（左ドラッグ・右ドラッグパンも維持）
+      const pan = e.button === 2 || (e.shiftKey && (e.button === 0 || e.button === 1));
+      drag.current = { x: e.clientX, y: e.clientY, pan };
       pinch.current = null;
     }
   };
@@ -306,6 +535,7 @@ export function SpaceCanvas({ program, t, view, dark, onViewChange, onErrors, sn
     pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
 
     if (pointers.current.size >= 2 && pinch.current) {
+      markInteracting();
       const [a, b] = Array.from(pointers.current.values());
       const dist = Math.hypot(b.x - a.x, b.y - a.y);
       const mx = (a.x + b.x) / 2;
@@ -334,6 +564,8 @@ export function SpaceCanvas({ program, t, view, dark, onViewChange, onErrors, sn
     if (!drag.current) return;
     const dx = e.clientX - drag.current.x;
     const dy = e.clientY - drag.current.y;
+    if (dx === 0 && dy === 0) return;
+    markInteracting();
     const pan = drag.current.pan;
     drag.current = { x: e.clientX, y: e.clientY, pan };
     if (pan) panBy(dx, dy);
@@ -349,15 +581,22 @@ export function SpaceCanvas({ program, t, view, dark, onViewChange, onErrors, sn
     } else if (pointers.current.size === 0) {
       drag.current = null;
       pinch.current = null;
+      if (camStartRef.current) {
+        pushCamHistory(camStartRef.current, viewRef.current);
+        camStartRef.current = null;
+      }
     }
   };
 
-  // ホイールで拡大・縮小（Alt+ホイール、またはカメラ位置が固定で画角が自由なときは透視投影で画角を変える）
+  // ホイールで拡大・縮小（トラックパッドのピンチ ctrlKey 付き wheel も滑らかに対応）
   useEffect(() => {
     const el = labelRef.current!;
     const onWheel = (e: WheelEvent) => {
       e.preventDefault();
-      const k = Math.exp(e.deltaY * 0.0015);
+      if (!camStartRef.current) camStartRef.current = cloneCamView(viewRef.current);
+      markInteracting(200);
+      const speed = e.ctrlKey ? 0.008 : 0.0015;
+      const k = Math.exp(e.deltaY * speed);
       const ov = overrideRef.current;
       if ((e.altKey || ov?.eye) && ov?.fov === undefined) {
         onViewChange((v) =>
@@ -371,6 +610,7 @@ export function SpaceCanvas({ program, t, view, dark, onViewChange, onErrors, sn
     };
     el.addEventListener('wheel', onWheel, { passive: false });
     return () => el.removeEventListener('wheel', onWheel);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [onViewChange]);
 
   return (
@@ -383,14 +623,41 @@ export function SpaceCanvas({ program, t, view, dark, onViewChange, onErrors, sn
         onPointerMove={onPointerMove}
         onPointerUp={onPointerUp}
         onPointerCancel={onPointerUp}
+        onAuxClick={(e) => {
+          if (e.button === 1) e.preventDefault();
+        }}
         onContextMenu={(e) => e.preventDefault()}
       />
       <ViewGizmo
         view={view}
         override={override}
-        onOrbit={(dx, dy) => orbitBy(dx, dy, 0.012)}
-        onSnap={(yaw, pitch) => onViewChange((v) => ({ ...v, yaw, pitch }))}
+        onOrbit={(dx, dy) => {
+          if (!camStartRef.current) camStartRef.current = cloneCamView(viewRef.current);
+          markInteracting();
+          orbitBy(dx, dy, 0.012);
+        }}
+        onSnapStart={(yaw, pitch) => {
+          pushCamHistory(viewRef.current, { ...viewRef.current, yaw, pitch });
+        }}
+        onSnap={(yaw, pitch) => {
+          markInteracting(120);
+          onViewChange((v) => ({ ...v, yaw, pitch }));
+        }}
+        onDragEnd={() => {
+          if (camStartRef.current) {
+            pushCamHistory(camStartRef.current, viewRef.current);
+            camStartRef.current = null;
+          }
+        }}
       />
+      <div className="cam-history" role="group" aria-label="カメラ履歴">
+        <button type="button" onClick={undoCam} disabled={!canCamUndo} title="視点を戻す (Ctrl+Z)" aria-label="視点を戻す">
+          ↶
+        </button>
+        <button type="button" onClick={redoCam} disabled={!canCamRedo} title="視点をやり直す (Ctrl+Shift+Z)" aria-label="視点をやり直す">
+          ↷
+        </button>
+      </div>
       {computing && <div className="graph-busy">計算中…</div>}
       {failure && <div className="space-failure">{failure}</div>}
     </div>
@@ -464,20 +731,29 @@ function angleDiff(a: number, b: number): number {
   return Math.abs(d);
 }
 
-// Blender 風の 3D 軸ギズモ（ドラッグで回転、各軸の丸をクリックでその向きへスナップ）
+// Blender 風の 3D 軸ギズモ（ドラッグで回転、各軸の丸をクリックで滑らかに補間スナップ）
 function ViewGizmo({
   view,
   override,
   onOrbit,
+  onSnapStart,
   onSnap,
+  onDragEnd,
 }: {
   view: View3D;
   override?: CameraOverride;
   onOrbit: (dx: number, dy: number) => void;
+  onSnapStart?: (yaw: number, pitch: number) => void;
   onSnap: (yaw: number, pitch: number) => void;
+  onDragEnd?: () => void;
 }) {
   const dragRef = useRef<{ x: number; y: number; startX: number; startY: number; axis: GizmoAxis | null; moved: boolean } | null>(null);
+  const animRef = useRef<number | null>(null);
   const [hoverId, setHoverId] = useState<string | null>(null);
+
+  useEffect(() => () => {
+    if (animRef.current !== null) cancelAnimationFrame(animRef.current);
+  }, []);
 
   const eye = eyeOf(view, override);
   const tgt = targetOf(view, override);
@@ -497,20 +773,46 @@ function ViewGizmo({
     return { axis, sx, sy, depth };
   }).sort((a, b) => a.depth - b.depth);
 
+  const animateSnap = (targetYaw: number, targetPitch: number) => {
+    if (animRef.current !== null) cancelAnimationFrame(animRef.current);
+    onSnapStart?.(targetYaw, targetPitch);
+    const startYaw = view.yaw;
+    const startPitch = view.pitch;
+    // 最短経路で yaw を補間する
+    let dYaw = (targetYaw - startYaw) % (Math.PI * 2);
+    if (dYaw > Math.PI) dYaw -= Math.PI * 2;
+    if (dYaw < -Math.PI) dYaw += Math.PI * 2;
+    const dPitch = targetPitch - startPitch;
+    const duration = 220;
+    const t0 = performance.now();
+    const step = (now: number) => {
+      const p = Math.min(1, (now - t0) / duration);
+      const ease = 1 - (1 - p) ** 3;
+      onSnap(startYaw + dYaw * ease, startPitch + dPitch * ease);
+      if (p < 1) animRef.current = requestAnimationFrame(step);
+      else animRef.current = null;
+    };
+    animRef.current = requestAnimationFrame(step);
+  };
+
   const snapToAxis = (axis: GizmoAxis) => {
     const isPole = Math.abs(axis.pitch) > Math.PI / 2 - 0.01;
     const alreadyHere = isPole
       ? Math.abs(view.pitch - axis.pitch) < 0.04
       : Math.abs(view.pitch - axis.pitch) < 0.04 && angleDiff(view.yaw, axis.yaw) < 0.04;
     if (alreadyHere) {
-      onSnap(axis.oppYaw, axis.oppPitch);
+      animateSnap(axis.oppYaw, axis.oppPitch);
     } else {
-      onSnap(axis.yaw, axis.pitch);
+      animateSnap(axis.yaw, axis.pitch);
     }
   };
 
   const onPointerDown = (e: React.PointerEvent, axis: GizmoAxis | null) => {
     e.stopPropagation();
+    if (animRef.current !== null) {
+      cancelAnimationFrame(animRef.current);
+      animRef.current = null;
+    }
     (e.currentTarget as Element).setPointerCapture(e.pointerId);
     dragRef.current = { x: e.clientX, y: e.clientY, startX: e.clientX, startY: e.clientY, axis, moved: false };
   };
@@ -534,6 +836,7 @@ function ViewGizmo({
     if (!d) return;
     e.stopPropagation();
     if (!d.moved && d.axis) snapToAxis(d.axis);
+    else if (d.moved) onDragEnd?.();
   };
 
   return (
@@ -614,13 +917,9 @@ function ViewGizmo({
   );
 }
 
-function collectTextures(program: Program): Map<string, SamplerBuffer> | undefined {
-  if (program.externalSamplers.size === 0) return undefined;
-  const map = new Map<string, SamplerBuffer>();
-  for (const [id, s] of program.externalSamplers) {
-    const buf = s.getBuffer();
-    if (buf) map.set(id, buf);
-  }
+function collectTextures(program: Program, t: number, dark: boolean): Map<string, SamplerBuffer> | undefined {
+  if (program.tabDeps.length === 0 && program.externalSamplers.size === 0) return undefined;
+  const map = prepareTextures(program, { step: 1, dark, mode: 'gpu', dpr: 1, t });
   return map.size > 0 ? map : undefined;
 }
 

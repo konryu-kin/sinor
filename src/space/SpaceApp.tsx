@@ -3,6 +3,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ExpressionList, type RowKind } from '../components/ExpressionList';
+import { SpaceSettings } from '../components/MetaPanel';
 import { MobileSheetBar, useMobileSheet } from '../components/MobileSheet';
 import { PlayBar } from '../components/PlayBar';
 import { Splitter } from '../components/Splitter';
@@ -75,18 +76,18 @@ export function SpaceApp() {
 
   // 標準ライブラリ（lerp など）は 2次元の sinor と同じものを使う
   const prelude = useMemo(() => PRELUDE_ROWS(), []);
-  const program = useMemo(
-    () =>
-      buildProgram(
-        [
-          { name: PRELUDE, rows: prelude },
-          { name: 'main', rows },
-        ],
-        'main',
-        { space: true },
-      ),
+  const source = useMemo(
+    () => ({
+      files: [
+        { name: PRELUDE, rows: prelude },
+        { name: 'main', rows },
+      ],
+      active: 'main',
+      options: { space: true },
+    }),
     [prelude, rows],
   );
+  const program = useMemo(() => buildProgram(source.files, source.active, source.options), [source]);
   const programRef = useRef(program);
   programRef.current = program;
 
@@ -233,11 +234,16 @@ export function SpaceApp() {
       <div ref={appRef} className="app" style={{ '--left': `${left * 100}%` } as React.CSSProperties}>
         <section className="left">
           <div className="graph-area">
-            <SpaceCanvas program={program} t={t} view={view} dark={dark} onViewChange={onViewChange} onErrors={onErrors} />
+            <SpaceCanvas program={program} source={source} t={t} view={view} dark={dark} onViewChange={onViewChange} onErrors={onErrors} />
             <div className="graph-tools">
-              <button onClick={() => setView(DEFAULT_VIEW_3D)} title="向きと表示範囲を最初の状態に戻す">
-                ⟲ 視点を戻す
-              </button>
+              <div className="graph-tools-left">
+                <button onClick={() => setView(DEFAULT_VIEW_3D)} title="向きと表示範囲を最初の状態に戻す">
+                  ⟲ 視点を戻す
+                </button>
+              </div>
+              <div className="graph-tools-right">
+                <SpaceSettings view={view} onChange={setView} />
+              </div>
             </div>
           </div>
           {!mobileSheet.isMobile && playBarEl}

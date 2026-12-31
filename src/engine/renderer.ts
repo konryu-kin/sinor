@@ -708,7 +708,7 @@ const DEP_PIXEL_W = 1024;
 const DEP_PIXEL_H = 768;
 
 // 別タブの出力インポートを描画して SamplerBuffer を更新し、全外部サンプラーのテクスチャ Map を返す
-function prepareTextures(
+export function prepareTextures(
   program: Program,
   opts: RenderOptions,
 ): Map<string, SamplerBuffer> {
@@ -717,7 +717,9 @@ function prepareTextures(
     const dw = DEP_PIXEL_W;
     const dh = DEP_PIXEL_H;
     const v2 = dep.view ?? DEFAULT_VIEW;
-    const v3Key = dep.view3d ? `${dep.view3d.yaw},${dep.view3d.pitch},${dep.view3d.range}` : 'def';
+    const v3Key = dep.view3d
+      ? `${dep.view3d.yaw},${dep.view3d.pitch},${dep.view3d.range},${dep.view3d.target?.join(',') ?? ''},${dep.view3d.fov ?? ''},${dep.view3d.ortho ? 1 : 0},${dep.view3d.clip !== false ? 1 : 0},${dep.view3d.ao !== false ? 1 : 0},${dep.view3d.shadows ? 1 : 0},${dep.view3d.cullBack ? 1 : 0}`
+      : 'def';
     const key =
       dep.dim === '3d'
         ? `3d|${dw}x${dh}|${v3Key}|${opts.dark ? 1 : 0}|${dep.program.animated ? opts.t : 0}`

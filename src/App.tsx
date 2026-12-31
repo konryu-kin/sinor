@@ -1293,6 +1293,7 @@ export function App() {
         {activeFile.dim === '3d' ? (
           <SpaceCanvas
             program={program}
+            source={source}
             t={t}
             view={view3d}
             dark={dark}
