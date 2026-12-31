@@ -13,7 +13,7 @@ import { buildProgram, folderOf, PRELUDE, type Row } from '../engine/program';
 import type { RowStyle } from '../engine/style';
 import { DEFAULT_T_END, DEFAULT_T_MAX, newId, PALETTE, parseRows, PRELUDE_ROWS, type TimeEndMode } from '../project';
 import { usePrefersDark } from '../usePrefersDark';
-import { DEFAULT_VIEW_3D, sanitizeView3D, type View3D } from './geometry';
+import { DEFAULT_VIEW_3D, resetView3DPose, sanitizeView3D, type View3D } from './geometry';
 import { SpaceCanvas } from './SpaceCanvas';
 
 const STORAGE_KEY = 'sinor3d:project';
@@ -237,7 +237,7 @@ export function SpaceApp() {
             <SpaceCanvas program={program} source={source} t={t} view={view} dark={dark} onViewChange={onViewChange} onErrors={onErrors} />
             <div className="graph-tools">
               <div className="graph-tools-left">
-                <button onClick={() => setView(DEFAULT_VIEW_3D)} title="向きと表示範囲を最初の状態に戻す">
+                <button onClick={() => setView(resetView3DPose)} title="向き・注視点・表示範囲を最初の状態に戻す">
                   ⟲ 視点を戻す
                 </button>
               </div>

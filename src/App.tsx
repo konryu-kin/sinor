@@ -13,7 +13,7 @@ import { StatusBar } from './components/StatusBar';
 import { Splitter } from './components/Splitter';
 import { Timelapse } from './components/Timelapse';
 import { ToneEngine } from './engine/audio';
-import { DEFAULT_VIEW_3D, type View3D } from './space/geometry';
+import { DEFAULT_VIEW_3D, resetView3DPose, type View3D } from './space/geometry';
 import { SpaceCanvas } from './space/SpaceCanvas';
 import { evalCameraOverride } from './space/scene';
 import { clock, DEFAULT_MAX_DEPTH } from './engine/compiler';
@@ -1336,7 +1336,7 @@ export function App() {
               >
                 {layout.graphOnly ? '⤡ 戻す' : '⤢ 最大化'}
               </button>
-              <button onClick={() => (activeFile.dim === '3d' ? setView3d(DEFAULT_VIEW_3D) : setView(DEFAULT_VIEW))} title="表示範囲を初期状態に戻す">
+              <button onClick={() => (activeFile.dim === '3d' ? setView3d(resetView3DPose) : setView(DEFAULT_VIEW))} title="向き・注視点・表示範囲を初期状態に戻す">
                 ⟲ 原点に戻す
               </button>
             </div>

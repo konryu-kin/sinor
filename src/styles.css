@@ -3233,6 +3233,11 @@ body.resizing-y * {
   color: var(--strong);
 }
 
+.tab-dim.is-static {
+  cursor: inherit;
+  pointer-events: none;
+}
+
 .space-canvas {
   position: absolute;
   inset: 0;

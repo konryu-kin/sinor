@@ -4,6 +4,7 @@ import { buildProgram, evalPlotStyle, parseExportVarName, rgbTupleToHex, type Ex
 import { parseProject } from '../project';
 import {
   DEFAULT_FOV,
+  DEFAULT_VIEW_3D,
   curvePolylines,
   eyeOf,
   invert4,
@@ -12,6 +13,7 @@ import {
   multiply,
   parametricSurfaceMesh,
   project,
+  resetView3DPose,
   sanitizeView3D,
   surfaceMesh,
   tickStep,
@@ -648,5 +650,46 @@ describe('export 欄（カメラ・表示範囲の変数バインディング）
     expect(scene.lines[0].dash).toBe('dashed');
     expect(scene.lines[0].blend).toBe('screen');
     expect(scene.surfaces[0].blend).toBe('multiply');
+  });
+
+  it('resetView3DPose は表示・品質・背景色・投影・画角を維持して向き・注視点・範囲だけ戻す', () => {
+    const custom = {
+      ...DEFAULT_VIEW_3D,
+      yaw: 1.2,
+      pitch: -0.3,
+      range: 12,
+      target: [1, 2, 3] as [number, number, number],
+      fov: 0.9,
+      ortho: true,
+      clip: false,
+      showBox: false,
+      showAxes: false,
+      showGrid: false,
+      ao: false,
+      shadows: true,
+      cullBack: true,
+      rayQuality: 1.5,
+      surfaceRes: 200,
+      adaptiveQuality: false,
+      bgMode: 'dark' as const,
+    };
+    const next = resetView3DPose(custom);
+    expect(next.yaw).toBe(DEFAULT_VIEW_3D.yaw);
+    expect(next.pitch).toBe(DEFAULT_VIEW_3D.pitch);
+    expect(next.range).toBe(DEFAULT_VIEW_3D.range);
+    expect(next.target).toEqual([0, 0, 0]);
+    expect(next.fov).toBe(0.9);
+    expect(next.ortho).toBe(true);
+    expect(next.clip).toBe(false);
+    expect(next.showBox).toBe(false);
+    expect(next.showAxes).toBe(false);
+    expect(next.showGrid).toBe(false);
+    expect(next.ao).toBe(false);
+    expect(next.shadows).toBe(true);
+    expect(next.cullBack).toBe(true);
+    expect(next.rayQuality).toBe(1.5);
+    expect(next.surfaceRes).toBe(200);
+    expect(next.adaptiveQuality).toBe(false);
+    expect(next.bgMode).toBe('dark');
   });
 });

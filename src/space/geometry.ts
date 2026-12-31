@@ -64,6 +64,17 @@ export const DEFAULT_VIEW_3D: View3D = {
   adaptiveQuality: true,
 };
 
+// 表示・陰影・品質・背景色・投影・画角の設定は保ったまま、向き・表示範囲・注視点だけ初期値に戻す
+export function resetView3DPose(v: View3D): View3D {
+  return {
+    ...v,
+    yaw: DEFAULT_VIEW_3D.yaw,
+    pitch: DEFAULT_VIEW_3D.pitch,
+    range: DEFAULT_VIEW_3D.range,
+    target: [0, 0, 0],
+  };
+}
+
 // カメラの距離（シーンの座標）と、短い方の辺の視野角。箱（対角の半分 √3）がどの向きでも収まる大きさ
 const CAMERA_DIST = 6.4;
 export const DEFAULT_FOV = (34 * Math.PI) / 180;
