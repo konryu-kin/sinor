@@ -255,7 +255,7 @@ const SAMPLE_ROWS = (): Row[] =>
       { colorExpr: 'C', colorSpace: 'hsv', fillOpacity: 1, lineHidden: true },
     ],
     [
-      '\\prod_{n=0}^{2}\\left(x,y\\right)\\left(\\cos\\theta,\\sin\\theta\\right)=0\n\\operatorname{for}\\operatorname{fract}\\left(\\frac{1}{\\left|\\left(x,y\\right)\\right|}\\right)\\ge\\frac{1}{2}\n\\operatorname{where}\\theta=\\frac{n}{3}\\tau',
+      '\\prod_{n=0}^{2}\\left(x,y\\right)\\cdot\\left(\\cos\\theta,\\sin\\theta\\right)=0\n\\operatorname{for}\\operatorname{fract}\\left(\\frac{1}{\\left|\\left(x,y\\right)\\right|}\\right)\\ge\\frac{1}{2}\n\\operatorname{where}\\theta=\\frac{n}{3}\\tau',
       false,
       undefined,
       { colorExpr: 'C', colorSpace: 'hsv', width: 6 },

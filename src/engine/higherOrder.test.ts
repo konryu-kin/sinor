@@ -135,13 +135,8 @@ describe('高階関数（静的単相化）', () => {
     expect(val('f(x)=x+1', 'f(2)(5)')).toBe(15);
   });
 
-  it('for f = \\sin, \\cos, \\tan のような関数リスト展開が動作する', () => {
+  it('for f = \\sin, \\cos, \\tan のような関数リスト展開は廃止されている', () => {
     const p = build('y=f(x)\\operatorname{for}f=\\sin,\\cos,\\tan');
-    expect(p.results.get('0')?.status).toBe('plot');
-    expect(p.plots.length).toBe(3);
-
-    const pFn = build('g(x)=x', 'h(x)=x^{2}', 'y=f(x)\\operatorname{for}f=g,h');
-    expect(pFn.results.get('2')?.status).toBe('plot');
-    expect(pFn.plots.length).toBe(2);
+    expect(p.results.get('0')?.status).toBe('error');
   });
 });

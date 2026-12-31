@@ -504,7 +504,7 @@ class Parser {
         left = bin(op, left, this.unary());
       } else if (this.startsFactor()) {
         // 2x, xy, 3\sin x, x^2\{x>0\} のような暗黙の掛け算
-        left = bin('*', left, this.power());
+        left = { k: 'bin', op: '*', a: left, b: this.power(), implicit: true };
       } else {
         return left;
       }
@@ -723,35 +723,6 @@ class Parser {
 
     if (tok.t === 'kw') throw new ParseError(`"${tok.v}" はここには書けません`);
     throw new ParseError('式が途中で終わっています');
-  }
-
-  // {条件: 値, 条件: 値, それ以外}
-  private piecewise(): Node {
-    const branches: { cond: Cond; value: Node }[] = [];
-    let otherwise: Node | null = null;
-    for (;;) {
-      const cond = this.cond();
-      if (this.isSym(':')) {
-        this.next();
-        branches.push({ cond, value: this.expr() });
-      } else if (cond.ops.length === 0) {
-        // 比較を含まない項は「それ以外」の値（最後にしか置けない）
-        otherwise = cond.items[0];
-        if (!this.isSym('rbrace') && this.peek().t !== 'eof') throw new ParseError('「それ以外」の値は最後に書いてください');
-      } else {
-        // 値のない条件 {x > 0} は「満たせば 1」
-        branches.push({ cond, value: num(1) });
-      }
-      if (this.isSym(',')) {
-        this.next();
-        continue;
-      }
-      // MathLive で { だけ打った途中の状態（閉じ括弧なしで式が終わる）も受け付ける
-      if (this.peek().t !== 'eof') this.expectSym('rbrace');
-      break;
-    }
-    if (branches.length === 0) throw new ParseError('{ } の中に条件がありません');
-    return { k: 'piecewise', branches, otherwise };
   }
 
   private cond(): Cond {
@@ -1366,7 +1337,7 @@ class Parser {
     }
     let node = this.power();
     while (this.startsFactor() && !this.startsFunction() && !this.isSym('lbrace') && !this.atDifferential()) {
-      node = bin('*', node, this.power());
+      node = { k: 'bin', op: '*', a: node, b: this.power(), implicit: true };
     }
     return node;
   }

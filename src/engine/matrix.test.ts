@@ -39,7 +39,7 @@ describe('行列（Matrix）', () => {
     if (mul?.status === 'value') expect(mul.values[0]).toEqual({ rows: 2, cols: 2, data: [19, 22, 43, 50] });
   });
 
-  it('行ベクトルと列ベクトルの厳密な区別（A(x,y) はエラー、A(x,y)^⊤ と (x,y)A は有効）', () => {
+  it('行列 × タプル（A(1,0) を列ベクトル扱い）と内積の演算子必須化', () => {
     const p = build([
       'A = \\begin{pmatrix} 0 & -1 \\\\ 1 & 0 \\end{pmatrix}',
       'A (1, 0)',
@@ -47,11 +47,18 @@ describe('行列（Matrix）', () => {
       '(1, 0) A',
       '(1, 2) A (3, 4)^{\\top}',
       '(1, 2) (3, 4)',
+      '(1, 2) \\cdot (3, 4)',
+      '(1, 2) * (3, 4)',
     ]);
-    // A (1, 0) は 2×2 と 1×2 のサイズ不一致エラー
-    expect(p.results.get('r1')?.status).toBe('error');
+    // A (1, 0) はタプルを列ベクトルとして自動解釈し、2×1 列ベクトル [0, 1] になる
+    expect(p.results.get('r1')?.status).toBe('plot');
+    const softPt = p.plots.find((pl) => pl.rowId === 'r1');
+    expect(softPt?.kind).toBe('point');
+    if (softPt?.kind === 'point') {
+      expect(softPt.fns.map((f) => f(0, 0, []))).toEqual([0, 1]);
+    }
 
-    // A (1, 0)^⊤ は 2×1 列ベクトルで点として描ける
+    // A (1, 0)^⊤ も従来通り 2×1 列ベクトルで点として描ける
     const colPlot = p.results.get('r2');
     expect(colPlot?.status).toBe('plot');
     const pt = p.plots.find((pl) => pl.rowId === 'r2');
@@ -72,10 +79,17 @@ describe('行列（Matrix）', () => {
     expect(quad?.status).toBe('value');
     if (quad?.status === 'value') expect(quad.values[0]).toBeCloseTo(2);
 
-    // 既存タプル同士の内積は維持される
-    const dot = p.results.get('r5');
-    expect(dot?.status).toBe('value');
-    if (dot?.status === 'value') expect(dot.values[0]).toBe(11);
+    // 暗黙の掛け算による内積 (1, 2)(3, 4) はエラー（\cdot または * が必須）
+    expect(p.results.get('r5')?.status).toBe('error');
+
+    // 明示的な \cdot と * による内積は有効
+    const dotCdot = p.results.get('r6');
+    expect(dotCdot?.status).toBe('value');
+    if (dotCdot?.status === 'value') expect(dotCdot.values[0]).toBe(11);
+
+    const dotStar = p.results.get('r7');
+    expect(dotStar?.status).toBe('value');
+    if (dotStar?.status === 'value') expect(dotStar.values[0]).toBe(11);
   });
 
   it('転置・逆行列・累乗・行列式・トレース（2×2 / 3×3 / 4×4）', () => {

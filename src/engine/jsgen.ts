@@ -361,7 +361,11 @@ class JsGenerator {
             if (!a.mat && !b.mat) return [`(${a.map((v, i) => `(${v} * ${b[i]})`).join(' + ')})`];
             {
               const [ra, ca] = jDims(a);
-              const [, cb] = jDims(b);
+              let [rb, cb] = jDims(b);
+              if (a.mat && !b.mat && rb === 1 && ca === cb) {
+                rb = cb;
+                cb = 1;
+              }
               const out: string[] = [];
               for (let r = 0; r < ra; r++) {
                 for (let c = 0; c < cb; c++) {

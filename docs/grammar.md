@@ -17,6 +17,10 @@ sinor の式は、数式エディタ（MathLive）が出す **LaTeX** を読み�
 11. [時間 t と音](#11-時間-t-と音)
 12. [ファイル分割と標準ライブラリ](#12-ファイル分割と標準ライブラリ)
 13. [複素数](#13-複素数)
+   - [13.5 3次元タブ（3D モード）](#135-3次元タブ3d-モードの式)
+   - [13.6 行列（Matrix）](#136-行列matrix)
+   - [13.7 1 階 ODE（常微分方程式）](#137-1-階-ode常微分方程式)
+   - [13.8 因果的入力信号（FRP・ポインター入力）](#138-因果的入力信号frpポインター入力)
 14. [文法のまとめ（EBNF）](#14-文法のまとめebnf)
 
 ---
@@ -140,7 +144,6 @@ sinor の式は、数式エディタ（MathLive）が出す **LaTeX** を読み�
 | `\operatorname{twice}(f, x) = f(f(x))` | **高階関数**（関数を引数に取る・関数を返す）。ユーザー関数・組み込み関数（`\sin` 等）・外部メディア/タブ出力・変数別名を渡せ、CPU / GPU / 区間演算 / スタイル数式のすべてで動作する（反復適用 `iter_{n}(f, x)` などの再帰高階関数も可） |
 | `x \mapsto x^2` / `(x, y) \mapsto \cdots` | **無名関数**（`T(x \mapsto x^2, 3)`・`h = x \mapsto x^2 + 1`・`shift(f, a) = x \mapsto f(x - a)` など）。多段括弧定義 `shift(f, a)(x) = f(x - a)` も同じ意味になる |
 | `f \circ g` | **関数の合成**（`(f \circ g)(x) = f(g(x))`、`h = \sin \circ \cos` など） |
-| `y = f(x) \operatorname{for} f = \sin, \cos, \tan` | **関数リストの `for`**（複数の関数を一括展開して描画） |
 
 - 定義は**どの行に書いても**全行から見えます（上下の順番は関係ありません）。
 - `x`, `y`, `t`, `e`, `π`, `τ` は予約済みで、定義し直せません。
@@ -175,7 +178,7 @@ f(n) = \begin{cases} 1 & n \le 1 \\ n f(n-1) & \operatorname{otherwise} \end{cas
 
 ## 6. 数列・点列・関数列（添字は列の番号）
 
-**添字は列の番号**です。`b_3` は列 b の 3 番目の項、`p_1` は点 p の 1 番目の成分です。
+**添字は列の番号**です。`b_3` は列 b の 3 番目の項です（点の成分は `p = (p_1, p_2) = (3, 4)` のように分解して取り出します）。
 添字の先頭のローマン体の文字は**下付き文字**（名前の一部）、それ以外は**インデックス**です（2章「変数・関数の名前」）。
 
 | 書き方 | 意味 |
@@ -219,10 +222,10 @@ f(n) = \begin{cases} 1 & n \le 1 \\ n f(n-1) & \operatorname{otherwise} \end{cas
    - `z_{n}(c) = \{n = 0: 初期値, …z_{n-1}(c)…\}`（初期値を条件分岐に書く）
    - `z_{0}(c) = 初期値` と `z_{n}(c) = …z_{n-1}(c)…` の2行
    
-   マンデルブロ集合は、z を点 (x, y) として z² = (x² − y², 2xy) と書けば描けます。
+   マンデルブロ集合は、複素数（13章）を使うのがいちばん簡潔です。タプルで書く場合は `where` で成分に分解して取り出します（ドット記法 `.x` / `.y` は廃止済み）。
 
    ```
-   z_{n}(c) = \{n = 0: (0, 0), (z_{n-1}(c).x^2 - z_{n-1}(c).y^2, 2 z_{n-1}(c).x \cdot z_{n-1}(c).y) + c\}
+   z_{n}(c) = \{n = 0: (0, 0), (u^2 - v^2, 2uv) + c \operatorname{where} (u, v) = z_{n-1}(c)\}
    \{|z_{50}((x, y))| \le 2: 1, 0\}
    ```
 
@@ -299,7 +302,7 @@ y = x         for x^2 < 1                  条件による定義域の制限
 | --- | --- | --- |
 | `P + Q`、`P - Q` | 成分ごとの和・差（次元が同じ点どうし） | `(1,2) + (3,4)` = (4, 6) |
 | `kP`、`P k`、`P / k` | 定数倍 | `3(1,2)` = (3, 6) |
-| `P \cdot Q`、`PQ` | **内積**（点どうしの掛け算） | `(1,2)·(3,4)` = 11 |
+| `P \cdot Q`、`P * Q` | **内積**（ベクトルどうしの内積は演算子が必須。`PQ` の暗黙の掛け算はエラー） | `(1,2)·(3,4)` = 11 |
 | `\|P\|`、`\|P\|`（2 本線 `\Vert`） | 長さ（原点からの距離・ノルム） | `|(3,4)|` = 5、`‖(3,4)‖` = 5 |
 | `|P - Q|`、`‖P - Q‖` | 2点の距離 | |
 | `p = (p_x, p_y) = (3, 4)`、`where (u, v) = P` | 成分に名前を付けて取り出す（暗黙の `P_1` や `P_x` は解釈せず、定義した名前を使う） | `p_y` = 4 |
@@ -455,11 +458,11 @@ z を点 (x, y) とし、3つ目の成分に「発散するまでの回数」を
 回数 k と止まったときの |z| から、なめらかな値 ν = k + 1 − log₂(ln|z|) を作ります。回数だけで色を決めると縞になりますが、ν なら色が連続して変わります。
 
 ```
-w_{n}(c) = \{n = 0: (0, 0, 0), \{w_{n-1}(c).x^2 + w_{n-1}(c).y^2 \le 256: (w_{n-1}(c).x^2 - w_{n-1}(c).y^2 + c.x, 2 w_{n-1}(c).x \cdot w_{n-1}(c).y + c.y, w_{n-1}(c).z + 1), w_{n-1}(c)\}\}
+w_{n}(c) = \begin{cases} (0, 0, 0) & n = 0 \\ (u^2 - v^2 + c_x, 2uv + c_y, k + 1) & u^2 + v^2 \le 256 \\ (u, v, k) & \operatorname{otherwise} \end{cases} \operatorname{where} (u, v, k) = w_{n-1}(c),\; (c_x, c_y) = c
 N = 100
-s(c) = w_{N}(c).z + 1 - \log_2(\ln|(w_{N}(c).x, w_{N}(c).y)|)
+s(c) = k + 1 - \log_2(\ln|(u, v)|) \operatorname{where} (u, v, k) = w_{N}(c)
 p(u) = (0.5 + 0.5\cos(2\pi u), 0.5 + 0.5\cos(2\pi(u + 0.1)), 0.5 + 0.5\cos(2\pi(u + 0.2)))
-\{w_{N}((x, y)).z < N: p(0.03 s((x, y))), (0, 0, 0)\}
+\{k < N: p(0.03 s((x, y))), (0, 0, 0)\} \operatorname{where} (u, v, k) = w_{N}((x, y))
 ```
 
 - `p(u)` は色の並び（パレット）。`0.1`・`0.2` を変えると色合いが、`0.03` を変えると縞の細かさが変わります。
@@ -605,10 +608,10 @@ z_{n}(c) = \{n = 0: 0, z_{n-1}(c)^2 + c\}
 
 固定サイズ（最大 16×16）の行列を `\begin{pmatrix} … \end{pmatrix}` または `\begin{bmatrix} … \end{bmatrix}` で書けます（列は `&`、行は `\\` で区切り、行列内で `Shift+Enter` を押すと行を追加できます）。
 
-- **ベクトルとの扱い（厳密）:** 既存のタプル `(x, y)` / `(x, y, z)` は **$1 \times n$ の行ベクトル**として扱い、暗黙の列ベクトル変換は行いません。
-  - 2×2 行列 `A` に対して `A (x, y)` はサイズ不一致エラー、`A (x, y)^\top` は $2 \times 1$ の列ベクトル、`(x, y) A` は $1 \times 2$ の行ベクトルになります。
-  - **描画解釈**（点・媒介変数曲線・RGB/HSV 色など）では $1 \times n$ も $n \times 1$ も $n$ 次元ベクトルとして扱えるため、`A (x, y)^\top` や `A (\cos s, \sin s)^\top for 0 \le s \le 2\pi` をそのまま描けます。
-  - 既存のタプル同士の積 `(a, b) (c, d)` は従来通り内積（スカラー）を返します。
+- **ベクトルとの扱い:** 既存のタプル `(x, y)` / `(x, y, z)` は **$1 \times n$ の行ベクトル**として扱い、行列を右から掛ける `(x, y) A`（$1 \times n \times n \times p \to 1 \times p$）と、行列を左から掛ける **`A (x, y)`（タプルを自動的に列ベクトルとして解釈し $m \times 1$ を返す）** の両方に対応しています。
+  - **明示的な `\begin{pmatrix} 1 & 2 \end{pmatrix}` 同士**は厳密な行列サイズ検査を行います。
+  - **描画解釈**（点・媒介変数曲線・RGB/HSV 色など）では $1 \times n$ も $n \times 1$ も $n$ 次元ベクトルとして扱えます。
+  - ベクトル（タプル）同士の内積は **`P \cdot Q` または `P * Q` の明示的な演算子が必須**です（暗黙の掛け算 `PQ` はエラー）。
 
 | 書き方 | 意味 |
 | --- | --- |
@@ -674,22 +677,27 @@ z_{n}(c) = \{n = 0: 0, z_{n-1}(c)^2 + c\}
 statement  = "import" name
            | expr { cmpop expr } { "where" bindings | "for" fors } ;
 cmpop      = "=" | "<" | ">" | "<=" | ">=" | "!=" ;
-bindings   = name "=" expr { "," name "=" expr } ;
+bindings   = pattern "=" expr { "," pattern "=" expr } ;
+pattern    = name | "(" name { "," name } ")" ;
 fors       = forclause { "," forclause } ;
 forclause  = name "=" list                            (* とびとびの値 *)
            | expr cmpop name cmpop expr ;             (* 連続した範囲 = 媒介変数表示 *)
-list       = "[" expr { "," expr } [ "..." expr ] "]" ;
-expr       = term { ("+" | "-") term } ;
+list       = expr { "," expr } [ "..." expr ] ;
+expr       = lambda | compose ;
+lambda     = params "\mapsto" expr ;
+compose    = term { ("\circ" | "+" | "-") term } ;
 term       = unary { ["*" | "/" | "\bmod"] power } ;  (* 演算子なしは暗黙の掛け算。∫ の中では dx で止まる *)
 unary      = ("-" | "+") unary | power ;
-power      = postfix [ "^" script ] ;
-postfix    = primary { "!" | "." ("x" | "y" | "z" | "w") } ;
+power      = postfix [ "^" ("\top" | script) ] ;
+postfix    = primary { "!" | "_" subscript | "(" args ")" } ;
 script     = "{" expr "}" | postfix ;
 primary    = number
            | identifier { "'" } [ "_" subscript ] { "'" } [ "(" args ")" ]   (* x', x'', x'_1, f'(x) *)
            | "(" expr ")"
-           | "(" expr "," expr { "," expr } ")"                      (* 点・組 *)
-           | "\{" branch { "," branch } [ "," expr ] "\}"            (* 条件分岐 *)
+           | "(" expr "," expr { "," expr } ")"                      (* 点・組・行ベクトル *)
+           | "\begin{pmatrix}" rows "\end{pmatrix}"                  (* 固定サイズ行列 *)
+           | "\begin{bmatrix}" rows "\end{bmatrix}"
+           | "\begin{cases}" case_rows "\end{cases}"                 (* 場合分け *)
            | ("\sum" | "\prod") "_{" name "=" expr "}" "^" script term
            | "\int" "_" script "^" script expr "d" name
            | "\frac{d}{d" name "}" term                               (* 微分 *)

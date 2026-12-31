@@ -486,11 +486,19 @@ export class Compiler {
             if (b === 1) return a;
             if (!isMatrixShape(a) && !isMatrixShape(b)) {
               if (a !== b) throw new ShapeError(`${dimText(a)}と${dimText(b)}は掛けられません`);
-              return 1; // 既存の行ベクトル（タプル）同士の内積
+              if (node.implicit) {
+                throw new ShapeError('ベクトルどうしの内積には * または \\cdot を書いてください');
+              }
+              return 1; // タプル（ベクトル）同士の内積
             }
             {
               const [ra, ca] = shapeDims(a)!;
-              const [rb, cb] = shapeDims(b)!;
+              let [rb, cb] = shapeDims(b)!;
+              // 行列 A とタプル (x, y) の積 A(x, y) は、タプルを列ベクトルとして扱う
+              if (isMatrixShape(a) && !isMatrixShape(b) && rb === 1 && ca === cb) {
+                rb = cb;
+                cb = 1;
+              }
               if (ca !== rb) {
                 throw new ShapeError(`${ra}×${ca} 行列と ${rb}×${cb} 行列は掛けられません（列数 ${ca} と行数 ${rb} が一致しません）`);
               }
@@ -1181,7 +1189,10 @@ export class Compiler {
             }
             if (!a.mat && !b.mat) {
               if (da !== db) throw new ShapeError(`${dimText(da)}と${dimText(db)}は掛けられません`);
-              // 既存の行ベクトル（タプル）同士の内積
+              if (node.implicit) {
+                throw new ShapeError('ベクトルどうしの内積には * または \\cdot を書いてください');
+              }
+              // タプル（ベクトル）同士の内積
               const [fa, fb] = [a.fns, b.fns];
               return one((x, y, p) => {
                 let s = 0;
@@ -1189,9 +1200,13 @@ export class Compiler {
                 return s;
               }, cost + 2 * da);
             }
-            // 行列積（rows >= 2 を少なくとも片方に含む）
+            // 行列積（rows >= 2 を少なくとも片方に含む）。A(x, y) はタプルを列ベクトルとして扱う
             const [ra, ca] = compiledDims(a)!;
-            const [rb, cb] = compiledDims(b)!;
+            let [rb, cb] = compiledDims(b)!;
+            if (a.mat && !b.mat && rb === 1 && ca === cb) {
+              rb = cb;
+              cb = 1;
+            }
             if (ca !== rb) {
               throw new ShapeError(`${ra}×${ca} 行列と ${rb}×${cb} 行列は掛けられません（列数 ${ca} と行数 ${rb} が一致しません）`);
             }
@@ -2232,7 +2247,11 @@ export class Compiler {
               ];
             }
             const [ra, ca] = compiledDims(a)!;
-            const [, cb] = compiledDims(b)!;
+            let [rb, cb] = compiledDims(b)!;
+            if (a.mat && !b.mat && rb === 1 && ca === cb) {
+              rb = cb;
+              cb = 1;
+            }
             const fns: IvEvaluator[] = [];
             for (let r = 0; r < ra; r++) {
               const ro = r * ca;

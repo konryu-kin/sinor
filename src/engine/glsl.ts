@@ -717,7 +717,11 @@ ${body}
             if (!a.mat && !b.mat) return [`(${a.map((v, i) => mul(v, b[i])).join(' + ')})`];
             {
               const [ra, ca] = gDims(a);
-              const [rb, cb] = gDims(b);
+              let [rb, cb] = gDims(b);
+              if (a.mat && !b.mat && rb === 1 && ca === cb) {
+                rb = cb;
+                cb = 1;
+              }
               // 2×2 / 3×3 / 4×4 同士の積は GLSL の mat2/mat3/mat4 積に直訳する
               if (isGlslSquare(a.mat) && isGlslSquare(b.mat) && a.mat[0] === b.mat[0]) {
                 const n = a.mat[0];

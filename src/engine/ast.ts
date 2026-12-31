@@ -11,7 +11,7 @@ export interface Cond {
 export type Node =
   | { k: 'num'; v: number }
   | { k: 'var'; name: string }
-  | { k: 'bin'; op: '+' | '-' | '*' | '/' | '^'; a: Node; b: Node }
+  | { k: 'bin'; op: '+' | '-' | '*' | '/' | '^'; a: Node; b: Node; implicit?: true }
   | { k: 'neg'; a: Node }
   // 組み込み関数の呼び出し（sin, sqrt ...）
   | { k: 'call'; name: string; args: Node[] }

@@ -1,4 +1,4 @@
-// 高階関数（関数を引数に取る・関数を返す・\mapsto 無名関数・\circ 合成・for 関数リスト）の静的単相化。
+// 高階関数（関数を引数に取る・関数を返す・\mapsto 無名関数・\circ 合成）の静的単相化。
 // CPU（JS / 区間演算 / jsgen）だけでなく、関数ポインタを持たない GPU（GLSL ES 3.00）でも
 // 同じ結果になるよう、コンパイル時に具体的な関数・式へ展開して lambda / compose / callExpr をすべて解消する。
 
@@ -623,56 +623,6 @@ function specializeClause(cl: Clause, ctx: SpecContext): Clause {
   };
 }
 
-// for f = \sin, \cos, \tan のような「関数リストの for」を展開する
-function expandFnListFor(
-  stmt: { items: Node[]; ops: any[]; clauses: Clause[]; rhsList?: any },
-  ctx: SpecContext,
-): { items: Node[]; ops: any[]; clauses: Clause[]; rhsList?: any }[] {
-  let states = [stmt];
-  for (let ci = stmt.clauses.length - 1; ci >= 0; ci--) {
-    const cl = stmt.clauses[ci];
-    if (cl.kind !== 'for') continue;
-    for (let ii = 0; ii < cl.items.length; ii++) {
-      const item = cl.items[ii];
-      if (item.kind !== 'list' || item.list.dotsAt !== null || item.list.items.length === 0) continue;
-      const refs = item.list.items.map((it) => resolveFnRef(it, ctx, new Set<string>()));
-      if (!refs.every((r): r is FnRef => r !== null)) continue;
-
-      const nextStates: typeof states = [];
-      for (const st of states) {
-        const restItems = cl.items.filter((_, idx) => idx !== ii);
-        const nextClauses =
-          restItems.length > 0
-            ? st.clauses.map((c, idx) => (idx === ci ? { kind: 'for' as const, items: restItems } : c))
-            : st.clauses.filter((_, idx) => idx !== ci);
-        for (const ref of refs) {
-          const map = new Map([[item.name, ref]]);
-          nextStates.push({
-            ...st,
-            items: st.items.map((it) => substituteFnParams(it, map, new Set<string>())),
-            clauses: nextClauses.map((c) =>
-              c.kind === 'where'
-                ? { kind: 'where', defs: c.defs.map((d) => ({ ...d, value: substituteFnParams(d.value, map, new Set<string>()) })) }
-                : {
-                    kind: 'for',
-                    items: c.items.map((f) =>
-                      f.kind === 'list'
-                        ? { ...f, list: { ...f.list, items: f.list.items.map((it) => substituteFnParams(it, map, new Set<string>())) } }
-                        : f.kind === 'cond'
-                          ? { ...f, cond: { ...f.cond, items: f.cond.items.map((it) => substituteFnParams(it, map, new Set<string>())) } }
-                          : { ...f, lo: substituteFnParams(f.lo, map, new Set<string>()), hi: substituteFnParams(f.hi, map, new Set<string>()) },
-                    ),
-                  },
-            ),
-          });
-        }
-      }
-      states = nextStates;
-    }
-  }
-  return states;
-}
-
 export function specializeHigherOrder(
   fns: Map<string, FnDef & { file: string }>,
   vars: Map<string, VarDef & { file: string }>,
@@ -750,27 +700,18 @@ export function specializeHigherOrder(
     }
   }
 
-  // 関数リストの for（for f = \sin, \cos, \tan）を先行展開してから単相化する
-  const expandedOthers: typeof others = [];
+  // 描画行・式を単相化する
   for (const o of others) {
     try {
-      const exps = expandFnListFor(o.stmt, ctx);
-      for (const stmt of exps) {
-        expandedOthers.push({
-          row: o.row,
-          stmt: {
-            ...stmt,
-            items: stmt.items.map((it) => specializeNode(it, ctx, new Set<string>())),
-            clauses: stmt.clauses.map((cl) => specializeClause(cl, ctx)),
-          },
-        });
-      }
+      o.stmt = {
+        ...o.stmt,
+        items: o.stmt.items.map((it) => specializeNode(it, ctx, new Set<string>())),
+        clauses: o.stmt.clauses.map((cl) => specializeClause(cl, ctx)),
+      };
     } catch (e) {
       onError?.(o.row.id, e);
     }
   }
-  others.length = 0;
-  others.push(...expandedOthers);
 
   return {
     hofMasks,
