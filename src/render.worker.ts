@@ -6,6 +6,7 @@
 // Worker は式の元のデータ（ファイルと設定）を受け取って、自分でプログラムを組み立てる。
 
 import { clock } from './engine/compiler';
+import { LiveInputTape } from './engine/liveInput';
 import { buildProgram, type Program } from './engine/program';
 import { render } from './engine/renderer';
 import type { ExternalSampler } from './engine/samplers';
@@ -16,21 +17,30 @@ import { render3dTabDep } from './space/render3dDep';
 let program: Program | null = null;
 let lastProgramMsg: ProgramMessage | null = null;
 let samplers: Map<string, ExternalSampler> | undefined;
+const liveTape = new LiveInputTape();
 let version = -1;
 let canvas: OffscreenCanvas | null = null;
 
 self.onmessage = (e: MessageEvent<ToWorker>) => {
   const m = e.data;
+  if (m.type === 'liveInput') {
+    if (m.delta) liveTape.applyDelta(m.delta);
+    else if (m.snapshot) liveTape.loadSnapshot(m.snapshot);
+    if (m.rebuild && lastProgramMsg) {
+      program = buildProgram(lastProgramMsg.files, lastProgramMsg.active, { ...lastProgramMsg.options, samplers, liveInputTape: liveTape });
+    }
+    return;
+  }
   if (m.type === 'media') {
     samplers = m.entries.length > 0 ? entriesToSamplers(m.entries) : undefined;
     if (lastProgramMsg) {
-      program = buildProgram(lastProgramMsg.files, lastProgramMsg.active, { ...lastProgramMsg.options, samplers });
+      program = buildProgram(lastProgramMsg.files, lastProgramMsg.active, { ...lastProgramMsg.options, samplers, liveInputTape: liveTape });
     }
     return;
   }
   if (m.type === 'program') {
     lastProgramMsg = m;
-    program = buildProgram(m.files, m.active, { ...m.options, samplers });
+    program = buildProgram(m.files, m.active, { ...m.options, samplers, liveInputTape: liveTape });
     version = m.version;
     return;
   }
@@ -41,7 +51,7 @@ self.onmessage = (e: MessageEvent<ToWorker>) => {
   if (m.type === 'snapshot') {
     // 書き出し用の1枚。画面用のキャンバスとは別に描く
     try {
-      const prog = m.source ? buildProgram(m.source.files, m.source.active, { ...m.source.options, samplers }) : program;
+      const prog = m.source ? buildProgram(m.source.files, m.source.active, { ...m.source.options, samplers, liveInputTape: liveTape }) : program;
       if (!prog) throw new Error('プログラムがまだ届いていません');
       const dpr = m.dpr && m.dpr > 0 ? m.dpr : 1;
       const c = new OffscreenCanvas(m.w, m.h);

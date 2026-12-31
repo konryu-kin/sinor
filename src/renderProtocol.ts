@@ -1,6 +1,7 @@
 // メインスレッドと描画用 Web Worker の間でやりとりするメッセージの型
 
 import type { BuildOptions, SourceFile } from './engine/program';
+import type { LiveInputDelta, LiveInputSnapshot } from './engine/liveInput';
 import type { RenderOptions, RenderStats, RowCost, View } from './engine/renderer';
 import type { DecodedMediaEntry } from './media';
 import type { View3D } from './space/geometry';
@@ -53,7 +54,16 @@ export interface ProgramSource {
   options: BuildOptions;
 }
 
-export type ToWorker = ProgramMessage | RenderMessage | SnapshotMessage | MediaMessage;
+// 因果的入力信号（pointer(t) 等）の録画テープを Worker へ同期する（O(1) 差分同期対応）
+export interface LiveInputMessage {
+  type: 'liveInput';
+  snapshot?: LiveInputSnapshot;
+  delta?: LiveInputDelta;
+  // リセット時など ODE キャッシュを再構築したいときは true
+  rebuild?: boolean;
+}
+
+export type ToWorker = ProgramMessage | RenderMessage | SnapshotMessage | MediaMessage | LiveInputMessage;
 
 export interface SnapshotReply {
   type: 'snapshot';

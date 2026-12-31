@@ -42,12 +42,16 @@ interface Props {
   onDrawMs?: (ms: number) => void;
   // 媒介変数曲線の分割精度（省略時は標準 1500）
   curveSteps?: number;
+  // 因果的入力信号の操作モードと更新バージョン
+  inputMode?: 'camera' | 'input';
+  onLivePointer?: (ev: { kind: 'down' | 'move' | 'up'; x: number; y: number; down: boolean }) => void;
+  liveVersion?: number;
 }
 
 const LIGHT: Theme & { text: string } = { background: rgb('#fcfcfc'), frame: rgb('#6b6e73'), text: '#5c6166' };
 const DARK: Theme & { text: string } = { background: rgb('#242936'), frame: rgb('#8a9199'), text: '#cccac2' };
 
-export function SpaceCanvas({ program, source, t, view, dark, onViewChange, onErrors, snapshotRef, onSize, onDrawMs, curveSteps }: Props) {
+export function SpaceCanvas({ program, source, t, view, dark, onViewChange, onErrors, snapshotRef, onSize, onDrawMs, curveSteps, inputMode = 'camera', onLivePointer, liveVersion }: Props) {
   const glRef = useRef<HTMLCanvasElement>(null);
   const labelRef = useRef<HTMLCanvasElement>(null);
   const renderer = useRef<SpaceRenderer | null>(null);
@@ -368,10 +372,13 @@ export function SpaceCanvas({ program, source, t, view, dark, onViewChange, onEr
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [program, source, view.clip, buildRange, activeSurfRes, curveSteps]);
 
-  // 再生・シークで t だけが変わったときの図形更新（シェーダーコンパイル中は割り込まない）
+  // 再生・シークで t またはライブ入力が変わったときの図形更新（シェーダーコンパイル中は割り込まない）
+  const prevLiveRef = useRef(liveVersion);
   useEffect(() => {
-    if (!mountedBuildRef.current || prevTRef.current === t) return;
+    if (!mountedBuildRef.current) return;
+    if (prevTRef.current === t && prevLiveRef.current === liveVersion) return;
     prevTRef.current = t;
+    prevLiveRef.current = liveVersion;
     const r = renderer.current;
     if (!r || compilingRef.current) return;
     const { scene, errors } = buildScene(program, { range: effRange, t, clip: view.clip, resolution: activeSurfRes, curveSteps });
@@ -379,7 +386,7 @@ export function SpaceCanvas({ program, source, t, view, dark, onViewChange, onEr
     r.setScene(scene);
     applyBuildErrors(errors);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [t]);
+  }, [t, liveVersion]);
 
   // override は毎レンダー新しいオブジェクトになり得るので、中身が変わったときだけ再描画する
   const ovKey = override
@@ -442,7 +449,24 @@ export function SpaceCanvas({ program, source, t, view, dark, onViewChange, onEr
     });
   };
 
+  const toLiveCoord = (e: React.PointerEvent): { x: number; y: number } | null => {
+    const el = labelRef.current;
+    if (!el) return null;
+    const rect = el.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return null;
+    const nx = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+    const ny = 1 - ((e.clientY - rect.top) / rect.height) * 2;
+    return { x: nx * effRange, y: ny * effRange };
+  };
+
   const onPointerDown = (e: React.PointerEvent) => {
+    if (inputMode === 'input') {
+      (e.target as Element).setPointerCapture(e.pointerId);
+      pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      const pt = toLiveCoord(e);
+      if (pt && onLivePointer) onLivePointer({ kind: 'down', x: pt.x, y: pt.y, down: true });
+      return;
+    }
     if (e.button === 1) e.preventDefault();
     (e.target as Element).setPointerCapture(e.pointerId);
     pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
@@ -463,6 +487,12 @@ export function SpaceCanvas({ program, source, t, view, dark, onViewChange, onEr
   };
 
   const onPointerMove = (e: React.PointerEvent) => {
+    if (inputMode === 'input') {
+      const pt = toLiveCoord(e);
+      const isDown = pointers.current.has(e.pointerId) || e.buttons > 0;
+      if (pt && onLivePointer) onLivePointer({ kind: 'move', x: pt.x, y: pt.y, down: isDown });
+      return;
+    }
     if (!pointers.current.has(e.pointerId)) return;
     pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
 
@@ -505,6 +535,12 @@ export function SpaceCanvas({ program, source, t, view, dark, onViewChange, onEr
   };
 
   const onPointerUp = (e: React.PointerEvent) => {
+    if (inputMode === 'input') {
+      pointers.current.delete(e.pointerId);
+      const pt = toLiveCoord(e);
+      if (pt && onLivePointer) onLivePointer({ kind: 'up', x: pt.x, y: pt.y, down: false });
+      return;
+    }
     pointers.current.delete(e.pointerId);
     if (pointers.current.size === 1) {
       const [rem] = Array.from(pointers.current.values());
@@ -517,10 +553,14 @@ export function SpaceCanvas({ program, source, t, view, dark, onViewChange, onEr
     }
   };
 
+  const inputModeRef = useRef(inputMode);
+  inputModeRef.current = inputMode;
+
   // ホイールで拡大・縮小（トラックパッドのピンチ ctrlKey 付き wheel も滑らかに対応）
   useEffect(() => {
     const el = labelRef.current!;
     const onWheel = (e: WheelEvent) => {
+      if (inputModeRef.current === 'input') return;
       e.preventDefault();
       markInteracting(200);
       const speed = e.ctrlKey ? 0.008 : 0.0015;

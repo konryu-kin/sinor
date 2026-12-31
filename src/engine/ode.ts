@@ -146,6 +146,10 @@ export class OdeSolver {
   readonly usesLiveInput: boolean;
   // FRP（因果的入力信号）連携用: usesLiveInput = true のとき t > liveInputLimit() を即 NaN にする
   liveInputLimit: (() => number) | null = null;
+  // 今後上書きされない確定時刻（この時刻までのフルステップのみ fwd キャッシュへ永続化する）
+  liveInputStableLimit: (() => number) | null = null;
+  // 同一 t での上書きを検知し lastT キャッシュを無効化するためのバージョン
+  liveInputVersion: (() => number) | null = null;
   // 発散・NaN 到達時刻（前進・後退それぞれ最初に到達した時刻）
   divergedAt: number | null = null;
   bwdDivergedAt: number | null = null;
@@ -172,6 +176,7 @@ export class OdeSolver {
 
   // 直前に評価した時刻の結果を保持（同じ t で複数成分・複数変数を読むときの O(1) キャッシュ）
   private lastT = NaN;
+  private lastLiveVer = -1;
   private lastValid = false;
   private readonly lastOut: Float64Array;
 
@@ -290,10 +295,13 @@ export class OdeSolver {
 
   evalAt(tVal: number): Float64Array | null {
     if (!Number.isFinite(tVal)) return null;
-    if (this.usesLiveInput && this.liveInputLimit && tVal > this.liveInputLimit()) return null;
-    if (tVal === this.lastT) return this.lastValid ? this.lastOut : null;
+    const limit = this.usesLiveInput && this.liveInputLimit ? this.liveInputLimit() : Infinity;
+    if (this.usesLiveInput && tVal > limit) return null;
+    const liveVer = this.usesLiveInput && this.liveInputVersion ? this.liveInputVersion() : -1;
+    if (tVal === this.lastT && liveVer === this.lastLiveVer) return this.lastValid ? this.lastOut : null;
 
     this.lastT = tVal;
+    this.lastLiveVer = liveVer;
     const rel = tVal - this.t0;
     if (rel === 0) {
       if (this.divergedAt === this.t0) {
@@ -323,6 +331,45 @@ export class OdeSolver {
     if (need > MAX_ODE_STEPS) {
       this.lastValid = false;
       return null;
+    }
+
+    // 因果的入力信号を使う前進積分では、上書きされ得る末尾（stableLimit より先）を
+    // キャッシュへ確定させず、さらに tVal を超える RK4 ステージ評価（未来の NaN 参照）も避ける
+    if (forward && this.usesLiveInput) {
+      const stable = this.liveInputStableLimit ? Math.min(limit, this.liveInputStableLimit()) : limit;
+      let maxCommitStep = stable >= this.t0 ? Math.floor((stable - this.t0) / this.dt) : 0;
+      while (maxCommitStep > 0 && this.t0 + maxCommitStep * this.dt > stable) maxCommitStep--;
+
+      if (need > maxCommitStep) {
+        if (!this.advanceForward(maxCommitStep)) {
+          this.lastValid = false;
+          return null;
+        }
+        if (!this.readState(this.fwd, maxCommitStep, 1, this.scratchA)) {
+          this.lastValid = false;
+          return null;
+        }
+        let s = maxCommitStep;
+        while (s < k0) {
+          const tCur = this.t0 + s * this.dt;
+          if (!this.rk4Step(tCur, this.dt, this.scratchA)) {
+            this.lastValid = false;
+            return null;
+          }
+          s++;
+        }
+        const tBase = this.t0 + k0 * this.dt;
+        const rem = tVal - tBase;
+        if (rem > 1e-12) {
+          if (!this.rk4Step(tBase, rem, this.scratchA)) {
+            this.lastValid = false;
+            return null;
+          }
+        }
+        this.lastOut.set(this.scratchA);
+        this.lastValid = true;
+        return this.lastOut;
+      }
     }
 
     const ok = forward ? this.advanceForward(need) : this.advanceBackward(need);

@@ -363,6 +363,50 @@ export class Compiler {
     return out;
   }
 
+  // 式が因果的入力信号（pointer(t), pressed(t) 等）を直接または間接に参照するか（高階関数単相化後にも伝播）
+  usesLiveInput(node: Node, params: string[] = [], seen = new Set<string>()): boolean {
+    const walkBody = (b: FnBody) => this.usesLiveInput(b.body, b.params, seen);
+    const walk = (n: Node): boolean => {
+      switch (n.k) {
+        case 'num':
+          return false;
+        case 'var':
+          if (params.includes(n.name)) return false;
+          if (this.vars.has(n.name) && !seen.has('v:' + n.name)) {
+            seen.add('v:' + n.name);
+            return this.usesLiveInput(this.vars.get(n.name)!.body, [], seen);
+          }
+          return false;
+        case 'apply': {
+          if ((n.sub ?? []).some(walk) || (n.args ?? []).some(walk)) return true;
+          const key = fnKey(n.name, n.sub?.length ?? 0);
+          const f = this.fns.get(key);
+          if (f) {
+            if (f.external?.liveInput || f.ode?.usesLiveInput) return true;
+            if (!seen.has('f:' + key)) {
+              seen.add('f:' + key);
+              if (f.general && walkBody(f.general)) return true;
+              if (f.cases.some(walkBody)) return true;
+            }
+            return false;
+          }
+          if (!n.sub || (n.sub.length === 2 && !n.args)) return walk({ k: 'var', name: n.name });
+          return false;
+        }
+        case 'bigop':
+        case 'integral':
+          return walk(n.lo) || walk(n.hi) || this.usesLiveInput(n.body, [...params, n.v], seen);
+        case 'deriv':
+          if (n.order && walk(n.order)) return true;
+          if (n.at) return walk(n.at) || this.usesLiveInput(n.body, [...params, n.v], seen);
+          return walk(n.body);
+        default:
+          return childrenOf(n).some(walk);
+      }
+    };
+    return walk(node);
+  }
+
   // 関数が引数だけで値が決まる（x, y, t に依存しない）か
   private isPure(def: FnDef): boolean {
     if (def.external || def.ode) return false;
@@ -1516,6 +1560,7 @@ export class Compiler {
     }
 
     const body = this.compile(node.body, params);
+    const causal = this.usesLiveInput(node.body, params.map((p) => p.name));
     const p = findParam(params, node.v);
     if (p) {
       if (p.dim !== 1) throw new ShapeError(p.complex ? '複素数の変数では微分できません' : '点の変数では微分できません');
@@ -1524,6 +1569,12 @@ export class Compiler {
         const v = a[i];
         const h = step(v);
         const buf = a.slice();
+        if (causal) {
+          buf[i] = v;
+          const f0 = f(x, y, buf);
+          buf[i] = v - h;
+          return (f0 - f(x, y, buf)) / h;
+        }
         buf[i] = v + h;
         const f1 = f(x, y, buf);
         buf[i] = v - h;
@@ -1546,6 +1597,12 @@ export class Compiler {
           const t = clock.t;
           const h = step(t);
           try {
+            if (causal) {
+              clock.t = t;
+              const f0 = f(x, y, a);
+              clock.t = t - h;
+              return (f0 - f(x, y, a)) / h;
+            }
             clock.t = t + h;
             const f1 = f(x, y, a);
             clock.t = t - h;
@@ -1737,6 +1794,32 @@ export class Compiler {
     const def = this.fns.get(key)!;
     if (def.external) {
       const ext = def.external;
+      if (ext.kind === 'live') {
+        const e: Entry<IvEvaluator> = {
+          impls: Array.from(
+            { length: ext.returnDim },
+            (_, comp): IvEvaluator => (_x, _y, a) => {
+              const arg = a[0];
+              if (!arg || arg.def === 0) return iv.EMPTY;
+              const width = arg.hi - arg.lo;
+              const tol = 8 * Number.EPSILON * Math.max(1, Math.abs(arg.lo), Math.abs(arg.hi));
+              if (arg.def === 2 && width <= tol) {
+                const mid = width === 0 ? arg.lo : 0.5 * (arg.lo + arg.hi);
+                const vMid = ext.evalComp(comp, [mid]);
+                return Number.isFinite(vMid) ? iv.point(vMid) : iv.UNKNOWN;
+              }
+              return iv.UNKNOWN;
+            },
+          ),
+          dim: ext.returnDim,
+          cost: 4,
+          compiling: false,
+          recursive: false,
+          complex: false,
+        };
+        this.ivEntries.set(sig, e);
+        return e;
+      }
       const box = iv.range(ext.kind === 'wave1d' ? -1 : 0, 1);
       const e: Entry<IvEvaluator> = {
         impls: Array.from({ length: ext.returnDim }, (): IvEvaluator => () => box),

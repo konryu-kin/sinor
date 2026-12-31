@@ -17,7 +17,8 @@ import { DEFAULT_VIEW_3D, resetView3DPose, type View3D } from './space/geometry'
 import { SpaceCanvas } from './space/SpaceCanvas';
 import { evalCameraOverride } from './space/scene';
 import { clock, DEFAULT_MAX_DEPTH } from './engine/compiler';
-import { buildProgram, folderOf, hsvToRgbTuple, PRELUDE, rgbTupleToHex, type ComputeLimits, type ExportBinding, type ExportTarget, type Row, type SourceFile } from './engine/program';
+import { LiveInputTape } from './engine/liveInput';
+import { buildProgram, folderOf, hsvToRgbTuple, PRELUDE, rgbTupleToHex, type ComputeLimits, type ExportBinding, type ExportTarget, type LiveInputKind, type Row, type SourceFile } from './engine/program';
 import { DEFAULT_VIEW, type RenderStats, type View } from './engine/renderer';
 import { DEFAULT_GRAPH_STYLE, type GraphStyle, type RowStyle } from './engine/style';
 import type { SnapshotFn } from './renderProtocol';
@@ -87,7 +88,15 @@ export function App() {
   const [tolExp, setTolExp] = useState<number | null>(null);
   const tolerance = tolExp === null ? 0 : Math.pow(10, tolExp);
   const [playing, setPlaying] = useState(false);
+  const playingRef = useRef(playing);
+  playingRef.current = playing;
   const [t, setT] = useState(0);
+  // FRP（因果的入力信号）の録画テープと操作モード
+  const liveTapeRef = useRef<LiveInputTape | null>(null);
+  liveTapeRef.current ??= new LiveInputTape();
+  const [liveVersion, setLiveVersion] = useState(0);
+  const [liveResetSeq, setLiveResetSeq] = useState(0);
+  const [inputMode, setInputMode] = useState<'camera' | 'input'>('camera');
   const [tMax, setTMax] = useState(initial.tMax);
   const [tMaxExpr, setTMaxExpr] = useState<string | undefined>(initial.tMaxExpr);
   const [tEnd, setTEnd] = useState<TimeEndMode>(initial.tEnd);
@@ -258,10 +267,37 @@ export function App() {
   const shownRows = shownFiles.find((f) => f.name === shownActive)?.rows ?? [];
 
   const hasCustomLimits = Object.keys(limits).length > 0;
+  // アクティブタブ自身の view / view3d 保存だけで program が再コンパイル（ODE キャッシュ破棄等）されないようにする
+  // （別タブの view / view3d は出力インポートで参照するためそのまま比較する）
+  const prevProgramFilesRef = useRef<SourceFile[] | null>(null);
+  const programFiles = useMemo(() => {
+    const prev = prevProgramFilesRef.current;
+    if (
+      prev &&
+      prev.length === shownFiles.length &&
+      prev.every((pf, i) => {
+        const nf = shownFiles[i];
+        if (pf === nf) return true;
+        if (pf.name !== shownActive || nf.name !== shownActive) return false;
+        return (
+          pf.rows === nf.rows &&
+          pf.imports === nf.imports &&
+          pf.renderImports === nf.renderImports &&
+          pf.liveInputs === nf.liveInputs &&
+          pf.exports === nf.exports &&
+          pf.dim === nf.dim
+        );
+      })
+    ) {
+      return prev;
+    }
+    prevProgramFilesRef.current = shownFiles;
+    return shownFiles;
+  }, [shownFiles, shownActive]);
   // 式の元データ。描画用の Web Worker にも同じものを送って、Worker 側でもプログラムを組み立てる
   const source = useMemo(
-    () => ({ files: shownFiles, active: shownActive, options: { maxDepth, tolerance, space: activeFile.dim === '3d', ...(hasCustomLimits ? { limits } : {}) } }),
-    [shownFiles, shownActive, maxDepth, tolerance, activeFile.dim, hasCustomLimits, limits],
+    () => ({ files: programFiles, active: shownActive, options: { maxDepth, tolerance, space: activeFile.dim === '3d', ...(hasCustomLimits ? { limits } : {}) } }),
+    [programFiles, shownActive, maxDepth, tolerance, activeFile.dim, hasCustomLimits, limits],
   );
   const mediaSamplers = useMemo(() => (mediaEntries.length > 0 ? entriesToSamplers(mediaEntries) : undefined), [mediaEntries]);
   const pendingMedia = useMemo(() => {
@@ -275,11 +311,12 @@ export function App() {
     return names.size > 0 ? names : undefined;
   }, [media, loadingMediaIds]);
   const program = useMemo(
-    () => buildProgram(source.files, source.active, { ...source.options, samplers: mediaSamplers, pendingMedia }),
-    [source, mediaSamplers, pendingMedia],
+    () => buildProgram(source.files, source.active, { ...source.options, samplers: mediaSamplers, pendingMedia, liveInputTape: liveTapeRef.current! }),
+    [source, mediaSamplers, pendingMedia, liveResetSeq],
   );
   const programRef = useRef(program);
   programRef.current = program;
+  const activeInputMode: 'camera' | 'input' = program.usesLiveInput ? inputMode : 'camera';
 
   // 2D の export 欄（viewCenter / viewScale）が有効なときは表示範囲を上書きする
   const effectiveView = useMemo(() => {
@@ -412,6 +449,9 @@ export function App() {
         if (endMode === 'loop') {
           tt = max > 0 ? tt % max : 0;
         } else if (endMode === 'stop') {
+          if (programRef.current.usesLiveInput && liveTapeRef.current!.advanceTo(max)) {
+            setLiveVersion(liveTapeRef.current!.version);
+          }
           tRef.current = max;
           clock.t = max;
           setT(max);
@@ -423,6 +463,9 @@ export function App() {
           setTMax(tt);
           setTMaxExpr(undefined);
         }
+      }
+      if (programRef.current.usesLiveInput && liveTapeRef.current!.advanceTo(tt)) {
+        setLiveVersion(liveTapeRef.current!.version);
       }
       tRef.current = tt;
       clock.t = tt;
@@ -444,6 +487,12 @@ export function App() {
         tRef.current = 0;
         clock.t = 0;
         setT(0);
+      }
+      if (programRef.current.usesLiveInput) {
+        setInputMode('input');
+        if (liveTapeRef.current!.advanceTo(tRef.current)) {
+          setLiveVersion(liveTapeRef.current!.version);
+        }
       }
       await audio.current!.start();
       setPlaying(true);
@@ -479,7 +528,32 @@ export function App() {
       setT(v);
     }
   }, []);
-  const resetTime = () => setTime(0);
+  const resetLiveTape = useCallback(() => {
+    liveTapeRef.current!.reset();
+    setLiveVersion(liveTapeRef.current!.version);
+    setLiveResetSeq((n) => n + 1);
+  }, []);
+
+  const handleLivePointer = useCallback((ev: { kind: 'down' | 'move' | 'up'; x: number; y: number; down: boolean }) => {
+    const tape = liveTapeRef.current!;
+    const recording = playingRef.current;
+    const tt = tRef.current;
+    const changed =
+      ev.kind === 'down'
+        ? tape.recordClick(tt, ev.x, ev.y, recording)
+        : tape.recordPointer(tt, ev.x, ev.y, ev.down, recording);
+    // 再生中の pointermove は毎フレームの tick（rAF）にまとめて同期し、再描画スパムを防ぐ
+    if (changed && (ev.kind === 'down' || ev.kind === 'up' || !recording)) {
+      setLiveVersion(tape.version);
+    }
+  }, []);
+
+  const resetTime = () => {
+    setTime(0);
+    if (programRef.current.usesLiveInput || liveTapeRef.current!.tRec > -Infinity) {
+      resetLiveTape();
+    }
+  };
 
   // キーボード: Space で再生 / 停止、← → で t を動かす（Shift で 10 倍）、Home で 0 に戻す。
   // 数式や入力欄を編集中のときは何もしない
@@ -907,6 +981,27 @@ export function App() {
     );
   };
 
+  const addLiveInput = (kind: LiveInputKind) => {
+    setFiles((fs) =>
+      fs.map((f) => {
+        if (f.name !== activeFile.name) return f;
+        const cur = f.liveInputs ?? [];
+        if (cur.includes(kind)) return f;
+        return { ...f, liveInputs: [...cur, kind] };
+      }),
+    );
+  };
+
+  const removeLiveInput = (kind: LiveInputKind) => {
+    setFiles((fs) =>
+      fs.map((f) => {
+        if (f.name !== activeFile.name || !f.liveInputs) return f;
+        const next = f.liveInputs.filter((k) => k !== kind);
+        return { ...f, liveInputs: next.length > 0 ? next : undefined };
+      }),
+    );
+  };
+
   const upsertExport = (binding: ExportBinding) => {
     setFiles((fs) =>
       fs.map((f) => {
@@ -1082,6 +1177,8 @@ export function App() {
       setMedia(p.media ?? []);
       setLoadingMediaIds(new Set((p.media ?? []).map((m) => m.id)));
       setTime(0);
+      resetLiveTape();
+      setInputMode('camera');
       setShowPrelude(p.active === PRELUDE);
       setTimelapse(null);
       markSaved(projectSig(p.name, p.files, p.graph));
@@ -1130,6 +1227,8 @@ export function App() {
     mediaBlobsRef.current.clear();
     void clearMediaBlobs();
     setTime(0);
+    resetLiveTape();
+    setInputMode('camera');
     setShowPrelude(false);
     setTimelapse(null);
     setFocusId(firstRow.id);
@@ -1331,6 +1430,9 @@ export function App() {
             snapshotRef={snapshotRef}
             onSize={setCanvasSize}
             onDrawMs={setMs3d}
+            inputMode={activeInputMode}
+            onLivePointer={handleLivePointer}
+            liveVersion={liveVersion}
           />
         ) : (
           <GraphCanvas
@@ -1340,6 +1442,11 @@ export function App() {
             program={program}
             source={source}
             mediaEntries={mediaEntries}
+            liveInputTape={liveTapeRef.current!}
+            liveInputVersion={liveVersion}
+            liveInputResetSeq={liveResetSeq}
+            inputMode={activeInputMode}
+            onLivePointer={handleLivePointer}
             step={step}
             curveSteps={curveSteps}
             dark={dark}
@@ -1367,6 +1474,26 @@ export function App() {
               <button onClick={() => (activeFile.dim === '3d' ? setView3d(resetView3DPose) : setView(DEFAULT_VIEW))} title="向き・注視点・表示範囲を初期状態に戻す">
                 ⟲ 原点に戻す
               </button>
+              {program.usesLiveInput && (
+                <div className="input-mode-toggle" role="group" aria-label="操作モード">
+                  <button
+                    type="button"
+                    className={activeInputMode === 'input' ? 'active' : undefined}
+                    onClick={() => setInputMode('input')}
+                    title="キャンバス上の操作を pointer(t) / pressed(t) へ送る（視点は動かない）"
+                  >
+                    入力
+                  </button>
+                  <button
+                    type="button"
+                    className={activeInputMode === 'camera' ? 'active' : undefined}
+                    onClick={() => setInputMode('camera')}
+                    title="ドラッグ・ホイールでカメラ・表示範囲を動かす"
+                  >
+                    カメラ移動
+                  </button>
+                </div>
+              )}
             </div>
             <div className="graph-tools-right">
               {activeFile.dim === '3d' ? (
@@ -1533,6 +1660,7 @@ export function App() {
               <ImportBar
                 imports={activeFile.imports ?? []}
                 renderImports={activeFile.renderImports ?? []}
+                liveInputs={activeFile.liveInputs ?? []}
                 media={media}
                 mediaEntries={mediaEntries}
                 fileMeta={new Map(files.map((f) => [f.name, { dim: f.dim, view: f.view, view3d: f.view3d }]))}
@@ -1548,6 +1676,8 @@ export function App() {
                 onRemove={removeImport}
                 onAddRender={addRenderImport}
                 onRemoveRender={removeRenderImport}
+                onAddLiveInput={addLiveInput}
+                onRemoveLiveInput={removeLiveInput}
                 onAddMedia={addMediaFile}
                 onRemoveMedia={removeMedia}
                 onRenameMedia={renameMedia}
@@ -1714,6 +1844,8 @@ function projectSig(name: string, files: SourceFile[], graph: GraphStyle): strin
     files: files.map((f) => ({
       name: f.name,
       imports: f.imports ?? [],
+      renderImports: f.renderImports ?? [],
+      liveInputs: f.liveInputs ?? [],
       exports: f.exports ?? [],
       rows: f.rows.map(({ id: _, ...r }) => r),
     })),

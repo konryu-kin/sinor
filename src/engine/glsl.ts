@@ -480,6 +480,9 @@ ${body}
     if (this.done.has(sig)) return { fnames, complex, mat, nativeN };
     if (def.external) {
       const ext = def.external;
+      if (ext.liveInput || ext.kind === 'live') {
+        throw new GlslUnsupported('因果的入力信号は GPU では計算できません');
+      }
       const slot = this.registerSampler(ext.id, ext.kind);
       const n = argDims.reduce((s, d) => s + slots(d), 0);
       const params = Array.from({ length: n }, (_, i) => `float a${i}`).join(', ');

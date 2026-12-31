@@ -402,6 +402,7 @@ export function parseProject(text: string, fileName?: string): Project {
         rows?: unknown;
         imports?: unknown;
         renderImports?: unknown;
+        liveInputs?: unknown;
         exports?: unknown;
         dim?: unknown;
         view?: unknown;
@@ -415,6 +416,9 @@ export function parseProject(text: string, fileName?: string): Project {
       const renderImps = Array.isArray(f.renderImports)
         ? [...new Set(f.renderImports.map((s) => sanitizeName(String(s))).filter((s) => s && s !== PRELUDE))]
         : [];
+      const liveImps = Array.isArray(f.liveInputs)
+        ? ([...new Set(f.liveInputs.filter((s): s is 'pointer' => s === 'pointer'))] as ('pointer')[])
+        : [];
       const exps = sanitizeExports(f.exports);
       const fv = validView(f.view);
       const fv3 = sanitizeView3D(f.view3d);
@@ -423,6 +427,7 @@ export function parseProject(text: string, fileName?: string): Project {
         rows: parseRows(f.rows),
         ...(imps.length > 0 ? { imports: imps } : {}),
         ...(renderImps.length > 0 ? { renderImports: renderImps } : {}),
+        ...(liveImps.length > 0 ? { liveInputs: liveImps } : {}),
         ...(exps.length > 0 ? { exports: exps } : {}),
         ...(f.dim === '3d' ? { dim: '3d' as const } : {}),
         ...(fv ? { view: fv } : {}),

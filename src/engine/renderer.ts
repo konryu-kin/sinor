@@ -2522,6 +2522,10 @@ function drawImplicit(
   step: number,
   eps: number,
 ): { evals: number; truncated: boolean } {
+  // 完全に透明な陰関数・不等式は計算ごとスキップする
+  if (plot.style.opacity <= 0 && plot.style.fillOpacity <= 0) {
+    return { evals: 0, truncated: false };
+  }
   const conds = plot.conds;
   const budget = Math.max(IMPLICIT_BUDGET, IMPLICIT_BUDGET_PER_CELL * Math.ceil(w / step) * Math.ceil(h / step));
   // 許容誤差 0 の等式は「線」、不等式と許容誤差つきの等式（|g| ≤ eps の帯）は「領域」として描く

@@ -37,6 +37,8 @@ import {
 } from './glsl';
 import { compileFast } from './jsgen';
 import { specializeHigherOrder } from './higherOrder';
+import { createLiveInputSamplers, LIVE_INPUT_NAMES, LiveInputTape, type LiveInputKind } from './liveInput';
+export type { LiveInputKind };
 import { isMatrixShape, shapeDims, shapeFromDims } from './matrix';
 import { OdeSolver, rewriteOdeStateCalls, type OdeSystemSpec, type OdeVarSpec } from './ode';
 import { resolveStyle, type BlendMode, type RowStyle, type Style } from './style';
@@ -200,6 +202,8 @@ export interface SourceFile {
   imports?: string[];
   // 描画結果を関数 tab(x, y) -> (r, g, b, a) として読み込む別ファイルの名前
   renderImports?: string[];
+  // 因果的入力信号（pointer 等）の import（UI の import チップで管理）
+  liveInputs?: LiveInputKind[];
   // 数式の変数をカメラ・表示範囲などの外部パラメータへ出力する対応付け（UI の export 欄で管理）
   exports?: ExportBinding[];
   // タブごとの次元モード（既定は '2d'）
@@ -442,6 +446,8 @@ export interface BuildOptions {
   limits?: ComputeLimits;
   // メディア等の外部サンプラー（name -> ExternalSampler）
   samplers?: Map<string, ExternalSampler>;
+  // 因果的入力信号（pointer(t) 等）の録画テープ
+  liveInputTape?: LiveInputTape;
   // まだ読み込み・デコード中のメディア関数名（未定義エラーの代わりに読み込み中と表示する）
   pendingMedia?: ReadonlySet<string>;
   // 出力インポートの循環検出用（内部利用）
@@ -515,6 +521,8 @@ export interface Program {
   exportCandidates: string[];
   // 1 階 ODE のソルバー（発散時刻の警告表示・FRP 連携用）
   odeSolvers: Map<string, OdeSolver>;
+  // 因果的入力信号（pointer(t) 等）を直接または間接に使用しているか（操作モード切替 UI の表示条件）
+  usesLiveInput: boolean;
 }
 
 const RESERVED = new Set(['x', 'y', 't', ...Object.keys(CONSTANTS)]);
@@ -572,6 +580,7 @@ export function buildProgram(sourceFiles: SourceFile[], activeName: string, opti
     exportErrors: new Map(),
     exportCandidates: [],
     odeSolvers: new Map(),
+    usesLiveInput: false,
   };
   const reserved = program.space ? RESERVED_3D : RESERVED;
   const mediaNames = new Set<string>();
@@ -584,6 +593,10 @@ export function buildProgram(sourceFiles: SourceFile[], activeName: string, opti
   const byName = new Map(files.map((f) => [f.name, f]));
   const active = byName.get(activeName);
   if (!active) return program;
+  const hasPointerImport = !!active.liveInputs?.includes('pointer');
+  if (hasPointerImport) {
+    for (const name of LIVE_INPUT_NAMES) mediaNames.add(name);
+  }
   const renderTabNames = new Set<string>();
   for (const tabName of active.renderImports ?? []) {
     if (tabName !== PRELUDE && byName.has(tabName)) renderTabNames.add(tabName);
@@ -769,6 +782,26 @@ export function buildProgram(sourceFiles: SourceFile[], activeName: string, opti
         });
       }
       if (sampler.name.length >= 2) words.add(sampler.name);
+    }
+  }
+  // 因果的入力信号（pointer(t), pressed(t), clickCount(t), clickTime(n), clickPos(n)）を登録する
+  const liveTape = options.liveInputTape ?? new LiveInputTape();
+  if (hasPointerImport) {
+    for (const sampler of createLiveInputSamplers(liveTape)) {
+      const key = fnKey(sampler.name, 0);
+      if (!fns.has(key)) {
+        fns.set(key, {
+          key,
+          name: sampler.name,
+          subCount: 0,
+          argCount: sampler.argCount,
+          general: null,
+          cases: [],
+          external: sampler,
+          file: PRELUDE,
+        });
+      }
+      words.add(sampler.name);
     }
   }
   if (options.pendingMedia) {
@@ -979,12 +1012,19 @@ export function buildProgram(sourceFiles: SourceFile[], activeName: string, opti
         }
       }
 
-      const solver = new OdeSolver(t0, Float64Array.from(y0List), rhsFns, { usesLiveInput: false });
+      const sysUsesLive = rewrittenRhs.some((r) => compiler.usesLiveInput(r, rhsParamNames));
+      const solver = new OdeSolver(t0, Float64Array.from(y0List), rhsFns, { usesLiveInput: sysUsesLive });
+      if (sysUsesLive) {
+        solver.liveInputLimit = () => liveTape.tRec;
+        solver.liveInputStableLimit = () => liveTape.stableTRec;
+        solver.liveInputVersion = () => liveTape.version;
+        program.usesLiveInput = true;
+      }
       program.odeSolvers.set(sys.rowId, solver);
       for (const vi of varInfos) {
         const def = fns.get(fnKey(vi.spec.name, 0));
         if (def) {
-          def.ode = { solver, offset: vi.offset, returnShape: vi.shape, usesLiveInput: false };
+          def.ode = { solver, offset: vi.offset, returnShape: vi.shape, usesLiveInput: sysUsesLive };
         }
       }
       if (isActiveRow.has(sys.rowId)) {
@@ -1228,6 +1268,62 @@ export function buildProgram(sourceFiles: SourceFile[], activeName: string, opti
     for (const [id, r] of results) {
       if ((r.status === 'plot' || r.status === 'definition') && (r.visual === 'line' || r.visual === 'point')) {
         results.set(id, { ...r, visual: r.visual === 'line' ? 'curve3d' : 'point3d' });
+      }
+    }
+  }
+
+  // アクティブ行（描画・変数・export・ODE）が因果的入力信号を実際に参照しているか判定する
+  if (hasPointerImport && !program.usesLiveInput) {
+    const checkNode = (n: Node, params: string[] = []): boolean => compiler.usesLiveInput(n, params);
+    outer: for (const p of others) {
+      for (const item of p.stmt.items) {
+        if (checkNode(item)) {
+          program.usesLiveInput = true;
+          break outer;
+        }
+      }
+      for (const c of p.stmt.clauses) {
+        if (c.kind === 'where') {
+          for (const d of c.defs) {
+            if (checkNode(d.value)) {
+              program.usesLiveInput = true;
+              break outer;
+            }
+          }
+        } else {
+          for (const s of c.items) {
+            if (s.kind === 'range' && (checkNode(s.lo) || checkNode(s.hi))) {
+              program.usesLiveInput = true;
+              break outer;
+            }
+            if (s.kind === 'cond' && s.cond.items.some((it) => checkNode(it))) {
+              program.usesLiveInput = true;
+              break outer;
+            }
+            if (s.kind === 'list' && s.list.items.some((it) => checkNode(it))) {
+              program.usesLiveInput = true;
+              break outer;
+            }
+          }
+        }
+      }
+    }
+    if (!program.usesLiveInput) {
+      for (const def of vars.values()) {
+        if (isActiveRow.has(def.rowId) && checkNode(def.body)) {
+          program.usesLiveInput = true;
+          break;
+        }
+      }
+    }
+    if (!program.usesLiveInput) {
+      for (const b of active.exports ?? []) {
+        if (b.enabled === false) continue;
+        const vdef = vars.get(b.varName.trim());
+        if (vdef && checkNode(vdef.body)) {
+          program.usesLiveInput = true;
+          break;
+        }
       }
     }
   }

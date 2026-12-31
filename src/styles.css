@@ -2465,6 +2465,34 @@ body.resizing-y * {
   border-color: var(--accent);
 }
 
+.input-mode-toggle {
+  display: inline-flex;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  overflow: hidden;
+  height: 28px;
+}
+
+.input-mode-toggle > button {
+  background: transparent;
+  border: none;
+  padding: 0 9px;
+  font-size: 12px;
+  cursor: pointer;
+  color: var(--fg);
+}
+
+.input-mode-toggle > button + button {
+  border-left: 1px solid var(--border);
+}
+
+.input-mode-toggle > button.active {
+  background: var(--accent);
+  color: var(--on-accent);
+  font-weight: 600;
+}
+
 /* Blender 風の 3D 視点ギズモ */
 .view-gizmo {
   position: absolute;
