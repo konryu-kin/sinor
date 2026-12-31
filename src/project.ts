@@ -12,7 +12,7 @@ import {
   type SourceFile,
 } from './engine/program';
 import { DEFAULT_VIEW, type View } from './engine/renderer';
-import { DEFAULT_GRAPH_STYLE, sanitizeGraphStyle, sanitizeStyle, type GraphStyle } from './engine/style';
+import { DEFAULT_GRAPH_STYLE, sanitizeGraphStyle, sanitizeStyle, type GraphStyle, type RowStyle } from './engine/style';
 import { buildZip, readZip } from './exporters';
 import { extFromMime, type MediaAsset } from './media';
 import { sanitizeView3D } from './space/geometry';
@@ -210,10 +210,17 @@ export const PALETTE = ['#399ee6', '#e8833a', '#2e9e7c', '#a37acc', '#e65050', '
 let nextId = 0;
 export const newId = () => `r${Date.now().toString(36)}${(nextId++).toString(36)}`;
 
-const toRows = (items: (string | [string, boolean, RowInterpret?])[]): Row[] =>
+const toRows = (items: (string | [string, boolean, RowInterpret?, RowStyle?])[]): Row[] =>
   items.map((item, i) => {
-    const [latex, hidden, interpret] = typeof item === 'string' ? [item, false, undefined] : item;
-    return { id: newId(), latex, color: PALETTE[i % PALETTE.length], hidden, ...(interpret ? { interpret } : {}) };
+    const [latex, hidden, interpret, style] = typeof item === 'string' ? [item, false, undefined, undefined] : item;
+    return {
+      id: newId(),
+      latex,
+      color: PALETTE[i % PALETTE.length],
+      hidden,
+      ...(interpret ? { interpret } : {}),
+      ...(style ? { style } : {}),
+    };
   });
 
 // 標準ライブラリ。sinor の式で書かれていて、ユーザーが自由に書き換えられる
@@ -233,15 +240,19 @@ export const PRELUDE_ROWS = (): Row[] =>
 
 const SAMPLE_ROWS = (): Row[] =>
   toRows([
-    'y=\\sin\\left(x+t\\right)',
-    'x^{2}+y^{2}=16',
-    '\\cos x\\ge1',
-    'y=\\begin{cases}-x&x<0\\\\\\frac{x^{2}}{2}&\\operatorname{otherwise}\\end{cases}',
-    'a_{0}=4\na_{n}=\\frac{a_{n-1}}{2}+1',
-    '\\left(n,a_{n}\\right)\\operatorname{for}n=0,1,\\ldots,6',
-    '\\left(3\\cos t,2\\sin3t\\right)\\operatorname{for}0\\le t\\le2\\pi',
-    ['\\left(\\frac{\\operatorname{atan}_{2}\\left(y,x\\right)}{2\\pi},\\frac{1}{1+0.1\\left(x^{2}+y^{2}\\right)}\\right)', true, 'color-hv'],
-    ['\\left(220+110\\sin\\left(2t\\right),0.2\\right)', true, 'tone'],
+    [
+      '\\frac{4}{5}\\le\\operatorname{Re}\\left(\\left(\\left(x+yi\\right)^{6}\\right)^{\\frac{1}{6}}\\right)\\le1',
+      false,
+      undefined,
+      { colorExpr: 'C', colorSpace: 'hsv', fillOpacity: 1, lineHidden: true },
+    ],
+    [
+      '\\prod_{n=0}^{2}\\left(x,y\\right)\\left(\\cos\\theta,\\sin\\theta\\right)=0\n\\operatorname{for}\\operatorname{fract}\\left(\\frac{1}{\\left|\\left(x,y\\right)\\right|}\\right)\\ge\\frac{1}{2}\n\\operatorname{where}\\theta=\\frac{n}{3}\\tau',
+      false,
+      undefined,
+      { colorExpr: 'C', colorSpace: 'hsv', width: 6 },
+    ],
+    'C=\\left(0.122+\\frac{x+y}{100},0.824,1\\right)',
   ]);
 
 export function newProject(): Project {
