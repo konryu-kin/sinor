@@ -842,10 +842,20 @@ interface MlAtomLike {
   type?: string;
   command?: string;
   parent?: MlAtomLike;
+  parentBranch?: string | [number, number];
 }
 
 const isOpNameAtom = (atom: MlAtomLike | null | undefined): boolean =>
   atom?.command === '\\operatorname' || atom?.command === '\\operatorname*';
+
+function sameParentBranch(a: MlAtomLike | undefined, b: MlAtomLike | undefined): boolean {
+  if (!a || !b || a.parent !== b.parent) return false;
+  if (a.parentBranch === b.parentBranch) return true;
+  if (Array.isArray(a.parentBranch) && Array.isArray(b.parentBranch)) {
+    return a.parentBranch[0] === b.parentBranch[0] && a.parentBranch[1] === b.parentBranch[1];
+  }
+  return false;
+}
 
 function moveAcrossOperatorname(mf: MathfieldElement, dir: 'forward' | 'backward'): boolean {
   if (!mf.selectionIsCollapsed || mf.mode === 'latex') return false;
@@ -866,10 +876,10 @@ function moveAcrossOperatorname(mf: MathfieldElement, dir: 'forward' | 'backward
     const prev = guard === 0 ? prevAtom : model.at(dir === 'forward' ? curPos - 1 : curPos + 1);
     const atPhantom =
       dir === 'forward'
-        ? (curAtom?.type === 'first' && isOpNameAtom(curAtom.parent)) ||
-          (isOpNameAtom(curAtom) && prev?.parent === curAtom)
-        : (isOpNameAtom(prev) && curAtom?.parent === prev) ||
-          (prev?.type === 'first' && isOpNameAtom(prev.parent));
+        ? (curAtom?.type === 'first' && isOpNameAtom(curAtom.parent) && curAtom.parentBranch === 'body') ||
+          (isOpNameAtom(curAtom) && prev?.parent === curAtom && prev?.parentBranch === 'body')
+        : (isOpNameAtom(prev) && curAtom?.parent === prev && curAtom?.parentBranch === 'body') ||
+          (prev?.type === 'first' && isOpNameAtom(prev.parent) && prev.parentBranch === 'body');
     if (!atPhantom) break;
     if (dir === 'forward' ? curPos >= mf.lastOffset : curPos <= 0) break;
     mf.executeCommand(cmd);
@@ -880,7 +890,14 @@ function moveAcrossOperatorname(mf: MathfieldElement, dir: 'forward' | 'backward
 
 function exitRomanAtEnd(mf: MathfieldElement): boolean {
   if (!mf.selectionIsCollapsed || mf.mode === 'latex' || mf.readOnly) return false;
+  const model = (mf as unknown as {
+    _mathfield?: { model?: { at: (i: number) => MlAtomLike | undefined } };
+  })._mathfield?.model;
   const pos = mf.position;
+  const curAtom = model?.at(pos);
+  // \operatorname{…} の本体内の文字は MathLive が部分直列化で \mathrm{…} として返すため、
+  // ここでは再変換しない（下付き・上付きとの境界跨ぎ破壊も防ぐ）
+  if (curAtom && isOpNameAtom(curAtom.parent) && curAtom.parentBranch === 'body') return false;
   const before = mf.getValue(0, pos, 'latex');
   const after = mf.getValue(pos, mf.lastOffset, 'latex');
 
@@ -924,6 +941,8 @@ function exitRomanAtEnd(mf: MathfieldElement): boolean {
   while (end < mf.lastOffset && mf.getValue(0, end + 1, 'latex') === before) end++;
   const start = findRangeStart(mf, end, rawMatch);
   if (start < 0) return false;
+  // 置換範囲がブランチ境界（\operatorname{iter} の本体と下付き _{4} など）を跨がないことを保証する
+  if (model && !sameParentBranch(model.at(start === 0 ? 0 : start + 1), model.at(end))) return false;
   mf.selection = { ranges: [[start, end]] };
   const replacement = inOperatorname(before) ? word : `\\operatorname{${word}}`;
   mf.insert(replacement, { insertionMode: 'replaceSelection', selectionMode: 'after' });
