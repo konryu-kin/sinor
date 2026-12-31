@@ -22,9 +22,9 @@ describe('プロジェクトの名前', () => {
 
   it('名前のないファイルは、ファイル名から名前を付ける', () => {
     const { name: _, ...noName } = newProject();
-    expect(parseProject(JSON.stringify(noName), 'spiral.photon.json').name).toBe('spiral');
-    expect(parseProject(JSON.stringify(noName), 'spiral.photon (2).json').name).toBe('spiral');
-    expect(parseProject(JSON.stringify(noName), 'untitled.photon (1).json').name).toBe('');
+    expect(parseProject(JSON.stringify(noName), 'spiral.sinor.json').name).toBe('spiral');
+    expect(parseProject(JSON.stringify(noName), 'spiral.sinor (2).json').name).toBe('spiral');
+    expect(parseProject(JSON.stringify(noName), 'untitled.sinor (1).json').name).toBe('');
     expect(parseProject(JSON.stringify(noName)).name).toBe('');
   });
 

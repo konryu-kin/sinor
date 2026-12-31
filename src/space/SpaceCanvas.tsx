@@ -1,4 +1,4 @@
-// photon3D のグラフ。ドラッグで回し、Shift+ドラッグ（または右ドラッグ）でパン、ホイールで拡大・縮小する。
+// sinor3D のグラフ。ドラッグで回し、Shift+ドラッグ（または右ドラッグ）でパン、ホイールで拡大・縮小する。
 // WebGL のキャンバスの上に、軸の名前と目盛りの数を書く 2D のキャンバスを重ねる。
 
 import { useEffect, useRef, useState, type RefObject } from 'react';

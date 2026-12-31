@@ -1,6 +1,6 @@
 // オフライン用の Service Worker。
 // 一度開いたファイルをキャッシュに入れておき、ネットにつながらないときはキャッシュから返す。
-const CACHE = 'photon-v1';
+const CACHE = 'sinor-v1';
 
 self.addEventListener('install', () => self.skipWaiting());
 self.addEventListener('activate', (e) => e.waitUntil(self.clients.claim()));

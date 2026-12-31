@@ -154,7 +154,7 @@ export function encodeCmykTiff(width: number, height: number, rgba: Uint8Clamped
 export async function saveImage(
   img: ImageData,
   colorMode: 'rgb' | 'cmyk',
-  name = 'photon',
+  name = 'sinor',
 ): Promise<{ size: number; blob: Blob; filename: string; how: MediaSaveResult }> {
   if (colorMode === 'cmyk') {
     const tiff = encodeCmykTiff(img.width, img.height, img.data);
@@ -169,7 +169,7 @@ export async function saveImage(
   return { size: blob.size, blob, filename, how };
 }
 
-export function saveSvg(svg: string, name = 'photon'): number {
+export function saveSvg(svg: string, name = 'sinor'): number {
   const blob = new Blob([svg], { type: 'image/svg+xml;charset=utf-8' });
   download(blob, `${name}.svg`);
   return blob.size;

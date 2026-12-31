@@ -394,7 +394,7 @@ export interface BuildOptions {
   maxDepth?: number;
   // 許容誤差。条件分岐の比較と陰関数・不等式の判定で、これ以内のずれなら成り立つとみなす
   tolerance?: number;
-  // 3次元（photon3D）として組み立てる。z も予約され、z = f(x, y) や x, y の式は曲面になる
+  // 3次元（sinor3D）として組み立てる。z も予約され、z = f(x, y) や x, y の式は曲面になる
   space?: boolean;
   // メディア等の外部サンプラー（name -> ExternalSampler）
   samplers?: Map<string, ExternalSampler>;
@@ -2857,7 +2857,7 @@ function compileRow(
   return { kind: 'plot', message: isEq ? '陰関数' : '不等式', visual: isEq ? 'line' : 'ineq' };
 }
 
-// 3次元（photon3D）の行の分類。描けるのは曲面（z=f(x,y), x=f(y,z), y=f(x,z)）、媒介変数曲面、空間曲線、点、音
+// 3次元（sinor3D）の行の分類。描けるのは曲面（z=f(x,y), x=f(y,z), y=f(x,z)）、媒介変数曲面、空間曲線、点、音
 function compileRow3d(
   items: Node[],
   ops: CmpOp[],

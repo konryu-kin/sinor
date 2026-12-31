@@ -1,4 +1,4 @@
-// photon3D の WebGL2 での描画。曲面（陰影と格子つき）、太さのある線、丸い点、箱と軸。
+// sinor3D の WebGL2 での描画。曲面（陰影と格子つき）、太さのある線、丸い点、箱と軸。
 // 図形（Scene）は変わったときだけ GPU に送り、カメラを回すときは行列だけ変えて描き直す。
 
 import { bindExternalSamplers, extractSamplerUniforms, type CachedTexture, type CompiledSamplers } from '../engine/gpu';

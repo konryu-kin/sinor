@@ -1,4 +1,4 @@
-// photon 用の MathLive 仮想キーボード定義と、Enter / Shift+Enter / Backspace / Space / " / Tab の操作同期。
+// sinor 用の MathLive 仮想キーボード定義と、Enter / Shift+Enter / Backspace / Space / " / Tab の操作同期。
 // PC キーボードのない環境向けに「JIS 109 配列」と、
 // PC にない「数学記号」「ギリシャ文字」の 3 タブ構成にする。
 // すべての有効キーは builtins.ts / parser.ts で実際に使えるものだけに絞り、
@@ -9,25 +9,25 @@ import { fixStuckFenceDelete } from './MathInput';
 
 type Key = string | Partial<VirtualKeyboardKeycap>;
 
-// スタイル本体は src/styles.css（body > .ML__keyboard）で photon の UI トークンにそろえる。
-// 複数タグを含む数式ラベルは .photon-vk-inline の単一 span で包み、flex 縦積みを防ぐ。
-const inline = (html: string) => `<span class="photon-vk-inline">${html}</span>`;
+// スタイル本体は src/styles.css（body > .ML__keyboard）で sinor の UI トークンにそろえる。
+// 複数タグを含む数式ラベルは .sinor-vk-inline の単一 span で包み、flex 縦積みを防ぐ。
+const inline = (html: string) => `<span class="sinor-vk-inline">${html}</span>`;
 
 // 次の式（左へ戻る ↵）と式内改行（字下げして次段へ続く ↳）をアイコンの向きと色味で区別する
 const NEXT_EXPR_ICON =
-  '<svg class="photon-vk-enter-icon" viewBox="0 0 20 20" width="18" height="18" aria-hidden="true">' +
+  '<svg class="sinor-vk-enter-icon" viewBox="0 0 20 20" width="18" height="18" aria-hidden="true">' +
   '<path d="M15 4v6a1.5 1.5 0 0 1-1.5 1.5H5" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/>' +
   '<path d="M8.5 8 5 11.5 8.5 15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/>' +
   '</svg>';
 
 const NEWLINE_ICON =
-  '<svg class="photon-vk-enter-icon" viewBox="0 0 20 20" width="18" height="18" aria-hidden="true">' +
+  '<svg class="sinor-vk-enter-icon" viewBox="0 0 20 20" width="18" height="18" aria-hidden="true">' +
   '<path d="M5 4v6a1.5 1.5 0 0 0 1.5 1.5H15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/>' +
   '<path d="M11.5 8 15 11.5 11.5 15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/>' +
   '</svg>';
 
 const NEWLINE_HINT_ICON =
-  '<svg class="photon-vk-shift-icon" viewBox="0 0 16 16" width="11" height="11" aria-hidden="true">' +
+  '<svg class="sinor-vk-shift-icon" viewBox="0 0 16 16" width="11" height="11" aria-hidden="true">' +
   '<path d="M3.5 3v5a1.5 1.5 0 0 0 1.5 1.5h7.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>' +
   '<path d="M9.5 6.5 12.5 9.5 9.5 12.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>' +
   '</svg>';
@@ -37,17 +37,17 @@ const enterKey = (width: 1.0 | 1.5 | 2.0 = 1.0, newline = false, shiftHint = fal
     ? {
         label: NEWLINE_ICON,
         tooltip: '式の中で改行 / cases の枝を追加（Shift+Enter）',
-        class: 'action photon-vk-enter photon-vk-shift-on',
+        class: 'action sinor-vk-enter sinor-vk-shift-on',
         width,
-        command: ['performWithFeedback', 'photon-newline'],
+        command: ['performWithFeedback', 'sinor-newline'],
       }
     : {
         label: NEXT_EXPR_ICON,
         ...(shiftHint ? { shift: { label: NEWLINE_HINT_ICON } } : {}),
         tooltip: '次の式を追加（Enter / Shift+Enter で式内改行）',
-        class: 'action photon-vk-enter',
+        class: 'action sinor-vk-enter',
         width,
-        command: ['performWithFeedback', 'photon-enter'],
+        command: ['performWithFeedback', 'sinor-enter'],
       };
 
 const tabKey = (width: 1.0 | 1.5 | 2.0 = 2.0): Key => ({
@@ -55,7 +55,7 @@ const tabKey = (width: 1.0 | 1.5 | 2.0 = 2.0): Key => ({
   tooltip: '次の欄へ移動 / 補完を確定（Tab）',
   class: 'action',
   width,
-  command: ['performWithFeedback', 'photon-tab'],
+  command: ['performWithFeedback', 'sinor-tab'],
 });
 
 const backspaceKey: Key = {
@@ -84,20 +84,20 @@ const spaceKey = (width: 1.0 | 2.0 | 5.0 = 2.0): Key => ({
   tooltip: '空白（Space）',
   class: 'action',
   width,
-  command: ['performWithFeedback', 'photon-space'],
+  command: ['performWithFeedback', 'sinor-space'],
 });
 
 // 通常の記号キーと同じ明るさにする（action は付けない）
 const quoteKey: Key = {
   label: '"',
   tooltip: 'ローマン体の名前（"）',
-  command: ['performWithFeedback', 'photon-quote'],
+  command: ['performWithFeedback', 'sinor-quote'],
 };
 
 const primeKey: Key = {
   label: "'",
   tooltip: 'ダッシュ（変数名用）',
-  command: ['performWithFeedback', 'photon-prime'],
+  command: ['performWithFeedback', 'sinor-prime'],
 };
 
 const sep: Key = { class: 'separator w5' };
@@ -107,14 +107,14 @@ const kwKey = (word: string, insert: string, width: 1.0 | 1.5 | 2.0 = 1.0, toolt
   insert,
   width,
   tooltip: tooltip ?? word,
-  class: 'small photon-vk-nowrap photon-vk-kw',
+  class: 'small sinor-vk-nowrap sinor-vk-kw',
 });
 
-// photon で使わない物理キー（JIS 配列の位置関係を保つためグレーアウトで残す）
+// sinor で使わない物理キー（JIS 配列の位置関係を保つためグレーアウトで残す）
 const disabledKey = (label: string, shiftHint?: string): Key => ({
   label,
   ...(shiftHint ? { shift: { label: shiftHint } } : {}),
-  class: 'MLK__keycap photon-vk-disabled',
+  class: 'MLK__keycap sinor-vk-disabled',
 });
 
 const charRow = (chars: string): Key[] =>
@@ -125,9 +125,9 @@ const makePcLayer = (id: string, upper: boolean) => {
     label: '⇧',
     tooltip: upper ? '小文字に戻す（Shift）' : '大文字・記号にする（Shift）',
     // MathLive は class に単独の "shift" が含まれると自前シフト扱いして command を無視するため付けない
-    class: upper ? 'action photon-vk-shift-on' : 'action',
+    class: upper ? 'action sinor-vk-shift-on' : 'action',
     width: 1.5,
-    command: ['switchKeyboardLayer', upper ? 'photon-pc-lower' : 'photon-pc-upper'],
+    command: ['switchKeyboardLayer', upper ? 'sinor-pc-lower' : 'sinor-pc-upper'],
   };
   const ch = (s: string) => (upper ? s.toUpperCase() : s);
 
@@ -196,7 +196,7 @@ const makePcLayer = (id: string, upper: boolean) => {
         ...charRow(ch('zxcvbnm')),
         { latex: ',', shift: { label: '<' } },
         { latex: '.', shift: { label: '>' } },
-        { label: '/', command: ['performWithFeedback', 'photon-frac'], tooltip: '分数' },
+        { label: '/', command: ['performWithFeedback', 'sinor-frac'], tooltip: '分数' },
         disabledKey('\\', '_'),
         shiftKey,
       ];
@@ -206,35 +206,35 @@ const makePcLayer = (id: string, upper: boolean) => {
   return { id, rows: [row1, row2, row3, row4, row5] };
 };
 
-export const PHOTON_KEYBOARD_LAYOUTS: VirtualKeyboardLayout[] = [
+export const SINOR_KEYBOARD_LAYOUTS: VirtualKeyboardLayout[] = [
   {
-    id: 'photon-pc',
+    id: 'sinor-pc',
     label: 'PC',
     tooltip: 'PC キーボード（JIS 配列）',
     displayEditToolbar: false,
-    layers: [makePcLayer('photon-pc-lower', false), makePcLayer('photon-pc-upper', true)],
+    layers: [makePcLayer('sinor-pc-lower', false), makePcLayer('sinor-pc-upper', true)],
   },
   {
-    id: 'photon-math',
+    id: 'sinor-math',
     label: '数学記号',
     tooltip: 'PC キーボードにない数学記号・構文',
     displayEditToolbar: false,
     layers: [
       {
-        id: 'photon-math-layer',
+        id: 'sinor-math-layer',
         // 各行の幅合計を 11.0 にそろえ、複数タグのラベルは inline(...) で横一列に保つ
         rows: [
           [
-            { latex: 'x^{2}', label: inline('<i>x</i>²'), insert: '^{2}', tooltip: '2 乗', class: 'photon-vk-nowrap' },
-            { latex: 'x^{n}', label: inline('<i>x</i><sup><i>n</i></sup>'), insert: '^{#?}', tooltip: '累乗', class: 'photon-vk-nowrap' },
-            { latex: 'x_{n}', label: inline('<i>x</i><sub><i>n</i></sub>'), insert: '_{#?}', tooltip: '添字', class: 'photon-vk-nowrap' },
-            { label: '⁄', command: ['performWithFeedback', 'photon-frac'], tooltip: '分数' },
+            { latex: 'x^{2}', label: inline('<i>x</i>²'), insert: '^{2}', tooltip: '2 乗', class: 'sinor-vk-nowrap' },
+            { latex: 'x^{n}', label: inline('<i>x</i><sup><i>n</i></sup>'), insert: '^{#?}', tooltip: '累乗', class: 'sinor-vk-nowrap' },
+            { latex: 'x_{n}', label: inline('<i>x</i><sub><i>n</i></sub>'), insert: '_{#?}', tooltip: '添字', class: 'sinor-vk-nowrap' },
+            { label: '⁄', command: ['performWithFeedback', 'sinor-frac'], tooltip: '分数' },
             { label: '√', insert: '\\sqrt{#0}', tooltip: '平方根' },
-            { label: inline('<sup><i>n</i></sup>√'), insert: '\\sqrt[#?]{#0}', tooltip: 'n 乗根', class: 'small photon-vk-nowrap' },
-            { label: inline('|<i>x</i>|'), insert: '\\left|#0\\right|', tooltip: '絶対値・要素数', class: 'small photon-vk-nowrap' },
-            { label: inline('‖<i>x</i>‖'), insert: '\\left\\|#0\\right\\|', tooltip: 'ノルム（長さ）', class: 'small photon-vk-nowrap' },
-            { label: inline('⌊<i>x</i>⌋'), insert: '\\lfloor #0\\rfloor', tooltip: '床関数', class: 'small photon-vk-nowrap' },
-            { label: inline('⌈<i>x</i>⌉'), insert: '\\lceil #0\\rceil', tooltip: '天井関数', class: 'small photon-vk-nowrap' },
+            { label: inline('<sup><i>n</i></sup>√'), insert: '\\sqrt[#?]{#0}', tooltip: 'n 乗根', class: 'small sinor-vk-nowrap' },
+            { label: inline('|<i>x</i>|'), insert: '\\left|#0\\right|', tooltip: '絶対値・要素数', class: 'small sinor-vk-nowrap' },
+            { label: inline('‖<i>x</i>‖'), insert: '\\left\\|#0\\right\\|', tooltip: 'ノルム（長さ）', class: 'small sinor-vk-nowrap' },
+            { label: inline('⌊<i>x</i>⌋'), insert: '\\lfloor #0\\rfloor', tooltip: '床関数', class: 'small sinor-vk-nowrap' },
+            { label: inline('⌈<i>x</i>⌉'), insert: '\\lceil #0\\rceil', tooltip: '天井関数', class: 'small sinor-vk-nowrap' },
             backspaceKey,
           ],
           [
@@ -246,7 +246,7 @@ export const PHOTON_KEYBOARD_LAYOUTS: VirtualKeyboardLayout[] = [
             { latex: '\\tau' },
             { latex: '\\infty', tooltip: '無限大（∞）' },
             { latex: '\\ldots', label: '…', tooltip: '数列の省略（...）' },
-            { label: inline('<i>n</i>!'), insert: '!', tooltip: '階乗（非負整数）', class: 'small photon-vk-nowrap' },
+            { label: inline('<i>n</i>!'), insert: '!', tooltip: '階乗（非負整数）', class: 'small sinor-vk-nowrap' },
             { label: 'Γ', insert: '\\Gamma\\left(#0\\right)', tooltip: 'ガンマ関数', class: 'small tex' },
             tabKey(1.0),
           ],
@@ -254,9 +254,9 @@ export const PHOTON_KEYBOARD_LAYOUTS: VirtualKeyboardLayout[] = [
             { label: '∑', insert: '\\sum_{#?}^{#?}', tooltip: '総和（sum）' },
             { label: '∏', insert: '\\prod_{#?}^{#?}', tooltip: '総乗（prod）' },
             { label: '∫', insert: '\\int_{#?}^{#?}#?\\differentialD #?', tooltip: '定積分（int）' },
-            { label: inline('d/d<i>x</i>'), insert: '\\frac{\\differentialD}{\\differentialD #?}', width: 1.5, tooltip: '1 階微分', class: 'small photon-vk-nowrap' },
-            { label: inline('d<sup><i>n</i></sup>/d<i>x</i><sup><i>n</i></sup>'), insert: '\\frac{\\differentialD^{#?}}{\\differentialD #?^{#?}}', width: 1.5, tooltip: 'n 階微分', class: 'small photon-vk-nowrap' },
-            { label: inline('bmod'), insert: '\\bmod', width: 1.5, tooltip: '剰余（a bmod b）', class: 'small photon-vk-nowrap photon-vk-kw' },
+            { label: inline('d/d<i>x</i>'), insert: '\\frac{\\differentialD}{\\differentialD #?}', width: 1.5, tooltip: '1 階微分', class: 'small sinor-vk-nowrap' },
+            { label: inline('d<sup><i>n</i></sup>/d<i>x</i><sup><i>n</i></sup>'), insert: '\\frac{\\differentialD^{#?}}{\\differentialD #?^{#?}}', width: 1.5, tooltip: 'n 階微分', class: 'small sinor-vk-nowrap' },
+            { label: inline('bmod'), insert: '\\bmod', width: 1.5, tooltip: '剰余（a bmod b）', class: 'small sinor-vk-nowrap sinor-vk-kw' },
             { latex: '(' },
             { latex: ')' },
             enterKey(1.5, false, false),
@@ -276,13 +276,13 @@ export const PHOTON_KEYBOARD_LAYOUTS: VirtualKeyboardLayout[] = [
     ],
   },
   {
-    id: 'photon-greek',
+    id: 'sinor-greek',
     label: 'ギリシャ',
-    tooltip: 'ギリシャ文字（photon で使える文字のみ）',
+    tooltip: 'ギリシャ文字（sinor で使える文字のみ）',
     displayEditToolbar: false,
     layers: [
       {
-        id: 'photon-greek-layer',
+        id: 'sinor-greek-layer',
         rows: [
           [
             { latex: '\\alpha' },
@@ -345,7 +345,7 @@ const switchLayerKey = (label: string, layerId: string, width: 1.0 | 1.5 = 1.0, 
   label: inline(label),
   width,
   tooltip: tooltip ?? `${label} に切り替え`,
-  class: 'action small photon-vk-nowrap photon-vk-switch',
+  class: 'action small sinor-vk-nowrap sinor-vk-switch',
   command: ['switchKeyboardLayer', layerId],
 });
 
@@ -353,7 +353,7 @@ const makeMobileAbcLayer = (id: string, upper: boolean) => {
   const shiftKey: Key = {
     label: '⇧',
     tooltip: upper ? '小文字に戻す（Shift）' : '大文字にする（Shift）',
-    class: upper ? 'action photon-vk-shift-on' : 'action',
+    class: upper ? 'action sinor-vk-shift-on' : 'action',
     command: ['switchKeyboardLayer', upper ? 'mob-abc' : 'mob-abc-upper'],
   };
   const ch = (s: string) => (upper ? s.toUpperCase() : s);
@@ -385,9 +385,9 @@ const makeMobileAbcLayer = (id: string, upper: boolean) => {
 };
 
 // モバイル用の 4 段レイアウト（Desmos / GeoGebra 風・ツールバーなし・切替はスペース右）
-export const PHOTON_MOBILE_KEYBOARD_LAYOUTS: VirtualKeyboardLayout[] = [
+export const SINOR_MOBILE_KEYBOARD_LAYOUTS: VirtualKeyboardLayout[] = [
   {
-    id: 'photon-mobile',
+    id: 'sinor-mobile',
     displayEditToolbar: false,
     layers: [
       {
@@ -399,19 +399,19 @@ export const PHOTON_MOBILE_KEYBOARD_LAYOUTS: VirtualKeyboardLayout[] = [
             { key: 'y', label: 'y' },
             { key: 'z', label: 'z' },
             { key: 't', label: 't' },
-            { latex: 'x^{2}', label: inline('<i>x</i>²'), insert: '^{2}', tooltip: '2 乗', class: 'photon-vk-nowrap' },
+            { latex: 'x^{2}', label: inline('<i>x</i>²'), insert: '^{2}', tooltip: '2 乗', class: 'sinor-vk-nowrap' },
             { key: '7', label: '7' },
             { key: '8', label: '8' },
             { key: '9', label: '9' },
-            { label: '÷', command: ['performWithFeedback', 'photon-frac'], tooltip: '分数（÷）' },
+            { label: '÷', command: ['performWithFeedback', 'sinor-frac'], tooltip: '分数（÷）' },
             backspaceKey,
           ],
           [
             { latex: '(' },
             { latex: ')' },
-            { label: inline('|<i>x</i>|'), insert: '\\left|#0\\right|', tooltip: '絶対値・要素数', class: 'small photon-vk-nowrap' },
+            { label: inline('|<i>x</i>|'), insert: '\\left|#0\\right|', tooltip: '絶対値・要素数', class: 'small sinor-vk-nowrap' },
             { label: '√', insert: '\\sqrt{#0}', tooltip: '平方根' },
-            { latex: 'x^{n}', label: inline('<i>x</i><sup><i>n</i></sup>'), insert: '^{#?}', tooltip: '累乗', class: 'photon-vk-nowrap' },
+            { latex: 'x^{n}', label: inline('<i>x</i><sup><i>n</i></sup>'), insert: '^{#?}', tooltip: '累乗', class: 'sinor-vk-nowrap' },
             { key: '4', label: '4' },
             { key: '5', label: '5' },
             { key: '6', label: '6' },
@@ -428,7 +428,7 @@ export const PHOTON_MOBILE_KEYBOARD_LAYOUTS: VirtualKeyboardLayout[] = [
             { key: '2', label: '2' },
             { key: '3', label: '3' },
             { key: '-', label: '-' },
-            { latex: 'x_{n}', label: inline('<i>x</i><sub><i>n</i></sub>'), insert: '_{#?}', tooltip: '添字', class: 'photon-vk-nowrap' },
+            { latex: 'x_{n}', label: inline('<i>x</i><sub><i>n</i></sub>'), insert: '_{#?}', tooltip: '添字', class: 'sinor-vk-nowrap' },
           ],
           [
             switchLayerKey('abc', 'mob-abc', 1.0, 'アルファベット'),
@@ -451,11 +451,11 @@ export const PHOTON_MOBILE_KEYBOARD_LAYOUTS: VirtualKeyboardLayout[] = [
         // 拡張数学記号・微積分・構文（4 段 × 幅 10.0）
         rows: [
           [
-            { latex: 'x_{n}', label: inline('<i>x</i><sub><i>n</i></sub>'), insert: '_{#?}', tooltip: '添字', class: 'photon-vk-nowrap' },
-            { label: inline('<sup><i>n</i></sup>√'), insert: '\\sqrt[#?]{#0}', tooltip: 'n 乗根', class: 'small photon-vk-nowrap' },
-            { label: inline('‖<i>x</i>‖'), insert: '\\left\\|#0\\right\\|', tooltip: 'ノルム（長さ）', class: 'small photon-vk-nowrap' },
-            { label: inline('⌊<i>x</i>⌋'), insert: '\\lfloor #0\\rfloor', tooltip: '床関数', class: 'small photon-vk-nowrap' },
-            { label: inline('⌈<i>x</i>⌉'), insert: '\\lceil #0\\rceil', tooltip: '天井関数', class: 'small photon-vk-nowrap' },
+            { latex: 'x_{n}', label: inline('<i>x</i><sub><i>n</i></sub>'), insert: '_{#?}', tooltip: '添字', class: 'sinor-vk-nowrap' },
+            { label: inline('<sup><i>n</i></sup>√'), insert: '\\sqrt[#?]{#0}', tooltip: 'n 乗根', class: 'small sinor-vk-nowrap' },
+            { label: inline('‖<i>x</i>‖'), insert: '\\left\\|#0\\right\\|', tooltip: 'ノルム（長さ）', class: 'small sinor-vk-nowrap' },
+            { label: inline('⌊<i>x</i>⌋'), insert: '\\lfloor #0\\rfloor', tooltip: '床関数', class: 'small sinor-vk-nowrap' },
+            { label: inline('⌈<i>x</i>⌉'), insert: '\\lceil #0\\rceil', tooltip: '天井関数', class: 'small sinor-vk-nowrap' },
             { latex: '\\ne', tooltip: '等しくない（≠）' },
             { latex: '\\tau' },
             { latex: '\\infty', tooltip: '無限大（∞）' },
@@ -466,11 +466,11 @@ export const PHOTON_MOBILE_KEYBOARD_LAYOUTS: VirtualKeyboardLayout[] = [
             { label: '∑', insert: '\\sum_{#?}^{#?}', tooltip: '総和（sum）' },
             { label: '∏', insert: '\\prod_{#?}^{#?}', tooltip: '総乗（prod）' },
             { label: '∫', insert: '\\int_{#?}^{#?}#?\\differentialD #?', tooltip: '定積分（int）' },
-            { label: inline('d/d<i>x</i>'), insert: '\\frac{\\differentialD}{\\differentialD #?}', width: 1.5, tooltip: '1 階微分', class: 'small photon-vk-nowrap' },
-            { label: inline('d<sup><i>n</i></sup>/d<i>x</i><sup><i>n</i></sup>'), insert: '\\frac{\\differentialD^{#?}}{\\differentialD #?^{#?}}', width: 1.5, tooltip: 'n 階微分', class: 'small photon-vk-nowrap' },
-            { label: inline('<i>n</i>!'), insert: '!', tooltip: '階乗（非負整数）', class: 'small photon-vk-nowrap' },
+            { label: inline('d/d<i>x</i>'), insert: '\\frac{\\differentialD}{\\differentialD #?}', width: 1.5, tooltip: '1 階微分', class: 'small sinor-vk-nowrap' },
+            { label: inline('d<sup><i>n</i></sup>/d<i>x</i><sup><i>n</i></sup>'), insert: '\\frac{\\differentialD^{#?}}{\\differentialD #?^{#?}}', width: 1.5, tooltip: 'n 階微分', class: 'small sinor-vk-nowrap' },
+            { label: inline('<i>n</i>!'), insert: '!', tooltip: '階乗（非負整数）', class: 'small sinor-vk-nowrap' },
             { label: 'Γ', insert: '\\Gamma\\left(#0\\right)', tooltip: 'ガンマ関数', class: 'small tex' },
-            { label: inline('bmod'), insert: '\\bmod', width: 1.0, tooltip: '剰余（a bmod b）', class: 'small photon-vk-nowrap photon-vk-kw' },
+            { label: inline('bmod'), insert: '\\bmod', width: 1.0, tooltip: '剰余（a bmod b）', class: 'small sinor-vk-nowrap sinor-vk-kw' },
             { label: '_', insert: '_{#?}', tooltip: '添字' },
           ],
           [
@@ -624,21 +624,21 @@ function createCloseButton(vk: NonNullable<typeof window.mathVirtualKeyboard>, c
 function ensureToolbarCloseButton(vk: NonNullable<typeof window.mathVirtualKeyboard>): void {
   const toolbars = document.querySelectorAll('body > .ML__keyboard .MLK__toolbar');
   for (const bar of toolbars) {
-    if (bar.querySelector('.photon-vk-close')) continue;
+    if (bar.querySelector('.sinor-vk-close')) continue;
     let right = bar.querySelector<HTMLElement>(':scope > .right');
     if (!right) {
       right = document.createElement('div');
       right.className = 'right';
       bar.appendChild(right);
     }
-    right.appendChild(createCloseButton(vk, 'photon-vk-close'));
+    right.appendChild(createCloseButton(vk, 'sinor-vk-close'));
   }
   const isMobile = document.documentElement.dataset.vkMobile === 'true';
   const backdrop = document.querySelector('body > .ML__keyboard > .MLK__backdrop');
   if (backdrop) {
-    const existing = backdrop.querySelector(':scope > .photon-vk-mob-close');
+    const existing = backdrop.querySelector(':scope > .sinor-vk-mob-close');
     if (isMobile && !existing) {
-      backdrop.appendChild(createCloseButton(vk, 'photon-vk-mob-close'));
+      backdrop.appendChild(createCloseButton(vk, 'sinor-vk-mob-close'));
     } else if (!isMobile && existing) {
       existing.remove();
     }
@@ -647,8 +647,8 @@ function ensureToolbarCloseButton(vk: NonNullable<typeof window.mathVirtualKeybo
 
 let installed = false;
 
-// photon 用の仮想キーボードレイアウトとコマンド変換・表示高さ同期を 1 度だけ登録する
-export function installPhotonVirtualKeyboard(): void {
+// sinor 用の仮想キーボードレイアウトとコマンド変換・表示高さ同期を 1 度だけ登録する
+export function installSinorVirtualKeyboard(): void {
   if (typeof window === 'undefined') return;
   const vk = window.mathVirtualKeyboard;
   if (!vk) return;
@@ -658,7 +658,7 @@ export function installPhotonVirtualKeyboard(): void {
   const mql = window.matchMedia('(max-width: 800px), (pointer: coarse)');
   const applyMode = (mobile: boolean) => {
     document.documentElement.dataset.vkMobile = mobile ? 'true' : 'false';
-    vk.layouts = mobile ? PHOTON_MOBILE_KEYBOARD_LAYOUTS : PHOTON_KEYBOARD_LAYOUTS;
+    vk.layouts = mobile ? SINOR_MOBILE_KEYBOARD_LAYOUTS : SINOR_KEYBOARD_LAYOUTS;
     window.requestAnimationFrame(() => ensureToolbarCloseButton(vk));
   };
   applyMode(mql.matches);
@@ -688,23 +688,23 @@ export function installPhotonVirtualKeyboard(): void {
     const mf = getActiveMathfield();
 
     if (
-      head === 'photon-enter' ||
-      head === 'photon-newline' ||
-      head === 'photon-space' ||
-      head === 'photon-quote' ||
-      head === 'photon-prime' ||
-      head === 'photon-tab' ||
-      head === 'photon-frac'
+      head === 'sinor-enter' ||
+      head === 'sinor-newline' ||
+      head === 'sinor-space' ||
+      head === 'sinor-quote' ||
+      head === 'sinor-prime' ||
+      head === 'sinor-tab' ||
+      head === 'sinor-frac'
     ) {
       if (!mf) return false;
-      if (head === 'photon-enter') dispatchKey(mf, 'Enter', false);
-      else if (head === 'photon-newline') dispatchKey(mf, 'Enter', true);
-      else if (head === 'photon-space') dispatchKey(mf, ' ', false);
-      else if (head === 'photon-quote') dispatchKey(mf, '"', false);
-      else if (head === 'photon-prime') dispatchKey(mf, "'", false);
-      else if (head === 'photon-frac') {
+      if (head === 'sinor-enter') dispatchKey(mf, 'Enter', false);
+      else if (head === 'sinor-newline') dispatchKey(mf, 'Enter', true);
+      else if (head === 'sinor-space') dispatchKey(mf, ' ', false);
+      else if (head === 'sinor-quote') dispatchKey(mf, '"', false);
+      else if (head === 'sinor-prime') dispatchKey(mf, "'", false);
+      else if (head === 'sinor-frac') {
         if (!dispatchKey(mf, '/', false)) mf.executeCommand(['insert', '\\frac{#@}{#?}']);
-      } else if (head === 'photon-tab') {
+      } else if (head === 'sinor-tab') {
         if (!dispatchKey(mf, 'Tab', false)) mf.executeCommand('moveToNextPlaceholder');
       }
       return true;

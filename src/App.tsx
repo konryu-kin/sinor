@@ -308,7 +308,7 @@ export function App() {
   // 少し間をおいて自動保存
   useEffect(() => {
     const id = setTimeout(
-      () => saveProject({ format: 'photon', version: 2, name, files, active, view, history, graph, tMax, tEnd, ...(media.length > 0 ? { media } : {}) }),
+      () => saveProject({ format: 'sinor', version: 2, name, files, active, view, history, graph, tMax, tEnd, ...(media.length > 0 ? { media } : {}) }),
       300,
     );
     return () => clearTimeout(id);
@@ -351,7 +351,7 @@ export function App() {
 
   // タブの題名にもプロジェクトの名前を出す
   useEffect(() => {
-    document.title = name ? `${name} — photon` : 'photon';
+    document.title = name ? `${name} — sinor` : 'sinor';
   }, [name]);
 
   // 元に戻す / やり直し: 式・ファイル・グラフの設定が変わるたびに履歴に積む
@@ -648,7 +648,7 @@ export function App() {
   clipboardOpsRef.current = { copyRow, cutRow, pastePayload };
 
   // 何も選択していない状態の Ctrl+C / Ctrl+X でフォーカス中の行（またはフォルダー全体）をコピー／切り取り、
-  // Ctrl+V でコピーした photon 行・フォルダーを貼り付け（通常のテキスト選択コピー・貼り付けは邪魔しない）
+  // Ctrl+V でコピーした sinor 行・フォルダーを貼り付け（通常のテキスト選択コピー・貼り付けは邪魔しない）
   useEffect(() => {
     const canCopyFocusedRow = (): boolean => {
       if (!focusIdRef.current) return false;
@@ -769,7 +769,7 @@ export function App() {
     setActive(name);
   };
 
-  // photon で使える式をまとめたサンプルのファイルを足して開く（今のファイルはそのまま）
+  // sinor で使える式をまとめたサンプルのファイルを足して開く（今のファイルはそのまま）
   const addSamples = () => {
     let name = 'samples';
     for (let k = 2; files.some((f) => f.name === name); k++) name = `samples${k}`;
@@ -1042,7 +1042,7 @@ export function App() {
 
   const saveFile = () => {
     downloadProject(
-      { format: 'photon', version: 2, name, files, active, view, history, graph, tMax, tEnd, ...(media.length > 0 ? { media } : {}) },
+      { format: 'sinor', version: 2, name, files, active, view, history, graph, tMax, tEnd, ...(media.length > 0 ? { media } : {}) },
       mediaBlobsRef.current,
     );
     markSaved(currentSig);
@@ -1433,13 +1433,13 @@ export function App() {
               </svg>
               <span className="toolbar-btn-label">新規</span>
             </button>
-            <button className="toolbar-btn" onClick={saveFile} title=".photon.json として書き出す" aria-label="書き出し">
+            <button className="toolbar-btn" onClick={saveFile} title=".sinor.json として書き出す" aria-label="書き出し">
               <svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true">
                 <path d="M8 2.5v7.5M5.3 7.3 8 10l2.7-2.7M3 11.5v2h10v-2" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" />
               </svg>
               <span className="toolbar-btn-label">書き出し</span>
             </button>
-            <button className="toolbar-btn" onClick={requestLoadFile} title=".photon.json を読み込む" aria-label="読み込む">
+            <button className="toolbar-btn" onClick={requestLoadFile} title=".sinor.json を読み込む" aria-label="読み込む">
               <svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true">
                 <path d="M8 10.5V3M5.3 5.7 8 3l2.7 2.7M3 11.5v2h10v-2" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" />
               </svg>
@@ -1578,7 +1578,7 @@ export function App() {
             <div className="confirm-body">
               <h3 id="confirm-action-title" className="confirm-title">書き出していない変更があります</h3>
               <p className="confirm-text">
-                現在のプロジェクト（{name || '無題'}）は .photon.json として書き出されていません。
+                現在のプロジェクト（{name || '無題'}）は .sinor.json として書き出されていません。
                 {confirmAction === 'new'
                   ? '新規プロジェクトを作成すると現在の内容は上書きされます。'
                   : '別のファイルを読み込むと現在の内容は上書きされます。'}
@@ -1634,7 +1634,7 @@ export function App() {
           active={activeFile.name}
           program={program}
           options={source.options}
-          fileName={name ? fileBase(name) : 'photon'}
+          fileName={name ? fileBase(name) : 'sinor'}
           onClose={() => setExporting(null)}
         />
       )}
@@ -1666,8 +1666,8 @@ interface Layout {
   speed: number;
 }
 
-const LAYOUT_KEY = 'photon:layout';
-const SAVED_SIG_KEY = 'photon:savedSig';
+const LAYOUT_KEY = 'sinor:layout';
+const SAVED_SIG_KEY = 'sinor:savedSig';
 
 // プロジェクト内容の署名（行 ID は除き、名前・ファイル・グラフ設定から計算）
 function projectSig(name: string, files: SourceFile[], graph: GraphStyle): string {

@@ -6,7 +6,7 @@ export default defineConfig({
   base: './',
   plugins: [react()],
   build: {
-    // photon（index.html）と photon3D（3d.html）の 2 つのページ
+    // sinor（index.html）と sinor3D（3d.html）の 2 つのページ
     rollupOptions: {
       input: {
         main: 'index.html',

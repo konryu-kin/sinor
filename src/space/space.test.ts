@@ -363,7 +363,7 @@ describe('export 欄（カメラ・表示範囲の変数バインディング）
 
     const parsed = parseProject(
       JSON.stringify({
-        format: 'photon',
+        format: 'sinor',
         version: 2,
         name: 'test3d',
         active: 'main',

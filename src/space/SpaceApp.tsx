@@ -1,5 +1,5 @@
-// photon3D: 式から 3 次元の図形（曲面 z = f(x, y)、点、空間曲線）を描くアプリ。
-// 式の言語と入力欄は photon（2次元）と同じものを使い、3次元として組み立てて WebGL で描く。
+// sinor3D: 式から 3 次元の図形（曲面 z = f(x, y)、点、空間曲線）を描くアプリ。
+// 式の言語と入力欄は sinor（2次元）と同じものを使い、3次元として組み立てて WebGL で描く。
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ExpressionList, type RowKind } from '../components/ExpressionList';
@@ -15,7 +15,7 @@ import { usePrefersDark } from '../usePrefersDark';
 import { DEFAULT_VIEW_3D, sanitizeView3D, type View3D } from './geometry';
 import { SpaceCanvas } from './SpaceCanvas';
 
-const STORAGE_KEY = 'photon3d:project';
+const STORAGE_KEY = 'sinor3d:project';
 
 interface Saved {
   rows: Row[];
@@ -73,7 +73,7 @@ export function SpaceApp() {
   const audio = useRef<ToneEngine | null>(null);
   audio.current ??= new ToneEngine();
 
-  // 標準ライブラリ（lerp など）は 2次元の photon と同じものを使う
+  // 標準ライブラリ（lerp など）は 2次元の sinor と同じものを使う
   const prelude = useMemo(() => PRELUDE_ROWS(), []);
   const program = useMemo(
     () =>
@@ -271,10 +271,10 @@ export function SpaceApp() {
           ) : (
             <div className="sheet-expr-scroll">
               <header className="toolbar">
-                <span className="logo">photon3D</span>
+                <span className="logo">sinor3D</span>
                 <span className="sep" />
-                <a className="app-switch" href="./" title="2次元の photon を開く">
-                  2D の photon へ
+                <a className="app-switch" href="./" title="2次元の sinor を開く">
+                  2D の sinor へ
                 </a>
               </header>
               <div className="subbar">

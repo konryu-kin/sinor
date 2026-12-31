@@ -237,7 +237,7 @@ export function extFromMime(mime: string, fileName: string): string {
 
 // ---- IndexedDB 永続化（ブラウザ自動保存用。大きい音声・動画もリロードで消えない） ----
 
-const DB_NAME = 'photon-media-v1';
+const DB_NAME = 'sinor-media-v1';
 const STORE_NAME = 'blobs';
 
 function openMediaDb(): Promise<IDBDatabase | null> {

@@ -1,6 +1,6 @@
 {
-  "name": "photon",
-  "short_name": "photon",
+  "name": "sinor",
+  "short_name": "sinor",
   "description": "関数アートのためのレンダリングエンジン",
   "start_url": "./",
   "display": "standalone",

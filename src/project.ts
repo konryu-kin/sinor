@@ -1,5 +1,5 @@
 // プロジェクト（ファイルの一覧・表示範囲・作業履歴）の保存・読み込み。
-// ブラウザの localStorage に自動保存し、.photon.json として書き出し・読み込みもできる。
+// ブラウザの localStorage に自動保存し、.sinor.json として書き出し・読み込みもできる。
 
 import {
   PRELUDE,
@@ -32,7 +32,7 @@ export const DEFAULT_T_MAX = 10;
 export const DEFAULT_T_END: TimeEndMode = 'loop';
 
 export interface Project {
-  format: 'photon';
+  format: 'sinor';
   version: 2;
   // プロジェクトの名前。空なら無題（保存・書き出しのファイル名にも使う）
   name: string;
@@ -45,11 +45,11 @@ export interface Project {
   // t スライダーの末尾（最大値）と、末尾に達したときの動き
   tMax: number;
   tEnd: TimeEndMode;
-  // アップロードしたメディア（画像・音声・動画）のメタ情報。実体は IndexedDB / .photon.zip に保存
+  // アップロードしたメディア（画像・音声・動画）のメタ情報。実体は IndexedDB / .sinor.zip に保存
   media?: MediaAsset[];
 }
 
-const STORAGE_KEY = 'photon:project';
+const STORAGE_KEY = 'sinor:project';
 export const HISTORY_LIMIT = 500;
 const KEYFRAME_INTERVAL = 25;
 
@@ -216,7 +216,7 @@ const toRows = (items: (string | [string, boolean, RowInterpret?])[]): Row[] =>
     return { id: newId(), latex, color: PALETTE[i % PALETTE.length], hidden, ...(interpret ? { interpret } : {}) };
   });
 
-// 標準ライブラリ。photon の式で書かれていて、ユーザーが自由に書き換えられる
+// 標準ライブラリ。sinor の式で書かれていて、ユーザーが自由に書き換えられる
 export const PRELUDE_ROWS = (): Row[] =>
   toRows([
     '\\operatorname{atan}_{2}\\left(y,x\\right)=\\arg\\left(x+iy\\right)',
@@ -246,7 +246,7 @@ const SAMPLE_ROWS = (): Row[] =>
 
 export function newProject(): Project {
   return {
-    format: 'photon',
+    format: 'sinor',
     version: 2,
     name: '',
     files: [
@@ -302,7 +302,7 @@ const HEX_COLOR = /^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/;
 const sanitizeColor = (v: unknown, fallback: string): string =>
   typeof v === 'string' && HEX_COLOR.test(v.trim()) ? v.trim() : fallback;
 
-// 読み込んだ行のデータを、正しい値だけの行にする（photon3D の保存データにも使う）
+// 読み込んだ行のデータを、正しい値だけの行にする（sinor3D の保存データにも使う）
 export const parseRows = (rows: unknown): Row[] =>
   (Array.isArray(rows) ? rows : []).map((r: Partial<Row>, i: number) => {
     const interpret = sanitizeInterpret(r.interpret);
@@ -322,10 +322,10 @@ export const parseRows = (rows: unknown): Row[] =>
     };
   });
 
-// 名前のないファイルを読み込んだときは、ファイル名（untitled.photon (1).json など）から名前を付ける
+// 名前のないファイルを読み込んだときは、ファイル名（untitled.sinor (1).json など）から名前を付ける
 export function parseProject(text: string, fileName?: string): Project {
   const data = JSON.parse(text);
-  if (data?.format !== 'photon') throw new Error('photon のファイルではありません');
+  if (data?.format !== 'sinor') throw new Error('sinor のファイルではありません');
   const v = data.view ?? DEFAULT_VIEW;
   const view = { cx: +v.cx || 0, cy: +v.cy || 0, scale: +v.scale || 50 };
   const name = sanitizeProjectName(typeof data.name === 'string' ? data.name : nameFromFile(fileName ?? ''));
@@ -427,7 +427,7 @@ export function parseProject(text: string, fileName?: string): Project {
         }))
     : [];
   return {
-    format: 'photon',
+    format: 'sinor',
     version: 2,
     name,
     files,
@@ -447,9 +447,9 @@ export const sanitizeName = (s: string) => s.replace(/[^a-zA-Z0-9]/g, '');
 // プロジェクトの名前は日本語も空白も使える。改行などの制御文字だけ除き、長すぎる分は切る
 export const sanitizeProjectName = (s: string) => s.replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 80);
 
-// 「untitled.photon (1).json」→「untitled」。名前のないファイルは空（無題）にする
+// 「untitled.sinor (1).json」→「untitled」。名前のないファイルは空（無題）にする
 export function nameFromFile(fileName: string): string {
-  const base = fileName.replace(/\.json$/i, '').replace(/\s*\(\d+\)$/, '').replace(/\.photon$/i, '').replace(/\s*\(\d+\)$/, '');
+  const base = fileName.replace(/\.json$/i, '').replace(/\s*\(\d+\)$/, '').replace(/\.sinor$/i, '').replace(/\s*\(\d+\)$/, '');
   return base === 'untitled' ? '' : base;
 }
 
@@ -520,13 +520,13 @@ export function downloadProject(p: Project, mediaBlobs?: Map<string, Uint8Array>
       if (!data) continue;
       entries.push({ name: `media/${a.id}.${extFromMime(a.mime, a.fileName)}`, data });
     }
-    download(buildZip(entries), `${fileBase(p.name)}.photon.zip`);
+    download(buildZip(entries), `${fileBase(p.name)}.sinor.zip`);
     return;
   }
-  download(new Blob([json], { type: 'application/json' }), `${fileBase(p.name)}.photon.json`);
+  download(new Blob([json], { type: 'application/json' }), `${fileBase(p.name)}.sinor.json`);
 }
 
-// .photon.json と .photon.zip の両方を読み込む
+// .sinor.json と .sinor.zip の両方を読み込む
 export async function readProjectFile(file: File): Promise<{ project: Project; blobs: Map<string, Uint8Array> }> {
   const bytes = new Uint8Array(await file.arrayBuffer());
   const isZip =
@@ -537,7 +537,7 @@ export async function readProjectFile(file: File): Promise<{ project: Project; b
     const pjBytes = entries.get('project.json');
     if (!pjBytes) throw new Error('ZIP 内に project.json が見つかりません');
     const text = new TextDecoder('utf-8').decode(pjBytes);
-    const project = parseProject(text, file.name.replace(/\.photon\.zip$/i, '.photon.json'));
+    const project = parseProject(text, file.name.replace(/\.sinor\.zip$/i, '.sinor.json'));
     const blobs = new Map<string, Uint8Array>();
     for (const a of project.media ?? []) {
       const exact = entries.get(`media/${a.id}.${extFromMime(a.mime, a.fileName)}`);
@@ -561,7 +561,7 @@ export async function readProjectFile(file: File): Promise<{ project: Project; b
 // 行やフォルダーをスタイル・解釈ごとクリップボードへ書き出す／読み戻す
 export function serializeClipboardRows(rows: Row[]): string {
   return JSON.stringify({
-    format: 'photon-rows',
+    format: 'sinor-rows',
     version: 1,
     rows: rows.map(({ id: _, ...rest }) => compactRow(rest)),
   });
@@ -572,7 +572,7 @@ export function parseClipboardRows(text: string): Row[] | null {
   if (!trimmed.startsWith('{')) return null;
   try {
     const data = JSON.parse(trimmed);
-    if (data?.format !== 'photon-rows' || !Array.isArray(data.rows) || data.rows.length === 0) return null;
+    if (data?.format !== 'sinor-rows' || !Array.isArray(data.rows) || data.rows.length === 0) return null;
     return parseRows(data.rows);
   } catch {
     return null;

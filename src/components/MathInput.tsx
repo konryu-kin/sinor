@@ -3,7 +3,7 @@
 
 import { MathfieldElement } from 'mathlive';
 import { useEffect, useRef, useState } from 'react';
-import { ensureVisibleAboveKeyboard, installPhotonVirtualKeyboard } from './virtualKeyboard';
+import { ensureVisibleAboveKeyboard, installSinorVirtualKeyboard } from './virtualKeyboard';
 
 interface Props {
   value: string;
@@ -22,7 +22,7 @@ interface Props {
   onFocus: () => void;
 }
 
-// photon 独自のキーワード・命令の入力補助。
+// sinor 独自のキーワード・命令の入力補助。
 // \text{…} にすると後ろに打つ文字まで文章モードになってしまうので、\operatorname{…} を使う
 const BASE_SHORTCUTS: Record<string, string> = {
   where: '\\operatorname{where}',
@@ -183,7 +183,7 @@ function inOperatorname(before: string): boolean {
 
 // ダッシュ「'」（変数名用）を確実に上付き prime として入れる。
 // 直前が既に ^{\prime} / ^\prime のときは同じ上付きに追加し、二重上付きを避ける（x' → x''）。
-function insertPhotonPrime(mf: MathfieldElement): void {
+function insertSinorPrime(mf: MathfieldElement): void {
   const pos = mf.position;
   const before = mf.getValue(0, pos, 'latex');
   if (/(?:\^\\prime|\^\{(?:\\prime|\s)*\})$/.test(before) && pos > 0) {
@@ -614,7 +614,7 @@ function isNumeratorAtom(atom: MlFracAtom): boolean {
   return /^(mord|surd|subsup|leftright|mop|mclose)$/.test(atom.type);
 }
 
-function insertPhotonFraction(mf: MathfieldElement): boolean {
+function insertSinorFraction(mf: MathfieldElement): boolean {
   if (mf.readOnly || mf.mode !== 'math' || !mf.selectionIsCollapsed) return false;
   const model = (mf as unknown as {
     _mathfield?: {
@@ -960,7 +960,7 @@ function MathLine(props: LineProps) {
   };
 
   useEffect(() => {
-    installPhotonVirtualKeyboard();
+    installSinorVirtualKeyboard();
     const mf = new MathfieldElement();
     mf.value = latest.current.value;
     mf.mathVirtualKeyboardPolicy = 'manual';
@@ -1063,7 +1063,7 @@ function MathLine(props: LineProps) {
             latest.current.onEnter();
           }
         } else if (e.key === '/' && !e.ctrlKey && !e.metaKey && !e.altKey && !e.isComposing && mf.mode === 'math') {
-          if (insertPhotonFraction(mf)) {
+          if (insertSinorFraction(mf)) {
             e.preventDefault();
             e.stopPropagation();
             setAc(null);
@@ -1134,7 +1134,7 @@ function MathLine(props: LineProps) {
         } else if (e.key === "'" && !e.ctrlKey && !e.metaKey && !e.altKey && !e.isComposing && mf.mode === 'math' && !mf.readOnly) {
           e.preventDefault();
           e.stopPropagation();
-          insertPhotonPrime(mf);
+          insertSinorPrime(mf);
           setAc(null);
           latest.current.onChange(mf.value);
         }
@@ -1157,7 +1157,7 @@ function MathLine(props: LineProps) {
         ) {
           e.preventDefault();
           e.stopPropagation();
-          insertPhotonPrime(mf);
+          insertSinorPrime(mf);
           setAc(null);
           latest.current.onChange(mf.value);
         }
@@ -1284,7 +1284,7 @@ export function CompactMathField(props: {
   };
 
   useEffect(() => {
-    installPhotonVirtualKeyboard();
+    installSinorVirtualKeyboard();
     const mf = new MathfieldElement();
     mf.value = latest.current.value;
     mf.mathVirtualKeyboardPolicy = 'manual';
@@ -1369,7 +1369,7 @@ export function CompactMathField(props: {
           e.stopPropagation();
           latest.current.onEscape?.();
         } else if (e.key === '/' && !e.ctrlKey && !e.metaKey && !e.altKey && !e.isComposing && mf.mode === 'math') {
-          if (insertPhotonFraction(mf)) {
+          if (insertSinorFraction(mf)) {
             e.preventDefault();
             e.stopPropagation();
             setAc(null);
@@ -1404,7 +1404,7 @@ export function CompactMathField(props: {
         } else if (e.key === "'" && !e.ctrlKey && !e.metaKey && !e.altKey && !e.isComposing && mf.mode === 'math' && !mf.readOnly) {
           e.preventDefault();
           e.stopPropagation();
-          insertPhotonPrime(mf);
+          insertSinorPrime(mf);
           setAc(null);
           latest.current.onChange(mf.value);
         } else if (
@@ -1452,7 +1452,7 @@ export function CompactMathField(props: {
         ) {
           e.preventDefault();
           e.stopPropagation();
-          insertPhotonPrime(mf);
+          insertSinorPrime(mf);
           setAc(null);
           latest.current.onChange(mf.value);
         }

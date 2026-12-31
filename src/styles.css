@@ -210,7 +210,7 @@ input {
   letter-spacing: 0.02em;
 }
 
-/* photon と photon3D を行き来するリンク */
+/* sinor と sinor3D を行き来するリンク */
 .app-switch {
   align-self: center;
   padding: 2px 7px;
@@ -3685,7 +3685,7 @@ html[data-vk-mobile='true'][data-vk-open='true'] .export-menu {
   cursor: default;
 }
 
-/* MathLive 仮想キーボード（photon の Ayu Light / Ayu Mirage ベースで背景とのコントラストを確保） */
+/* MathLive 仮想キーボード（sinor の Ayu Light / Ayu Mirage ベースで背景とのコントラストを確保） */
 body > .ML__keyboard {
   --vk-bg: #dde1e6;
   --vk-border: #c5cbd3;
@@ -3820,7 +3820,7 @@ body > .ML__keyboard .MLK__toolbar > .right {
   overflow: visible;
 }
 
-body > .ML__keyboard .MLK__toolbar .photon-vk-close {
+body > .ML__keyboard .MLK__toolbar .sinor-vk-close {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -3839,19 +3839,19 @@ body > .ML__keyboard .MLK__toolbar .photon-vk-close {
   transition: color 0.12s, opacity 0.12s;
 }
 
-body > .ML__keyboard .MLK__toolbar .photon-vk-close:hover {
+body > .ML__keyboard .MLK__toolbar .sinor-vk-close:hover {
   opacity: 1;
   color: var(--strong);
   background: var(--vk-bg);
 }
 
-body > .ML__keyboard .MLK__toolbar .photon-vk-close:active {
+body > .ML__keyboard .MLK__toolbar .sinor-vk-close:active {
   opacity: 1;
   color: var(--accent-text);
   background: var(--vk-bg);
 }
 
-body > .ML__keyboard .MLK__toolbar .photon-vk-close svg {
+body > .ML__keyboard .MLK__toolbar .sinor-vk-close svg {
   width: 14px;
   height: 14px;
   display: block;
@@ -3864,11 +3864,11 @@ body > .ML__keyboard .MLK__rows > .MLK__row > div {
   transition: background 0.1s, border-color 0.1s, color 0.1s, transform 0.06s;
 }
 
-body > .ML__keyboard .MLK__rows > .MLK__row > div:not(.separator):not(.photon-vk-disabled):hover {
+body > .ML__keyboard .MLK__rows > .MLK__row > div:not(.separator):not(.sinor-vk-disabled):hover {
   border-color: color-mix(in srgb, var(--accent) 55%, var(--vk-key-border));
 }
 
-body > .ML__keyboard .MLK__rows > .MLK__row > div:not(.separator):not(.photon-vk-disabled):active,
+body > .ML__keyboard .MLK__rows > .MLK__row > div:not(.separator):not(.sinor-vk-disabled):active,
 body > .ML__keyboard .MLK__rows > .MLK__row > div.is-pressed {
   transform: translateY(1px);
   box-shadow: none;
@@ -3890,7 +3890,7 @@ body > .ML__keyboard .MLK__rows > .MLK__row > .action:hover {
 }
 
 /* Enter キー（メインのアクセント） */
-body > .ML__keyboard .MLK__rows > .MLK__row > .action.photon-vk-enter {
+body > .ML__keyboard .MLK__rows > .MLK__row > .action.sinor-vk-enter {
   background: var(--accent);
   color: var(--on-accent);
   border-color: var(--accent);
@@ -3898,44 +3898,44 @@ body > .ML__keyboard .MLK__rows > .MLK__row > .action.photon-vk-enter {
   font-weight: 600;
 }
 
-body > .ML__keyboard .MLK__rows > .MLK__row > .action.photon-vk-enter:hover {
+body > .ML__keyboard .MLK__rows > .MLK__row > .action.sinor-vk-enter:hover {
   background: color-mix(in srgb, var(--accent) 88%, var(--strong));
   color: var(--on-accent);
   border-color: color-mix(in srgb, var(--accent) 88%, var(--strong));
 }
 
-body > .ML__keyboard .MLK__rows > .MLK__row > .action.photon-vk-enter .MLK__shift {
+body > .ML__keyboard .MLK__rows > .MLK__row > .action.sinor-vk-enter .MLK__shift {
   color: var(--on-accent);
   opacity: 0.55;
 }
 
-body > .ML__keyboard .MLK__rows > .MLK__row > .action.photon-vk-enter .photon-vk-enter-icon {
+body > .ML__keyboard .MLK__rows > .MLK__row > .action.sinor-vk-enter .sinor-vk-enter-icon {
   display: block;
   width: 18px;
   height: 18px;
 }
 
-body > .ML__keyboard .MLK__rows > .MLK__row > .action.photon-vk-enter .photon-vk-shift-icon {
+body > .ML__keyboard .MLK__rows > .MLK__row > .action.sinor-vk-enter .sinor-vk-shift-icon {
   display: block;
   width: 11px;
   height: 11px;
 }
 
-/* Shift 有効時・式内改行モード（photon の選択チップと同系色） */
-body > .ML__keyboard .MLK__rows > .MLK__row > .action.photon-vk-shift-on {
+/* Shift 有効時・式内改行モード（sinor の選択チップと同系色） */
+body > .ML__keyboard .MLK__rows > .MLK__row > .action.sinor-vk-shift-on {
   background: color-mix(in srgb, var(--accent) 18%, var(--vk-key-bg));
   color: var(--accent-text);
   border-color: color-mix(in srgb, var(--accent) 60%, var(--vk-key-border));
   border-bottom-color: color-mix(in srgb, var(--accent) 60%, var(--vk-key-border));
 }
 
-body > .ML__keyboard .MLK__rows > .MLK__row > .action.photon-vk-shift-on:hover {
+body > .ML__keyboard .MLK__rows > .MLK__row > .action.sinor-vk-shift-on:hover {
   background: color-mix(in srgb, var(--accent) 26%, var(--vk-key-bg));
   color: var(--accent-text);
 }
 
 /* 未使用キー（JIS 配列の位置保持のみ） */
-body > .ML__keyboard .MLK__rows > .MLK__row > .MLK__keycap.photon-vk-disabled {
+body > .ML__keyboard .MLK__rows > .MLK__row > .MLK__keycap.sinor-vk-disabled {
   color: color-mix(in srgb, var(--muted) 48%, transparent);
   background: var(--vk-disabled-bg);
   border-color: color-mix(in srgb, var(--vk-border) 75%, transparent);
@@ -3945,7 +3945,7 @@ body > .ML__keyboard .MLK__rows > .MLK__row > .MLK__keycap.photon-vk-disabled {
   cursor: default;
 }
 
-body > .ML__keyboard .MLK__rows > .MLK__row > .MLK__keycap.photon-vk-disabled .MLK__shift {
+body > .ML__keyboard .MLK__rows > .MLK__row > .MLK__keycap.sinor-vk-disabled .MLK__shift {
   color: var(--text);
   opacity: 0.78;
 }
@@ -3962,43 +3962,43 @@ body > .ML__keyboard .MLK__rows > .MLK__row > div .MLK__shift {
 }
 
 /* 複数タグを含む数式ラベルを 1 行に保つ */
-body > .ML__keyboard .MLK__rows > .MLK__row > div.photon-vk-nowrap {
+body > .ML__keyboard .MLK__rows > .MLK__row > div.sinor-vk-nowrap {
   white-space: nowrap;
 }
 
-body > .ML__keyboard .MLK__rows > .MLK__row > div .photon-vk-inline {
+body > .ML__keyboard .MLK__rows > .MLK__row > div .sinor-vk-inline {
   display: inline-block;
   white-space: nowrap;
   line-height: 1.05;
 }
 
-body > .ML__keyboard .MLK__rows > .MLK__row > div .photon-vk-inline sup,
-body > .ML__keyboard .MLK__rows > .MLK__row > div .photon-vk-inline sub {
+body > .ML__keyboard .MLK__rows > .MLK__row > div .sinor-vk-inline sup,
+body > .ML__keyboard .MLK__rows > .MLK__row > div .sinor-vk-inline sub {
   font-size: 0.68em;
   line-height: 0;
 }
 
 /* キーワードキー（cases / where / for / otherwise / bmod） */
-body > .ML__keyboard .MLK__rows > .MLK__row > .MLK__keycap.photon-vk-kw {
+body > .ML__keyboard .MLK__rows > .MLK__row > .MLK__keycap.sinor-vk-kw {
   font-family: var(--sans);
   font-size: 12px;
   font-weight: 500;
 }
 
 /* 数学記号キー内のイタリック変数・演算子を KaTeX / serif 寄りで整える */
-body > .ML__keyboard .MLK__rows > .MLK__row > .MLK__keycap .photon-vk-inline i {
+body > .ML__keyboard .MLK__rows > .MLK__row > .MLK__keycap .sinor-vk-inline i {
   font-family: KaTeX_Math, KaTeX_Main, 'Cambria Math', STIX, Georgia, serif;
 }
 
 /* ツールチップ・バリアントパネル */
 /* 画面幅が狭い環境でも各レイヤーの列数に合わせてはみ出さず収める（PC 14列 / 他 11列） */
-body > .ML__keyboard #photon-pc-lower .MLK__rows,
-body > .ML__keyboard #photon-pc-upper .MLK__rows {
+body > .ML__keyboard #sinor-pc-lower .MLK__rows,
+body > .ML__keyboard #sinor-pc-upper .MLK__rows {
   --keycap-width: min(var(--keycap-max-width), calc(100cqw / 14));
 }
 
-body > .ML__keyboard #photon-math-layer .MLK__rows,
-body > .ML__keyboard #photon-greek-layer .MLK__rows {
+body > .ML__keyboard #sinor-math-layer .MLK__rows,
+body > .ML__keyboard #sinor-greek-layer .MLK__rows {
   --keycap-width: min(var(--keycap-max-width), calc(100cqw / 11));
 }
 
@@ -4017,7 +4017,7 @@ body > .ML__keyboard #photon-greek-layer .MLK__rows {
     padding: 4px 2px;
   }
 
-  body > .ML__keyboard .MLK__rows > .MLK__row > .MLK__keycap.photon-vk-kw {
+  body > .ML__keyboard .MLK__rows > .MLK__row > .MLK__keycap.sinor-vk-kw {
     font-size: 10px;
   }
 
@@ -4054,7 +4054,7 @@ html[data-vk-mobile='true'] body > .ML__keyboard #mob-greek .MLK__rows {
   --keycap-width: min(var(--keycap-max-width), calc(100cqw / 10));
 }
 
-html[data-vk-mobile='true'] body > .ML__keyboard .MLK__rows > .MLK__row > .action.photon-vk-switch {
+html[data-vk-mobile='true'] body > .ML__keyboard .MLK__rows > .MLK__row > .action.sinor-vk-switch {
   font-family: var(--sans);
   font-size: 11px;
   font-weight: 600;
@@ -4066,11 +4066,11 @@ html[data-vk-mobile='true'] body > .ML__keyboard .MLK__rows > .MLK__row > .actio
   padding: 2px;
 }
 
-html[data-vk-mobile='true'] body > .ML__keyboard .MLK__rows > .MLK__row > .MLK__keycap.photon-vk-kw {
+html[data-vk-mobile='true'] body > .ML__keyboard .MLK__rows > .MLK__row > .MLK__keycap.sinor-vk-kw {
   font-size: 10.5px;
 }
 
-html[data-vk-mobile='true'] body > .ML__keyboard > .MLK__backdrop > .photon-vk-mob-close {
+html[data-vk-mobile='true'] body > .ML__keyboard > .MLK__backdrop > .sinor-vk-mob-close {
   position: absolute;
   top: -28px;
   right: 8px;
@@ -4094,7 +4094,7 @@ html[data-vk-mobile='true'] body > .ML__keyboard > .MLK__backdrop > .photon-vk-m
   box-shadow: 0 -2px 8px rgba(0, 0, 0, 0.1);
 }
 
-html[data-vk-mobile='true'] body > .ML__keyboard > .MLK__backdrop > .photon-vk-mob-close svg {
+html[data-vk-mobile='true'] body > .ML__keyboard > .MLK__backdrop > .sinor-vk-mob-close svg {
   width: 13px;
   height: 13px;
   display: block;
