@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { evalConstTimeExpr } from './components/PlayBar';
 import { buildProgram, PRELUDE } from './engine/program';
 import {
   decodeHistory,
@@ -216,5 +217,29 @@ describe('プロジェクトの名前', () => {
       JSON.stringify({ ...newProject(), limits: { maxInstances: 5000, maxCurveInstances: 999_999_999, maxListLength: 100 } }),
     );
     expect(pCustom.limits).toEqual({ maxInstances: 5000, maxCurveInstances: 1_000_000, maxListLength: 10_000 });
+  });
+
+  it('tMaxExpr の定数数式評価と保存・復元', () => {
+    expect(evalConstTimeExpr('10')).toBe(10);
+    expect(evalConstTimeExpr('2pi')).toBeCloseTo(Math.PI * 2, 10);
+    expect(evalConstTimeExpr('2\\pi')).toBeCloseTo(Math.PI * 2, 10);
+    expect(evalConstTimeExpr('\\frac{\\pi}{2}')).toBeCloseTo(Math.PI / 2, 10);
+    expect(evalConstTimeExpr('\\sqrt{2}')).toBeCloseTo(Math.SQRT2, 10);
+    expect(evalConstTimeExpr('2π')).toBeCloseTo(Math.PI * 2, 10);
+    expect(evalConstTimeExpr('tau')).toBeCloseTo(Math.PI * 2, 10);
+    expect(evalConstTimeExpr('pi/2')).toBeCloseTo(Math.PI / 2, 10);
+    expect(evalConstTimeExpr('sqrt(2)')).toBeCloseTo(Math.SQRT2, 10);
+    expect(evalConstTimeExpr('e^2')).toBeCloseTo(Math.E ** 2, 10);
+    expect(evalConstTimeExpr('x')).toBeNull();
+    expect(evalConstTimeExpr('t')).toBeNull();
+    expect(evalConstTimeExpr('-1')).toBeNull();
+    expect(evalConstTimeExpr('0')).toBeNull();
+    expect(evalConstTimeExpr('abc')).toBeNull();
+
+    const p = parseProject(JSON.stringify({ ...newProject(), tMax: Math.PI * 2, tMaxExpr: '2pi' }));
+    expect(p.tMax).toBeCloseTo(Math.PI * 2, 10);
+    expect(p.tMaxExpr).toBe('2pi');
+    const pPlain = parseProject(JSON.stringify({ ...newProject(), tMax: 10, tMaxExpr: '  ' }));
+    expect(pPlain.tMaxExpr).toBeUndefined();
   });
 });

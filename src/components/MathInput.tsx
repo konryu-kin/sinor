@@ -1307,6 +1307,7 @@ export function CompactMathField(props: {
   focusTick?: number;
   disabled?: boolean;
   onChange: (latex: string) => void;
+  onBlur?: (value: string) => void;
   onEnter?: (shiftKey: boolean, value: string) => void;
   onEscape?: () => void;
 }) {
@@ -1380,6 +1381,7 @@ export function CompactMathField(props: {
       commitSmartFences(mf);
       setAc(null);
       if (mf.value !== latest.current.value) latest.current.onChange(mf.value);
+      latest.current.onBlur?.(mf.value);
     });
     mf.addEventListener(
       'keydown',

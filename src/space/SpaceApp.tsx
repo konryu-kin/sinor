@@ -62,6 +62,7 @@ export function SpaceApp() {
   const [focusId, setFocusId] = useState<string | null>(null);
   const [t, setT] = useState(0);
   const [tMax, setTMax] = useState(DEFAULT_T_MAX);
+  const [tMaxExpr, setTMaxExpr] = useState<string | undefined>(undefined);
   const [tEnd, setTEnd] = useState<TimeEndMode>(DEFAULT_T_END);
   const tMaxRef = useRef(tMax);
   tMaxRef.current = tMax;
@@ -130,6 +131,7 @@ export function SpaceApp() {
         } else {
           tMaxRef.current = tt;
           setTMax(tt);
+          setTMaxExpr(undefined);
         }
       }
       tRef.current = tt;
@@ -159,18 +161,26 @@ export function SpaceApp() {
   const setTime = useCallback((v: number) => {
     if (!Number.isFinite(v)) return;
     const clamped = Math.max(0, v);
-    if (clamped > tMaxRef.current) {
+    const eps = Math.max(1e-12, tMaxRef.current * 1e-12);
+    if (clamped > tMaxRef.current + eps) {
       tMaxRef.current = clamped;
       setTMax(clamped);
+      setTMaxExpr(undefined);
+    } else if (clamped > tMaxRef.current) {
+      tRef.current = tMaxRef.current;
+      clock.t = tMaxRef.current;
+      setT(tMaxRef.current);
+      return;
     }
     tRef.current = clamped;
     clock.t = clamped;
     setT(clamped);
   }, []);
-  const setTimeMax = useCallback((v: number) => {
+  const setTimeMax = useCallback((v: number, expr?: string) => {
     if (!Number.isFinite(v) || v <= 0) return;
     tMaxRef.current = v;
     setTMax(v);
+    setTMaxExpr(expr);
     if (tEndRef.current !== 'continue' && tRef.current > v) {
       tRef.current = v;
       clock.t = v;
@@ -216,6 +226,7 @@ export function SpaceApp() {
       playing={playing}
       t={t}
       tMax={tMax}
+      tMaxExpr={tMaxExpr}
       tEnd={tEnd}
       speed={speed}
       tones={program.tones.length}

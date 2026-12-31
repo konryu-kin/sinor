@@ -89,6 +89,7 @@ export function App() {
   const [playing, setPlaying] = useState(false);
   const [t, setT] = useState(0);
   const [tMax, setTMax] = useState(initial.tMax);
+  const [tMaxExpr, setTMaxExpr] = useState<string | undefined>(initial.tMaxExpr);
   const [tEnd, setTEnd] = useState<TimeEndMode>(initial.tEnd);
   const [limits, setLimits] = useState<ComputeLimits>(() => initial.limits ?? {});
   const [media, setMedia] = useState<MediaAsset[]>(() => initial.media ?? []);
@@ -312,11 +313,11 @@ export function App() {
   // 少し間をおいて自動保存
   useEffect(() => {
     const id = setTimeout(
-      () => saveProject({ format: 'sinor', version: 2, name, files, active, view, history, graph, tMax, tEnd, ...(media.length > 0 ? { media } : {}), ...(hasCustomLimits ? { limits } : {}) }),
+      () => saveProject({ format: 'sinor', version: 2, name, files, active, view, history, graph, tMax, ...(tMaxExpr ? { tMaxExpr } : {}), tEnd, ...(media.length > 0 ? { media } : {}), ...(hasCustomLimits ? { limits } : {}) }),
       300,
     );
     return () => clearTimeout(id);
-  }, [name, files, active, view, history, graph, tMax, tEnd, media, hasCustomLimits, limits]);
+  }, [name, files, active, view, history, graph, tMax, tMaxExpr, tEnd, media, hasCustomLimits, limits]);
 
   // 視点移動が落ち着いたら現在のタブに視点を保存（出力インポート時にタブ固有の視点で固定描画するため）
   useEffect(() => {
@@ -419,6 +420,7 @@ export function App() {
         } else {
           tMaxRef.current = tt;
           setTMax(tt);
+          setTMaxExpr(undefined);
         }
       }
       tRef.current = tt;
@@ -450,18 +452,26 @@ export function App() {
   const setTime = useCallback((v: number) => {
     if (!Number.isFinite(v)) return;
     const clamped = Math.max(0, v);
-    if (clamped > tMaxRef.current) {
+    const eps = Math.max(1e-12, tMaxRef.current * 1e-12);
+    if (clamped > tMaxRef.current + eps) {
       tMaxRef.current = clamped;
       setTMax(clamped);
+      setTMaxExpr(undefined);
+    } else if (clamped > tMaxRef.current) {
+      tRef.current = tMaxRef.current;
+      clock.t = tMaxRef.current;
+      setT(tMaxRef.current);
+      return;
     }
     tRef.current = clamped;
     clock.t = clamped;
     setT(clamped);
   }, []);
-  const setTimeMax = useCallback((v: number) => {
+  const setTimeMax = useCallback((v: number, expr?: string) => {
     if (!Number.isFinite(v) || v <= 0) return;
     tMaxRef.current = v;
     setTMax(v);
+    setTMaxExpr(expr);
     if (tEndRef.current !== 'continue' && tRef.current > v) {
       tRef.current = v;
       clock.t = v;
@@ -1046,7 +1056,7 @@ export function App() {
 
   const saveFile = () => {
     downloadProject(
-      { format: 'sinor', version: 2, name, files, active, view, history, graph, tMax, tEnd, ...(media.length > 0 ? { media } : {}), ...(hasCustomLimits ? { limits } : {}) },
+      { format: 'sinor', version: 2, name, files, active, view, history, graph, tMax, ...(tMaxExpr ? { tMaxExpr } : {}), tEnd, ...(media.length > 0 ? { media } : {}), ...(hasCustomLimits ? { limits } : {}) },
       mediaBlobsRef.current,
     );
     markSaved(currentSig);
@@ -1062,6 +1072,7 @@ export function App() {
       setHistory(p.history);
       setGraph(p.graph);
       setTMax(p.tMax);
+      setTMaxExpr(p.tMaxExpr);
       setTEnd(p.tEnd);
       setLimits(p.limits ?? {});
       setMedia(p.media ?? []);
@@ -1106,6 +1117,7 @@ export function App() {
     setHistory([]);
     setGraph(DEFAULT_GRAPH_STYLE);
     setTMax(DEFAULT_T_MAX);
+    setTMaxExpr(undefined);
     setTEnd(DEFAULT_T_END);
     setLimits({});
     setMedia([]);
@@ -1234,6 +1246,7 @@ export function App() {
       playing={playing}
       t={t}
       tMax={tMax}
+      tMaxExpr={tMaxExpr}
       tEnd={tEnd}
       speed={layout.speed}
       tones={program.tones.length}

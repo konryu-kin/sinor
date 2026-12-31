@@ -1247,6 +1247,34 @@ math-field:focus-within::part(virtual-keyboard-toggle) {
   border-color: var(--accent);
 }
 
+.play-max.invalid {
+  border-color: var(--error);
+}
+
+.play-max-wrap {
+  min-width: 64px;
+  max-width: 140px;
+  flex: 0 0 auto;
+}
+
+.play-max-wrap .compact-math-wrap {
+  min-height: 28px;
+  padding: 1px 6px;
+}
+
+.play-max-wrap .compact-math-wrap math-field {
+  font-size: 13px;
+}
+
+.play-max-wrap.invalid .compact-math-wrap {
+  border-color: var(--error);
+}
+
+.play-max-wrap .math-ac {
+  top: auto;
+  bottom: calc(100% + 4px);
+}
+
 .meta-hint {
   color: var(--muted);
   font-size: 12px;

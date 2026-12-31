@@ -45,8 +45,9 @@ export interface Project {
   history: Snapshot[];
   // グラフ全体の表示設定（格子・軸・背景）
   graph: GraphStyle;
-  // t スライダーの末尾（最大値）と、末尾に達したときの動き
+  // t スライダーの末尾（最大値）と、末尾を数式で入力したときの表記、末尾に達したときの動き
   tMax: number;
+  tMaxExpr?: string;
   tEnd: TimeEndMode;
   // アップロードしたメディア（画像・音声・動画）のメタ情報。実体は IndexedDB / .sinor.zip に保存
   media?: MediaAsset[];
@@ -431,6 +432,10 @@ export function parseProject(text: string, fileName?: string): Project {
   const active = files.some((f) => f.name === data.active) ? data.active : files[0].name;
   const history = decodeHistory(data.history);
   const tMax = typeof data.tMax === 'number' && Number.isFinite(data.tMax) && data.tMax > 0 ? data.tMax : DEFAULT_T_MAX;
+  const tMaxExpr =
+    typeof data.tMaxExpr === 'string' && data.tMaxExpr.trim() !== '' && data.tMaxExpr.length <= 256
+      ? data.tMaxExpr.trim()
+      : undefined;
   const tEnd: TimeEndMode =
     data.tEnd === 'loop' || data.tEnd === 'stop' || data.tEnd === 'continue' ? data.tEnd : DEFAULT_T_END;
   const media: MediaAsset[] = Array.isArray(data.media)
@@ -464,6 +469,7 @@ export function parseProject(text: string, fileName?: string): Project {
     history,
     graph: sanitizeGraphStyle(data.graph),
     tMax,
+    ...(tMaxExpr ? { tMaxExpr } : {}),
     tEnd,
     ...(media.length > 0 ? { media } : {}),
     ...(hasCustomLimits ? { limits: customLimits } : {}),
