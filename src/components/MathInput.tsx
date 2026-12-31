@@ -794,6 +794,37 @@ export function fixStuckFenceDelete(mf: MathfieldElement): boolean {
   return true;
 }
 
+// 式からフォーカスが外れたとき、未確定の閉じ括弧（smartFence の "?"）を確定させる
+interface MlSmartFenceAtom {
+  type?: string;
+  rightDelim?: string;
+  isDirty?: boolean;
+  matchingRightDelim?: () => string;
+}
+
+function commitSmartFences(mf: MathfieldElement): boolean {
+  if (mf.readOnly) return false;
+  const internal = (mf as unknown as {
+    _mathfield?: {
+      dirty?: boolean;
+      model?: {
+        atoms?: MlSmartFenceAtom[];
+      };
+    };
+  })._mathfield;
+  const atoms = internal?.model?.atoms;
+  if (!atoms) return false;
+  let changed = false;
+  for (const atom of atoms) {
+    if (atom.type === 'leftright' && atom.rightDelim === '?' && atom.matchingRightDelim) {
+      atom.rightDelim = atom.matchingRightDelim();
+      atom.isDirty = true;
+      changed = true;
+    }
+  }
+  return changed;
+}
+
 // \operatorname{…} の前後には視覚上動かない境界オフセット（入口の first と出口の Atom 自身）がある。
 // ← / → でそこを踏んだときだけ追加で 1 ステップ進めて、1 回の入力で必ず 1 文字分動くようにする
 interface MlAtomLike {
@@ -1005,6 +1036,7 @@ function MathLine(props: LineProps) {
       window.requestAnimationFrame(() => ensureVisibleAboveKeyboard(mf));
     });
     mf.addEventListener('blur', () => {
+      commitSmartFences(mf);
       setAc(null);
       if (mf.value !== latest.current.value) latest.current.onChange(mf.value);
     });
@@ -1331,6 +1363,7 @@ export function CompactMathField(props: {
       latest.current.onChange(mf.value);
     });
     mf.addEventListener('blur', () => {
+      commitSmartFences(mf);
       setAc(null);
       if (mf.value !== latest.current.value) latest.current.onChange(mf.value);
     });

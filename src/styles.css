@@ -386,6 +386,10 @@ input {
   outline: none;
 }
 
+.compact-math-wrap math-field:not(:focus):not(:focus-within) {
+  --contains-highlight-color: var(--strong);
+}
+
 .compact-math-wrap math-field::part(menu-toggle),
 .compact-math-wrap math-field::part(virtual-keyboard-toggle) {
   display: none;
@@ -629,6 +633,11 @@ input {
   --caret-color: var(--accent);
   --selection-background-color: color-mix(in srgb, var(--accent) 22%, transparent);
   --selection-color: var(--strong);
+}
+
+/* フォーカスが外れたときはカーソルを含む括弧・根号の強調色を通常の文字色に戻す */
+.math-input math-field:not(:focus):not(:focus-within) {
+  --contains-highlight-color: var(--strong);
 }
 
 .math-input.multiline math-field {
