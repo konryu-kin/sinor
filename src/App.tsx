@@ -76,6 +76,8 @@ export function App() {
   const [ms3d, setMs3d] = useState<number | null>(null);
   // export がオンの状態でキャンバスを操作しようとしたときにグラフ右下へ出す案内
   const [exportLockHint, setExportLockHint] = useState(false);
+  const [exportFocus, setExportFocus] = useState<{ target: ExportTarget; seq: number } | null>(null);
+  const exportFocusSeq = useRef(0);
   const exportHintTimer = useRef<number | null>(null);
   const [history, setHistory] = useState<Snapshot[]>(initial.history);
   const [graph, setGraph] = useState<GraphStyle>(initial.graph);
@@ -1345,6 +1347,11 @@ export function App() {
                   onChange={setView3d}
                   fovLocked={program.exportFns.has('camFov')}
                   overrideFov={evalCameraOverride(program, t)?.fov}
+                  bgLocked={program.exportFns.has('bgColor')}
+                  onOpenExport={(target) => {
+                    if (mobileSheet.isMobile) mobileSheet.selectTab('expr');
+                    setExportFocus({ target, seq: ++exportFocusSeq.current });
+                  }}
                 />
               ) : (
                 <GraphSettings graph={graph} onChange={setGraph} />
@@ -1531,6 +1538,7 @@ export function App() {
                 onRemove={removeExport}
                 onToggle={toggleExport}
                 onToggleAll={setAllExportsEnabled}
+                focusRequest={exportFocus}
               />
             ) : undefined
           }

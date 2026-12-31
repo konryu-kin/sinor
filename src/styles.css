@@ -1349,7 +1349,9 @@ math-field:focus-within::part(virtual-keyboard-toggle) {
   top: calc(100% + 6px);
   right: 0;
   z-index: 30;
-  width: 224px;
+  width: 236px;
+  max-height: calc(100vh - 76px);
+  overflow-y: auto;
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -1359,6 +1361,33 @@ math-field:focus-within::part(virtual-keyboard-toggle) {
   border-radius: 10px;
   box-shadow: 0 8px 28px rgba(0, 0, 0, 0.18);
   font-size: 12px;
+}
+
+.gs-quality-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.gs-select-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--strong);
+}
+
+.gs-select-row select {
+  width: 112px;
+  flex-shrink: 0;
+  height: 26px;
+  padding: 0 6px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--panel);
+  color: var(--strong);
+  font-size: 11.5px;
 }
 
 .gs-check-list {
@@ -1439,6 +1468,31 @@ math-field:focus-within::part(virtual-keyboard-toggle) {
 
 .gs-fov-wrap.is-disabled {
   opacity: 0.5;
+}
+
+.gs-check-list.is-disabled {
+  opacity: 0.5;
+}
+
+.gs-export-row {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 2px;
+}
+
+.gs-export-link {
+  padding: 2px 6px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--accent-text);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.gs-export-link:hover {
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  text-decoration: underline;
 }
 
 .gs-fov-wrap.is-disabled .sp-range,
@@ -1533,8 +1587,10 @@ math-field:focus-within::part(virtual-keyboard-toggle) {
   position: absolute;
   top: 42px;
   left: 48px;
-  z-index: 30;
+  z-index: 40;
   width: 288px;
+  max-height: min(68vh, 520px);
+  overflow-y: auto;
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -1544,6 +1600,11 @@ math-field:focus-within::part(virtual-keyboard-toggle) {
   border-radius: 10px;
   box-shadow: 0 8px 28px rgba(0, 0, 0, 0.18);
   font-size: 13px;
+}
+
+.style-popover.open-up {
+  top: auto;
+  bottom: calc(100% - 4px);
 }
 
 .style-popover .expr-interpret,
@@ -2329,7 +2390,7 @@ body.resizing-y * {
   top: 14px;
   left: 14px;
   right: 14px;
-  z-index: 2;
+  z-index: 10;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -2348,7 +2409,8 @@ body.resizing-y * {
 }
 
 .graph-area:hover .graph-tools,
-.graph-tools:focus-within {
+.graph-tools:focus-within,
+.graph-tools:has(.gs-panel) {
   opacity: 1;
 }
 
@@ -2412,38 +2474,6 @@ body.resizing-y * {
 
 .view-gizmo-axis {
   cursor: pointer;
-}
-
-.cam-history {
-  position: absolute;
-  top: 142px;
-  right: 26px;
-  z-index: 1;
-  display: flex;
-  gap: 4px;
-}
-
-.cam-history button {
-  width: 26px;
-  height: 24px;
-  padding: 0;
-  border-radius: 6px;
-  border: 1px solid var(--border);
-  background: color-mix(in srgb, var(--panel) 84%, transparent);
-  color: var(--strong);
-  font-size: 13px;
-  line-height: 1;
-  cursor: pointer;
-  backdrop-filter: blur(6px);
-}
-
-.cam-history button:hover:not(:disabled) {
-  background: var(--focus-bg);
-}
-
-.cam-history button:disabled {
-  opacity: 0.35;
-  cursor: default;
 }
 
 .meta-cam-info {
@@ -3209,6 +3239,14 @@ body.resizing-y * {
   overflow: hidden;
 }
 
+.space-canvas.has-alpha-bg {
+  background: repeating-conic-gradient(
+      color-mix(in srgb, var(--border) 65%, transparent) 0% 25%,
+      var(--bg) 0% 50%
+    )
+    0 0 / 16px 16px;
+}
+
 .space-canvas canvas {
   position: absolute;
   inset: 0;
@@ -3705,6 +3743,24 @@ html[data-vk-mobile='true'][data-vk-open='true'] .export-menu {
   font-size: 11px;
   font-weight: 400;
   color: var(--muted);
+}
+
+.export-sig-select {
+  font-family: var(--mono);
+  font-size: 10px;
+  font-weight: 400;
+  color: var(--strong);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 1px 4px;
+  cursor: pointer;
+}
+
+.export-sig-select:hover,
+.export-sig-select:focus-visible {
+  border-color: var(--accent);
+  outline: none;
 }
 
 .export-target-desc {

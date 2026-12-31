@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import type { Program } from '../engine/program';
+import type { ExportTarget, Program } from '../engine/program';
 import type { RenderStats, View } from '../engine/renderer';
 import { DEFAULT_GRAPH_STYLE, type GraphStyle } from '../engine/style';
 import { DEFAULT_FOV, DEFAULT_VIEW_3D, eyeOf, MAX_FOV, MIN_FOV, type View3D } from '../space/geometry';
@@ -140,10 +140,11 @@ export function MetaPanel(p: Props) {
                 const e = eyeOf(v);
                 const tgt = v.target ?? [0, 0, 0];
                 const fovDeg = Math.round(((v.fov ?? DEFAULT_FOV) * 180) / Math.PI);
+                const clean = (n: number) => (Math.abs(n) < 1e-6 ? 0 : n);
                 return (
                   <>
-                    <span>位置 ({fmt(e[0] * v.range, 3)}, {fmt(e[1] * v.range, 3)}, {fmt(e[2] * v.range, 3)})</span>
-                    <span>注視点 ({fmt(tgt[0], 3)}, {fmt(tgt[1], 3)}, {fmt(tgt[2], 3)})</span>
+                    <span>位置 ({fmt(clean(e[0] * v.range), 3)}, {fmt(clean(e[1] * v.range), 3)}, {fmt(clean(e[2] * v.range), 3)})</span>
+                    <span>注視点 ({fmt(clean(tgt[0]), 3)}, {fmt(clean(tgt[1]), 3)}, {fmt(clean(tgt[2]), 3)})</span>
                     <span>{v.ortho ? '平行投影' : `画角 ${fovDeg}°`}</span>
                   </>
                 );
@@ -498,17 +499,21 @@ export function GraphSettings({ graph, onChange }: { graph: GraphStyle; onChange
   );
 }
 
-// 3D タブ用の表示設定ポップオーバー（投影方式・画角・範囲クリップ・箱/軸/曲面格子・陰影）
+// 3D タブ用の表示設定ポップオーバー（投影方式・画角・背景色・範囲クリップ・箱/軸/曲面格子・陰影・品質）
 export function SpaceSettings({
   view,
   onChange,
   fovLocked = false,
   overrideFov,
+  bgLocked = false,
+  onOpenExport,
 }: {
   view: View3D;
   onChange: (v: View3D) => void;
   fovLocked?: boolean;
   overrideFov?: number;
+  bgLocked?: boolean;
+  onOpenExport?: (target: ExportTarget) => void;
 }) {
   const [open, setOpen] = useState(false);
   const wrapRef = useRef<HTMLDivElement>(null);
@@ -540,6 +545,16 @@ export function SpaceSettings({
   const rayQuality = view.rayQuality ?? 1;
   const surfaceRes = view.surfaceRes ?? (view.clip === false ? 200 : 120);
   const adaptiveQuality = view.adaptiveQuality !== false;
+  const bgMode = view.bgMode ?? 'auto';
+  const bgOpts: { value: 'auto' | 'light' | 'dark'; label: string; chip: string }[] = [
+    { value: 'auto', label: '自動', chip: 'auto' },
+    { value: 'light', label: '白', chip: 'light' },
+    { value: 'dark', label: '黒', chip: 'dark' },
+  ];
+  const openExport = (target: ExportTarget) => {
+    setOpen(false);
+    onOpenExport?.(target);
+  };
   const fovRad = fovLocked && overrideFov !== undefined ? overrideFov : (view.fov ?? DEFAULT_FOV);
   const fovDeg = Math.round((fovRad * 180) / Math.PI);
   const fovDisabled = ortho || fovLocked;
@@ -620,8 +635,51 @@ export function SpaceSettings({
                 style={{ '--pct': `${((fovSliderVal - 10) / 110) * 100}%` } as React.CSSProperties}
                 onChange={(e) => setFovDeg(Number(e.target.value))}
               />
-              {fovLocked && <span className="gs-fov-note">export で制御中</span>}
+              {onOpenExport && (
+                <div className="gs-export-row">
+                  <button
+                    type="button"
+                    className="gs-export-link"
+                    onClick={() => openExport('camFov')}
+                  >
+                    {fovLocked ? 'export で制御中（編集）' : 'export で数式指定 →'}
+                  </button>
+                </div>
+              )}
+              {!onOpenExport && fovLocked && <span className="gs-fov-note">export で制御中</span>}
             </div>
+          </div>
+
+          <div className="sp-section">
+            <div className="sp-head">
+              <span className="sp-label">背景色</span>
+            </div>
+            <div className={'gs-check-list' + (bgLocked ? ' is-disabled' : '')}>
+              {bgOpts.map((o) => (
+                <label key={o.value} className="gs-check-item">
+                  <input
+                    type="radio"
+                    name="space-bg"
+                    disabled={bgLocked}
+                    checked={bgMode === o.value}
+                    onChange={() => onChange({ ...view, bgMode: o.value })}
+                  />
+                  <span className={`gs-chip ${o.chip}`} aria-hidden="true" />
+                  <span>{o.label}</span>
+                </label>
+              ))}
+            </div>
+            {onOpenExport && (
+              <div className="gs-export-row">
+                <button
+                  type="button"
+                  className="gs-export-link"
+                  onClick={() => openExport('bgColor')}
+                >
+                  {bgLocked ? 'export で制御中（編集）' : 'export で RGBA 指定 →'}
+                </button>
+              </div>
+            )}
           </div>
 
           <div className="sp-section">
@@ -688,15 +746,16 @@ export function SpaceSettings({
                 シャドウ
               </button>
             </div>
-            <div className="gs-check-list" style={{ marginTop: 6 }}>
-              <label className="gs-check-item" title="曲面の裏面を描画せず軽量化する">
-                <input
-                  type="checkbox"
-                  checked={cullBack}
-                  onChange={() => onChange({ ...view, cullBack: !cullBack })}
-                />
-                <span>背面カリング</span>
-              </label>
+            <div className="sp-row">
+              <button
+                type="button"
+                className={'sp-toggle' + (cullBack ? ' active' : '')}
+                aria-pressed={cullBack}
+                title="曲面の裏面を描画せず軽量化する"
+                onClick={() => onChange({ ...view, cullBack: !cullBack })}
+              >
+                背面を描画しない
+              </button>
             </div>
           </div>
 
@@ -704,8 +763,8 @@ export function SpaceSettings({
             <div className="sp-head">
               <span className="sp-label">品質</span>
             </div>
-            <div className="meta-controls" style={{ flexDirection: 'column', alignItems: 'stretch', gap: 6 }}>
-              <label style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+            <div className="gs-quality-list">
+              <label className="gs-select-row">
                 <span>レイマーチング</span>
                 <select
                   value={rayQuality}
@@ -717,7 +776,7 @@ export function SpaceSettings({
                   <option value={2}>超精細 (2×)</option>
                 </select>
               </label>
-              <label style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+              <label className="gs-select-row">
                 <span>曲面解像度</span>
                 <select
                   value={surfaceRes}
@@ -735,7 +794,7 @@ export function SpaceSettings({
                   checked={adaptiveQuality}
                   onChange={() => onChange({ ...view, adaptiveQuality: !adaptiveQuality })}
                 />
-                <span>操作中の動的品質調整</span>
+                <span>操作中は軽量化する</span>
               </label>
             </div>
           </div>

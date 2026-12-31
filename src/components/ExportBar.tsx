@@ -18,7 +18,7 @@ const TARGETS_3D: TargetMeta[] = [
   { target: 'camFov', label: '画角', sig: 'rad', desc: '透視投影の縦画角（ラジアン、既定 ≈ 0.56）' },
   { target: 'viewRange', label: '表示範囲', sig: 'r > 0', desc: '箱・目盛りの半径 r（[-r, r]）' },
   { target: 'lightDir', label: '光源方向', sig: '(x, y, z)', desc: '3D 光源へ向かう方向ベクトル' },
-  { target: 'bgColor', label: '背景色', sig: '(r, g, b)', desc: '3D 空間の背景色（各成分 0〜1）' },
+  { target: 'bgColor', label: '背景色', sig: '(r, g, b[, a])', desc: '3D 空間の背景色（各成分 0〜1、4 成分目は不透明度）' },
 ];
 
 const TARGETS_2D: TargetMeta[] = [
@@ -48,6 +48,7 @@ interface Props {
   onRemove: (target: ExportTarget) => void;
   onToggle: (target: ExportTarget) => void;
   onToggleAll?: (enabled: boolean) => void;
+  focusRequest?: { target: ExportTarget; seq: number } | null;
 }
 
 export function ExportBar(p: Props) {
@@ -56,6 +57,7 @@ export function ExportBar(p: Props) {
   const targets = p.dim === '3d' ? TARGETS_3D : TARGETS_2D;
   const [selectedTarget, setSelectedTarget] = useState<ExportTarget>(targets[0].target);
   const [varInput, setVarInput] = useState('');
+  const [bgSpace, setBgSpace] = useState<'rgb' | 'hsv'>('rgb');
   const [focusTick, setFocusTick] = useState(0);
   const wrapRef = useRef<HTMLDivElement>(null);
 
@@ -99,6 +101,8 @@ export function ExportBar(p: Props) {
     setSelectedTarget(target);
     const existing = visibleExports.find((b) => b.target === target);
     setVarInput(existing?.varName ?? '');
+    const existingBg = visibleExports.find((b) => b.target === 'bgColor');
+    setBgSpace(existingBg?.space === 'hsv' ? 'hsv' : 'rgb');
     setFocusTick((n) => n + 1);
     setOpen(true);
   };
@@ -113,13 +117,29 @@ export function ExportBar(p: Props) {
     openMenuFor(firstFree.target, wrapRef.current);
   };
 
+  const lastFocusSeq = useRef(0);
+  useEffect(() => {
+    const req = p.focusRequest;
+    if (!req || req.seq === lastFocusSeq.current || p.readOnly) return;
+    lastFocusSeq.current = req.seq;
+    if (!targets.some((t) => t.target === req.target)) return;
+    wrapRef.current?.scrollIntoView({ block: 'nearest' });
+    openMenuFor(req.target, wrapRef.current);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [p.focusRequest, p.readOnly]);
+
   const parsedInput = parseExportVarName(varInput);
   const inputInvalid = varInput.trim().length > 0 && parsedInput === null;
 
   const commit = (latex: string) => {
     const valid = parseExportVarName(latex);
     if (!valid) return;
-    p.onUpsert({ target: selectedTarget, varName: latex.trim(), enabled: true });
+    p.onUpsert({
+      target: selectedTarget,
+      varName: latex.trim(),
+      enabled: true,
+      ...(selectedTarget === 'bgColor' && bgSpace === 'hsv' ? { space: 'hsv' } : {}),
+    });
     setVarInput('');
     setOpen(false);
   };
@@ -155,7 +175,10 @@ export function ExportBar(p: Props) {
                   aria-pressed={enabled}
                   onClick={() => p.onToggle(b.target)}
                 >
-                  <span className="export-chip-key">{meta?.label ?? b.target}</span>
+                  <span className="export-chip-key">
+                    {meta?.label ?? b.target}
+                    {b.target === 'bgColor' && b.space === 'hsv' ? ' (HSV)' : ''}
+                  </span>
                   <span className="export-chip-arrow">←</span>
                   <code>{shownVar}</code>
                 </button>
@@ -205,22 +228,71 @@ export function ExportBar(p: Props) {
                   <div className="export-target-list">
                     {targets.map((t) => {
                       const isActive = selectedTarget === t.target;
+                      const isBg = t.target === 'bgColor';
                       return (
                         <div key={t.target} className={'export-target-item' + (isActive ? ' active' : '')}>
-                          <button
-                            type="button"
+                          <div
+                            role="button"
+                            tabIndex={0}
                             className={'export-target-btn' + (isActive ? ' active' : '')}
                             onClick={() => {
                               setSelectedTarget(t.target);
                               const ex = visibleExports.find((b) => b.target === t.target);
                               setVarInput(ex?.varName ?? '');
+                              if (isBg) setBgSpace(ex?.space === 'hsv' ? 'hsv' : 'rgb');
                               setFocusTick((n) => n + 1);
+                            }}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter' || e.key === ' ') {
+                                e.preventDefault();
+                                setSelectedTarget(t.target);
+                                const ex = visibleExports.find((b) => b.target === t.target);
+                                setVarInput(ex?.varName ?? '');
+                                if (isBg) setBgSpace(ex?.space === 'hsv' ? 'hsv' : 'rgb');
+                                setFocusTick((n) => n + 1);
+                              }
                             }}
                           >
                             <span className="export-target-label">{t.label}</span>
-                            <span className="export-target-sig">{t.sig}</span>
-                          </button>
-                          {isActive && <div className="export-target-desc">{t.desc}</div>}
+                            {isBg ? (
+                              <select
+                                className="export-sig-select"
+                                aria-label="背景色の色空間"
+                                value={bgSpace}
+                                onClick={(e) => e.stopPropagation()}
+                                onPointerDown={(e) => e.stopPropagation()}
+                                onChange={(e) => {
+                                  const nextSpace = e.target.value === 'hsv' ? 'hsv' : 'rgb';
+                                  setBgSpace(nextSpace);
+                                  const ex = visibleExports.find((b) => b.target === 'bgColor');
+                                  if (selectedTarget !== 'bgColor') {
+                                    setSelectedTarget('bgColor');
+                                    setVarInput(ex?.varName ?? '');
+                                  }
+                                  if (ex) {
+                                    p.onUpsert({
+                                      target: 'bgColor',
+                                      varName: ex.varName,
+                                      enabled: ex.enabled,
+                                      ...(nextSpace === 'hsv' ? { space: 'hsv' } : {}),
+                                    });
+                                  }
+                                }}
+                              >
+                                <option value="rgb">(r, g, b[, a])</option>
+                                <option value="hsv">(h, s, v[, a])</option>
+                              </select>
+                            ) : (
+                              <span className="export-target-sig">{t.sig}</span>
+                            )}
+                          </div>
+                          {isActive && (
+                            <div className="export-target-desc">
+                              {isBg && bgSpace === 'hsv'
+                                ? '3D 空間の背景色（色相・彩度・明度 0〜1、4 成分目は不透明度）'
+                                : t.desc}
+                            </div>
+                          )}
                         </div>
                       );
                     })}

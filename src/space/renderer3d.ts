@@ -91,6 +91,7 @@ uniform float uCullBack;
 uniform float uHasShadowMap;
 uniform mat4 uShadowMVP;
 uniform sampler2D uShadowMap;
+uniform float uPremult;
 out vec4 outColor;
 float p_sampleShadow(vec3 p, vec3 n, vec3 l) {
   if (uHasShadowMap < 0.5) return 1.0;
@@ -137,7 +138,7 @@ void main() {
     float line = 1.0 - min(min(d.x, d.y), 1.0);
     c = mix(c, c * 0.55, line * 0.55);
   }
-  outColor = vec4(c, uOpacity);
+  outColor = vec4(uPremult > 0.5 ? c * uOpacity : c, uOpacity);
 }`;
 
 const SHADOW_VS = `#version 300 es
@@ -160,7 +161,7 @@ void main() {
 }`;
 
 // 線分ごとに長方形（三角形 2 つ）を作り、画面上で太さ uWidth（ピクセル）に広げる。
-// 端を太さの半分だけ延ばして、折れ線のつなぎ目に隙間ができないようにする
+// 実線のときは端を太さの半分だけ延ばして、折れ線のつなぎ目に隙間ができないようにする
 const LINE_VS = `#version 300 es
 in vec3 aA;
 in vec3 aB;
@@ -172,6 +173,7 @@ uniform mat4 uMVP;
 uniform vec2 uViewport;
 uniform float uDpr;
 uniform float uScale;
+uniform float uCap;
 out vec3 vPos;
 out vec4 vColor;
 out float vDist;
@@ -195,13 +197,15 @@ void main() {
   vDist = aDist * uScale;
   vWidth = max(aWidth, 0.5) * uDpr;
   vSide = aCorner.y;
-  vec2 off = (nrm * aCorner.y + dir * (atA ? -1.0 : 1.0)) * aWidth * uDpr * 0.5;
+  // 破線・点線・半透明・合成モード時は端を延ばさない（細分割曲線で重複描画・白飛び・濃化を防ぐ）
+  vec2 off = (nrm * aCorner.y + dir * (atA ? -uCap : uCap)) * aWidth * uDpr * 0.5;
   c.xy += off / half_ * c.w;
   gl_Position = c;
 }`;
 
 const FLAT_FS = `#version 300 es
 precision highp float;
+precision highp int;
 in vec3 vPos;
 in vec4 vColor;
 in float vDist;
@@ -209,28 +213,29 @@ in float vWidth;
 in float vSide;
 uniform float uClip;
 uniform int uDash;
+uniform float uDashPxPerUnit;
+uniform float uPremult;
 out vec4 outColor;
 void main() {
   if (uClip > 0.5 && any(greaterThan(abs(vPos), vec3(1.0001)))) discard;
   if (vColor.a <= 0.004) discard;
   if (uDash != 0) {
-    float fw = max(fwidth(vDist), 1e-6);
-    float px = vDist / fw;
+    float px = vDist * max(uDashPxPerUnit, 1.0);
     if (uDash == 1) {
-      // 破線: 太さに比例した間隔
-      float onLen = max(8.0, vWidth * 4.0);
-      float offLen = max(5.0, vWidth * 2.5);
+      // 破線: 太さに比例した均一間隔
+      float onLen = max(10.0, vWidth * 3.8);
+      float offLen = max(7.0, vWidth * 2.6);
       float m = mod(px, onLen + offLen);
       if (m > onLen) discard;
     } else if (uDash == 2) {
-      // 点線: 丸いドット
-      float stepLen = max(6.0, vWidth * 2.3);
+      // 点線: 丸いドット間隔
+      float stepLen = max(9.0, vWidth * 2.6);
       float center = mod(px, stepLen) - stepLen * 0.5;
       float r = length(vec2(center / max(vWidth * 0.5, 1.0), vSide));
       if (r > 1.0) discard;
     }
   }
-  outColor = vColor;
+  outColor = vec4(uPremult > 0.5 ? vColor.rgb * vColor.a : vColor.rgb, vColor.a);
 }`;
 
 const POINT_VS = `#version 300 es
@@ -256,6 +261,7 @@ in vec3 vPos;
 in vec4 vColor;
 uniform float uClip;
 uniform int uShape;
+uniform float uPremult;
 out vec4 outColor;
 void main() {
   if (uClip > 0.5 && any(greaterThan(abs(vPos), vec3(1.0001)))) discard;
@@ -265,24 +271,21 @@ void main() {
   if (uShape == 1) {
     // ring ○
     if (r > 1.0 || r < 0.52) discard;
-    outColor = vColor;
   } else if (uShape == 2) {
     // square ■
     float m = max(abs(p.x), abs(p.y));
     if (m > 0.88) discard;
-    outColor = vec4(vColor.rgb * (m > 0.65 ? 0.72 : 1.0), vColor.a);
   } else if (uShape == 3) {
     // cross ✕
     if (max(abs(p.x), abs(p.y)) > 0.92) discard;
     float d1 = abs(p.x - p.y) * 0.70710678;
     float d2 = abs(p.x + p.y) * 0.70710678;
     if (min(d1, d2) > 0.24) discard;
-    outColor = vColor;
   } else {
-    // circle ●（縁を少し暗くして、重なった点や曲面の上でも見分けやすくする）
+    // circle ●（アウトラインなし）
     if (r > 1.0) discard;
-    outColor = vec4(vColor.rgb * (r > 0.72 ? 0.7 : 1.0), vColor.a);
   }
+  outColor = vec4(uPremult > 0.5 ? vColor.rgb * vColor.a : vColor.rgb, vColor.a);
 }`;
 
 const FULLSCREEN_VS = `#version 300 es
@@ -400,24 +403,26 @@ interface GpuLine extends GpuMesh {
 function applyBlend(gl: WebGL2RenderingContext, mode: BlendMode) {
   switch (mode) {
     case 'add':
-      gl.blendEquation(gl.FUNC_ADD);
-      gl.blendFunc(gl.SRC_ALPHA, gl.ONE);
+      gl.blendEquationSeparate(gl.FUNC_ADD, gl.FUNC_ADD);
+      gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
       break;
     case 'multiply':
-      gl.blendEquation(gl.FUNC_ADD);
-      gl.blendFunc(gl.DST_COLOR, gl.ONE_MINUS_SRC_ALPHA);
+      gl.blendEquationSeparate(gl.FUNC_ADD, gl.FUNC_ADD);
+      gl.blendFuncSeparate(gl.DST_COLOR, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
       break;
     case 'screen':
-      gl.blendEquation(gl.FUNC_ADD);
-      gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_COLOR);
+      // スクリーン合成: src + dst - src*dst = src*(1 - dst) + dst（白背景で反転せず白を保つ）
+      gl.blendEquationSeparate(gl.FUNC_ADD, gl.FUNC_ADD);
+      gl.blendFuncSeparate(gl.ONE_MINUS_DST_COLOR, gl.ONE, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
       break;
     case 'difference':
-      gl.blendEquation(gl.FUNC_REVERSE_SUBTRACT);
-      gl.blendFunc(gl.SRC_ALPHA, gl.ONE);
+      // Alpha を減算すると背景に穴が空いてページ背景が透けるため Alpha は通常合成で保護する
+      gl.blendEquationSeparate(gl.FUNC_REVERSE_SUBTRACT, gl.FUNC_ADD);
+      gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
       break;
     default:
-      gl.blendEquation(gl.FUNC_ADD);
-      gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+      gl.blendEquationSeparate(gl.FUNC_ADD, gl.FUNC_ADD);
+      gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
       break;
   }
 }
@@ -869,8 +874,9 @@ export class SpaceRenderer {
     gl.bindFramebuffer(gl.FRAMEBUFFER, useSceneFbo ? this.sceneFbo : null);
     gl.viewport(0, 0, w, h);
     const bg = override?.bgColor ?? theme.background;
+    const bgA: number = bg.length >= 4 ? (bg[3] ?? 1) : 1;
     gl.depthMask(true);
-    gl.clearColor(transparent ? 0 : bg[0], transparent ? 0 : bg[1], transparent ? 0 : bg[2], transparent ? 0 : 1);
+    gl.clearColor(transparent ? 0 : bg[0], transparent ? 0 : bg[1], transparent ? 0 : bg[2], transparent ? 0 : bgA);
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
     gl.enable(gl.DEPTH_TEST);
     gl.depthFunc(gl.LESS);
@@ -903,6 +909,7 @@ export class SpaceRenderer {
         gl.uniform1f(loc(gl, imp.prog, 'uAO'), aoFlag);
         gl.uniform1f(loc(gl, imp.prog, 'uShadows'), shadowFlag);
         gl.uniform1f(loc(gl, imp.prog, 'uStepScale'), stepScale);
+        gl.uniform1f(loc(gl, imp.prog, 'uPremult'), isTrans && imp.blend === 'screen' ? 1 : 0);
         if (imp.samplers.ids.length > 0) bindExternalSamplers(gl, this.texCache, imp.samplers, textures);
         gl.drawArrays(gl.TRIANGLES, 0, 3);
       }
@@ -944,6 +951,7 @@ export class SpaceRenderer {
         gl.uniform1f(loc(gl, mp, 'uHasShadowMap'), shadowMVP ? 1 : 0);
         if (shadowMVP) gl.uniformMatrix4fv(loc(gl, mp, 'uShadowMVP'), false, shadowMVP);
         gl.uniform1i(loc(gl, mp, 'uShadowMap'), 9);
+        gl.uniform1f(loc(gl, mp, 'uPremult'), isTrans && m.blend === 'screen' ? 1 : 0);
         if (m.samplers && m.samplers.ids.length > 0) bindExternalSamplers(gl, this.texCache, m.samplers, textures);
         gl.bindVertexArray(m.vao);
         gl.drawElements(gl.TRIANGLES, m.count, gl.UNSIGNED_INT, 0);
@@ -980,7 +988,7 @@ export class SpaceRenderer {
       gl.uniform1f(loc(gl, this.blitProg, 'uApplyAO'), wantMeshAO && invMvp ? 1 : 0);
       if (invMvp) gl.uniformMatrix4fv(loc(gl, this.blitProg, 'uInvMVP'), false, invMvp);
       gl.uniform3fv(loc(gl, this.blitProg, 'uEye'), eye);
-      gl.uniform1f(loc(gl, this.blitProg, 'uOpaqueOut'), transparent ? 0 : 1);
+      gl.uniform1f(loc(gl, this.blitProg, 'uOpaqueOut'), transparent || bgA < 0.999 ? 0 : 1);
       gl.uniform2f(loc(gl, this.blitProg, 'uViewport'), w, h);
       gl.bindVertexArray(this.emptyVao);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
@@ -998,6 +1006,12 @@ export class SpaceRenderer {
     gl.uniformMatrix4fv(loc(gl, this.lineProg, 'uMVP'), false, mvp);
     gl.uniform2f(loc(gl, this.lineProg, 'uViewport'), w, h);
     gl.uniform1f(loc(gl, this.lineProg, 'uDpr'), dpr);
+    const fov = override?.fov ?? view.fov ?? (34 * Math.PI) / 180;
+    const eyeDist = Math.hypot(eye[0], eye[1], eye[2]) || 6.4;
+    const dashPxPerUnit = view.ortho
+      ? (Math.min(w, h) * 0.5) / 1.95
+      : (Math.min(w, h) * 0.5) / (Math.tan(Math.max(0.05, fov) * 0.5) * eyeDist);
+    gl.uniform1f(loc(gl, this.lineProg, 'uDashPxPerUnit'), dashPxPerUnit);
     const lineColorLoc = gl.getAttribLocation(this.lineProg, 'aColor');
     const lineWidthLoc = gl.getAttribLocation(this.lineProg, 'aWidth');
     const lineGroups: [GpuLine[], number, number][] = [];
@@ -1008,8 +1022,13 @@ export class SpaceRenderer {
       gl.uniform1f(loc(gl, this.lineProg, 'uClip'), clip);
       gl.uniform1f(loc(gl, this.lineProg, 'uScale'), scale);
       for (const l of list) {
+        const isBlend = l.blend !== 'normal';
+        const cap = l.dash === 0 && !isBlend && l.opacity >= 0.999 && !l.hasColors ? 1.0 : 0.0;
+        gl.depthMask(!isBlend);
         applyBlend(gl, l.blend);
+        gl.uniform1f(loc(gl, this.lineProg, 'uCap'), cap);
         gl.uniform1i(loc(gl, this.lineProg, 'uDash'), l.dash);
+        gl.uniform1f(loc(gl, this.lineProg, 'uPremult'), l.blend === 'screen' ? 1 : 0);
         gl.bindVertexArray(l.vao);
         if (!l.hasColors && lineColorLoc >= 0) {
           gl.disableVertexAttribArray(lineColorLoc);
@@ -1022,6 +1041,7 @@ export class SpaceRenderer {
         gl.drawArrays(gl.TRIANGLES, 0, l.count);
       }
     }
+    gl.depthMask(true);
     applyBlend(gl, 'normal');
 
     gl.useProgram(this.pointProg);
@@ -1032,8 +1052,11 @@ export class SpaceRenderer {
     const colorLoc = gl.getAttribLocation(this.pointProg, 'aColor');
     const sizeLoc = gl.getAttribLocation(this.pointProg, 'aSize');
     for (const p of this.points) {
+      const isBlend = p.blend !== 'normal';
+      gl.depthMask(!isBlend);
       applyBlend(gl, p.blend);
       gl.uniform1i(loc(gl, this.pointProg, 'uShape'), p.shape);
+      gl.uniform1f(loc(gl, this.pointProg, 'uPremult'), p.blend === 'screen' ? 1 : 0);
       gl.bindVertexArray(p.vao);
       if (!p.hasColors && colorLoc >= 0) {
         gl.disableVertexAttribArray(colorLoc);
@@ -1045,6 +1068,7 @@ export class SpaceRenderer {
       }
       gl.drawArrays(gl.POINTS, 0, p.count);
     }
+    gl.depthMask(true);
     applyBlend(gl, 'normal');
 
     if (useSceneFbo && invMvp && this.volumes.length > 0 && this.sceneDepthTex) {
@@ -1064,6 +1088,7 @@ export class SpaceRenderer {
         gl.uniform1f(loc(gl, vol.prog, 'uOpacity'), vol.opacity);
         gl.uniform1f(loc(gl, vol.prog, 'uClip'), clipFlag);
         gl.uniform1f(loc(gl, vol.prog, 'uStepScale'), stepScale);
+        gl.uniform1f(loc(gl, vol.prog, 'uPremult'), vol.blend === 'screen' ? 1 : 0);
         gl.uniform1i(loc(gl, vol.prog, 'uDepthTex'), 8);
         if (vol.samplers.ids.length > 0) bindExternalSamplers(gl, this.texCache, vol.samplers, textures);
         gl.drawArrays(gl.TRIANGLES, 0, 3);

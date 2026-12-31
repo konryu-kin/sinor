@@ -6,6 +6,14 @@
   overflow: hidden;
 }
 
+.space-canvas.has-alpha-bg {
+  background: repeating-conic-gradient(
+      color-mix(in srgb, var(--border) 65%, transparent) 0% 25%,
+      var(--bg) 0% 50%
+    )
+    0 0 / 16px 16px;
+}
+
 .space-canvas canvas {
   position: absolute;
   inset: 0;

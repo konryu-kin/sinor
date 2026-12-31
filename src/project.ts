@@ -377,7 +377,13 @@ export function parseProject(text: string, fileName?: string): Project {
       const varName = typeof o.varName === 'string' ? o.varName.trim() : '';
       if (!varName) continue;
       seen.add(target);
-      out.push(o.enabled === false ? { target, varName, enabled: false } : { target, varName });
+      const space = target === 'bgColor' && o.space === 'hsv' ? 'hsv' : undefined;
+      out.push({
+        target,
+        varName,
+        ...(o.enabled === false ? { enabled: false } : {}),
+        ...(space ? { space } : {}),
+      });
     }
     return out;
   };

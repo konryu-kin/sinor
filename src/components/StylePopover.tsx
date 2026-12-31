@@ -246,10 +246,25 @@ export function StylePopover(props: Props) {
     ...(showFill ? ['fill'] : []),
     ...(showPoint ? ['point'] : []),
     ...(showStandaloneOpacity ? ['opacity'] : []),
-    ...(!is3d ? ['blend'] : []),
+    'blend',
   ];
   const allClosed = sectionKeys.length > 0 && sectionKeys.every((k) => closed.has(k));
   const toggleAll = () => setClosed(allClosed ? new Set() : new Set(sectionKeys));
+
+  // 下方の行で開いたときに下端ではみ出すなら上方向へ開く
+  const [openUp, setOpenUp] = useState(false);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const parent = el.offsetParent as HTMLElement | null;
+    const scroller = el.closest('.expr-scroll, .sheet-expr-scroll, .expr-list') as HTMLElement | null;
+    if (!parent || !scroller) return;
+    const pRect = parent.getBoundingClientRect();
+    const sRect = scroller.getBoundingClientRect();
+    const spaceBelow = sRect.bottom - pRect.top - 42;
+    const spaceAbove = pRect.top - sRect.top;
+    setOpenUp(spaceBelow < 340 && spaceAbove > spaceBelow);
+  }, []);
 
   const commitHex = (raw: string) => {
     const t = raw.trim();
@@ -260,7 +275,7 @@ export function StylePopover(props: Props) {
 
   return (
     <div
-      className="style-popover"
+      className={'style-popover' + (openUp ? ' open-up' : '')}
       ref={ref}
       role="dialog"
       aria-label="スタイル"
@@ -408,15 +423,19 @@ export function StylePopover(props: Props) {
           </div>
           {isOpen('line') && (
           <div className={'sp-controls' + (s.lineHidden ? ' is-off' : '')}>
-            {!is3d && (
-              <div className="sp-row">
-                {DASHES.map((d) => (
-                  <button key={d.value} className={'sp-toggle' + (s.dash === d.value ? ' active' : '')} onClick={() => set({ dash: d.value })}>
-                    {d.label}
-                  </button>
-                ))}
-              </div>
-            )}
+            <div className="sp-row">
+              {DASHES.map((d) => (
+                <button
+                  key={d.value}
+                  type="button"
+                  className={'sp-toggle' + (s.dash === d.value ? ' active' : '')}
+                  aria-pressed={s.dash === d.value}
+                  onClick={() => set({ dash: d.value })}
+                >
+                  {d.label}
+                </button>
+              ))}
+            </div>
             <Slider
               label="太さ"
               min={0.5}
@@ -509,20 +528,20 @@ export function StylePopover(props: Props) {
           </div>
           {isOpen('point') && (
           <div className="sp-section-body">
-          {visual !== 'point3d' && (
-            <div className="sp-row">
-              {SHAPES.map((p) => (
-                <button
-                  key={p.value}
-                  className={'sp-toggle' + (s.pointShape === p.value ? ' active' : '')}
-                  title={p.value}
-                  onClick={() => set({ pointShape: p.value })}
-                >
-                  {p.label}
-                </button>
-              ))}
-            </div>
-          )}
+          <div className="sp-row">
+            {SHAPES.map((p) => (
+              <button
+                key={p.value}
+                type="button"
+                className={'sp-toggle' + (s.pointShape === p.value ? ' active' : '')}
+                aria-pressed={s.pointShape === p.value}
+                title={p.value}
+                onClick={() => set({ pointShape: p.value })}
+              >
+                {p.label}
+              </button>
+            ))}
+          </div>
           <Slider
             label="大きさ"
             min={1}
@@ -644,29 +663,27 @@ export function StylePopover(props: Props) {
         </div>
       )}
 
-      {!is3d && (
-        <div className="sp-section">
-          <div className="sp-head sp-head-toggle" onClick={() => toggleSection('blend')} role="button" tabIndex={0} aria-expanded={isOpen('blend')} onKeyDown={(e) => (e.key === 'Enter' || e.key === ' ') && (e.preventDefault(), toggleSection('blend'))}>
-            <span className="sp-label">合成モード</span>
-            <SectionChevron open={isOpen('blend')} />
-          </div>
-          {isOpen('blend') && (
-          <div className="sp-blend-grid">
-            {BLENDS.map((b) => (
-              <button
-                key={b.value}
-                type="button"
-                className={'sp-toggle sp-blend-btn' + (s.blend === b.value ? ' active' : '')}
-                aria-pressed={s.blend === b.value}
-                onClick={() => set({ blend: b.value })}
-              >
-                {b.label}
-              </button>
-            ))}
-          </div>
-          )}
+      <div className="sp-section">
+        <div className="sp-head sp-head-toggle" onClick={() => toggleSection('blend')} role="button" tabIndex={0} aria-expanded={isOpen('blend')} onKeyDown={(e) => (e.key === 'Enter' || e.key === ' ') && (e.preventDefault(), toggleSection('blend'))}>
+          <span className="sp-label">合成モード</span>
+          <SectionChevron open={isOpen('blend')} />
         </div>
-      )}
+        {isOpen('blend') && (
+        <div className="sp-blend-grid">
+          {BLENDS.map((b) => (
+            <button
+              key={b.value}
+              type="button"
+              className={'sp-toggle sp-blend-btn' + (s.blend === b.value ? ' active' : '')}
+              aria-pressed={s.blend === b.value}
+              onClick={() => set({ blend: b.value })}
+            >
+              {b.label}
+            </button>
+          ))}
+        </div>
+        )}
+      </div>
 
       {styleError && !errorShownInline && <div className={errClass}>{styleError}</div>}
 

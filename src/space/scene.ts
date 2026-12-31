@@ -1,7 +1,7 @@
 // 式のプログラム（3次元として組み立てたもの）から、描く図形（Scene）とカメラ上書き（CameraOverride）を作る。
 
 import { clock } from '../engine/compiler';
-import { evalPlotStyle, type Program } from '../engine/program';
+import { evalPlotStyle, hsvToRgbTuple, type Program } from '../engine/program';
 import { curvePolylines, parametricSurfaceMesh, pointOf, surfaceMesh, type CameraOverride, type Vec3 } from './geometry';
 import type { Scene } from './renderer3d';
 
@@ -67,15 +67,26 @@ export function evalCameraOverride(program: Program, t: number): CameraOverride 
       }
     }
     const bgColor = program.exportFns.get('bgColor');
-    if (bgColor && bgColor.length === 3) {
-      const c: [number, number, number] = [
-        Math.min(1, Math.max(0, bgColor[0](NaN, NaN, []))),
-        Math.min(1, Math.max(0, bgColor[1](NaN, NaN, []))),
-        Math.min(1, Math.max(0, bgColor[2](NaN, NaN, []))),
-      ];
-      if (c.every(Number.isFinite)) {
-        out.bgColor = c;
-        any = true;
+    if (bgColor && (bgColor.length === 3 || bgColor.length === 4)) {
+      const clamp01 = (n: number) => Math.min(1, Math.max(0, n));
+      const c0 = bgColor[0](NaN, NaN, []);
+      const c1 = bgColor[1](NaN, NaN, []);
+      const c2 = bgColor[2](NaN, NaN, []);
+      if ([c0, c1, c2].every(Number.isFinite)) {
+        const isHsv = program.exportSpaces.get('bgColor') === 'hsv';
+        const rgb = isHsv
+          ? hsvToRgbTuple(c0, clamp01(c1), clamp01(c2))
+          : ([clamp01(c0), clamp01(c1), clamp01(c2)] as [number, number, number]);
+        if (bgColor.length === 4) {
+          const a = clamp01(bgColor[3](NaN, NaN, []));
+          if (Number.isFinite(a)) {
+            out.bgColor = [rgb[0], rgb[1], rgb[2], a];
+            any = true;
+          }
+        } else {
+          out.bgColor = rgb;
+          any = true;
+        }
       }
     }
   } catch {

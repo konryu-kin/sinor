@@ -1268,6 +1268,7 @@ ${body}
       'uniform float uAO;',
       'uniform float uShadows;',
       'uniform float uStepScale;',
+      'uniform float uPremult;',
     ].join('\n');
 
     const aoDirs = [
@@ -1410,7 +1411,7 @@ ${body}
       '  gl_FragDepth = (cp.z / cp.w) * 0.5 + 0.5;',
       '  float outA = p_surfOpacity(pHit * uRange);',
       '  if (outA <= 0.004) discard;',
-      '  outColor = vec4(c, outA);',
+      '  outColor = vec4(uPremult > 0.5 ? c * outA : c, outA);',
       '}',
     ];
 
@@ -1463,6 +1464,7 @@ ${body}
       'uniform float uOpacity;',
       'uniform float uClip;',
       'uniform float uStepScale;',
+      'uniform float uPremult;',
       'uniform sampler2D uDepthTex;',
     ].join('\n');
 
@@ -1513,7 +1515,7 @@ ${body}
       '    if (accA > 0.98) break;',
       '  }',
       '  if (accA < 0.004) discard;',
-      '  outColor = vec4(accCol / max(accA, 1e-4), accA);',
+      '  outColor = vec4(uPremult > 0.5 ? accCol : accCol / max(accA, 1e-4), accA);',
       '}',
     ];
 
@@ -1538,6 +1540,7 @@ ${body}
       'uniform float uHasShadowMap;',
       'uniform mat4 uShadowMVP;',
       'uniform sampler2D uShadowMap;',
+      'uniform float uPremult;',
     ].join('\n');
 
     const main = [
@@ -1591,7 +1594,7 @@ ${body}
       '  }',
       '  float outA = p_surfOpacity(vPos * uRange);',
       '  if (outA <= 0.004) discard;',
-      '  outColor = vec4(c, outA);',
+      '  outColor = vec4(uPremult > 0.5 ? c * outA : c, outA);',
       '}',
     ];
 

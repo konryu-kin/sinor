@@ -169,4 +169,40 @@ describe('プロジェクトの名前', () => {
     expect(parseClipboardRows('y=\\sin x')).toBeNull();
     expect(parseClipboardRows('{"format":"other"}')).toBeNull();
   });
+
+  it('export の bgColor は space: hsv を保存・復元し、それ以外の値や他ターゲットでは省略する', () => {
+    const raw = {
+      ...newProject(),
+      files: [
+        {
+          name: 'space',
+          kind: 'space',
+          rows: [{ latex: 'B=(0,1,1,0.5)', color: '#000' }],
+          exports: [
+            { target: 'bgColor', varName: 'B', enabled: true, space: 'hsv' },
+            { target: 'camPos', varName: 'C', enabled: true, space: 'hsv' },
+          ],
+        },
+      ],
+    };
+    const p = parseProject(JSON.stringify(raw));
+    expect(p.files[0].exports).toEqual([
+      { target: 'bgColor', varName: 'B', space: 'hsv' },
+      { target: 'camPos', varName: 'C' },
+    ]);
+
+    const rawRgb = {
+      ...newProject(),
+      files: [
+        {
+          name: 'space',
+          kind: 'space',
+          rows: [{ latex: 'B=(1,0,0)', color: '#000' }],
+          exports: [{ target: 'bgColor', varName: 'B', enabled: true, space: 'rgb' }],
+        },
+      ],
+    };
+    const pRgb = parseProject(JSON.stringify(rawRgb));
+    expect(pRgb.files[0].exports).toEqual([{ target: 'bgColor', varName: 'B' }]);
+  });
 });

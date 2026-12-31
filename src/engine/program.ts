@@ -168,6 +168,7 @@ export interface TabView3D {
   rayQuality?: number;
   surfaceRes?: number;
   adaptiveQuality?: boolean;
+  bgMode?: 'auto' | 'light' | 'dark';
 }
 
 export type ExportTarget =
@@ -184,6 +185,8 @@ export interface ExportBinding {
   target: ExportTarget;
   varName: string;
   enabled?: boolean;
+  // bgColor 等の色空間解釈（未指定は 'rgb'）
+  space?: 'rgb' | 'hsv';
 }
 
 export interface SourceFile {
@@ -467,6 +470,7 @@ export interface Program {
   pendingMedia?: ReadonlySet<string>;
   // export 欄で紐付けた外部パラメータ評価関数（カメラ位置・注視点・表示範囲など）
   exportFns: Map<ExportTarget, Evaluator[]>;
+  exportSpaces: Map<ExportTarget, 'rgb' | 'hsv'>;
   exportErrors: Map<ExportTarget, string>;
   // export 欄の候補に出す定義済み変数名（表示用）
   exportCandidates: string[];
@@ -522,6 +526,7 @@ export function buildProgram(sourceFiles: SourceFile[], activeName: string, opti
     styleColors: new Map(),
     pendingMedia: options.pendingMedia,
     exportFns: new Map(),
+  exportSpaces: new Map(),
     exportErrors: new Map(),
     exportCandidates: [],
   };
@@ -792,15 +797,15 @@ export function buildProgram(sourceFiles: SourceFile[], activeName: string, opti
   }
   program.exportCandidates = [...candidateNames];
 
-  const EXPORT_DIMS: Record<ExportTarget, { dim: number; label: string }> = {
-    camPos: { dim: 3, label: '3 次元の点 (x, y, z)' },
-    camTarget: { dim: 3, label: '3 次元の点 (x, y, z)' },
-    camFov: { dim: 1, label: '数（ラジアン）' },
-    viewRange: { dim: 1, label: '正の数' },
-    lightDir: { dim: 3, label: '3 次元の方向 (x, y, z)' },
-    bgColor: { dim: 3, label: 'RGB の組 (r, g, b)' },
-    viewCenter: { dim: 2, label: '2 次元の点 (x, y)' },
-    viewScale: { dim: 1, label: '正の数' },
+  const EXPORT_DIMS: Record<ExportTarget, { dims: number[]; label: string }> = {
+    camPos: { dims: [3], label: '3 次元の点 (x, y, z)' },
+    camTarget: { dims: [3], label: '3 次元の点 (x, y, z)' },
+    camFov: { dims: [1], label: '数（ラジアン）' },
+    viewRange: { dims: [1], label: '正の数' },
+    lightDir: { dims: [3], label: '3 次元の方向 (x, y, z)' },
+    bgColor: { dims: [3, 4], label: 'RGB / HSV の組 (r, g, b[, a]) / (h, s, v[, a])' },
+    viewCenter: { dims: [2], label: '2 次元の点 (x, y)' },
+    viewScale: { dims: [1], label: '正の数' },
   };
   for (const b of active.exports ?? []) {
     if (b.enabled === false) continue;
@@ -826,12 +831,13 @@ export function buildProgram(sourceFiles: SourceFile[], activeName: string, opti
       }
       const compiled = compiler.compile(vdef.body, []);
       const exp = EXPORT_DIMS[b.target];
-      if (compiled.pair || compiled.fns.length !== exp.dim) {
+      if (compiled.pair || !exp.dims.includes(compiled.fns.length)) {
         program.exportErrors.set(b.target, `${exp.label} が必要です`);
         continue;
       }
       const fast = compileFast(compiler, vdef.body, []);
       program.exportFns.set(b.target, fast ?? compiled.fns);
+      if (b.target === 'bgColor' && b.space === 'hsv') program.exportSpaces.set(b.target, 'hsv');
       if (deps.has('t')) program.animated = true;
     } catch (e) {
       program.exportErrors.set(b.target, errorMessage(e));

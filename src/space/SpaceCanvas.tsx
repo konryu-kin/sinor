@@ -45,25 +45,6 @@ interface Props {
 const LIGHT: Theme & { text: string } = { background: rgb('#fcfcfc'), frame: rgb('#6b6e73'), text: '#5c6166' };
 const DARK: Theme & { text: string } = { background: rgb('#242936'), frame: rgb('#8a9199'), text: '#cccac2' };
 
-function sameCamView(a: View3D, b: View3D): boolean {
-  const ta = a.target ?? [0, 0, 0];
-  const tb = b.target ?? [0, 0, 0];
-  return (
-    Math.abs(a.yaw - b.yaw) < 1e-4 &&
-    Math.abs(a.pitch - b.pitch) < 1e-4 &&
-    Math.abs(a.range - b.range) < 1e-6 &&
-    Math.abs((a.fov ?? DEFAULT_FOV) - (b.fov ?? DEFAULT_FOV)) < 1e-4 &&
-    Math.abs(ta[0] - tb[0]) < 1e-5 &&
-    Math.abs(ta[1] - tb[1]) < 1e-5 &&
-    Math.abs(ta[2] - tb[2]) < 1e-5 &&
-    Boolean(a.ortho) === Boolean(b.ortho)
-  );
-}
-
-function cloneCamView(v: View3D): View3D {
-  return { ...v, target: v.target ? [v.target[0], v.target[1], v.target[2]] : [0, 0, 0] };
-}
-
 export function SpaceCanvas({ program, source, t, view, dark, onViewChange, onErrors, snapshotRef, onSize, onDrawMs }: Props) {
   const glRef = useRef<HTMLCanvasElement>(null);
   const labelRef = useRef<HTMLCanvasElement>(null);
@@ -75,7 +56,8 @@ export function SpaceCanvas({ program, source, t, view, dark, onViewChange, onEr
   onDrawMsRef.current = onDrawMs;
   const [failure, setFailure] = useState<string | null>(null);
   const [computing, setComputing] = useState(false);
-  const theme = dark ? DARK : LIGHT;
+  const effDark = view.bgMode === 'light' ? false : view.bgMode === 'dark' ? true : dark;
+  const theme = effDark ? DARK : LIGHT;
   const override = evalCameraOverride(program, t);
   const overrideRef = useRef(override);
   overrideRef.current = override;
@@ -96,97 +78,47 @@ export function SpaceCanvas({ program, source, t, view, dark, onViewChange, onEr
   const [interacting, setInteracting] = useState(false);
   const interactingRef = useRef(false);
   const interactTimerRef = useRef<number | null>(null);
+  const pointers = useRef<Map<number, { x: number; y: number }>>(new Map());
+  const gizmoHeldRef = useRef(false);
+  const isPointerHeld = () => pointers.current.size > 0 || gizmoHeldRef.current;
   const activeStepScale = interacting && adaptive ? Math.min(baseRayQuality, 0.45) : baseRayQuality;
   const activeSurfRes = interacting && adaptive ? Math.min(baseSurfRes, 52) : baseSurfRes;
   const activeStepScaleRef = useRef(activeStepScale);
   activeStepScaleRef.current = activeStepScale;
 
-  // カメラ操作の「元に戻す / やり直す」履歴
-  const camPastRef = useRef<View3D[]>([]);
-  const camFutureRef = useRef<View3D[]>([]);
-  const camStartRef = useRef<View3D | null>(null);
-  const camApplyingRef = useRef(false);
-  const [camHistVer, setCamHistVer] = useState(0);
-  const canCamUndo = camPastRef.current.length > 0;
-  const canCamRedo = camFutureRef.current.length > 0;
+  useEffect(() => () => {
+    if (interactTimerRef.current !== null) window.clearTimeout(interactTimerRef.current);
+  }, []);
 
-  const pushCamHistory = (prev: View3D, next: View3D) => {
-    if (camApplyingRef.current || sameCamView(prev, next)) return;
-    const past = camPastRef.current;
-    if (past.length === 0 || !sameCamView(past[past.length - 1], prev)) {
-      past.push(cloneCamView(prev));
-      if (past.length > 60) past.shift();
-      camFutureRef.current = [];
-      setCamHistVer((v) => v + 1);
+  const endInteracting = () => {
+    if (interactTimerRef.current !== null) {
+      window.clearTimeout(interactTimerRef.current);
+      interactTimerRef.current = null;
+    }
+    if (interactingRef.current) {
+      interactingRef.current = false;
+      setInteracting(false);
     }
   };
-
-  const undoCam = () => {
-    const prev = camPastRef.current.pop();
-    if (!prev) return;
-    camFutureRef.current.push(cloneCamView(viewRef.current));
-    camApplyingRef.current = true;
-    onViewChange(() => prev);
-    camApplyingRef.current = false;
-    setCamHistVer((v) => v + 1);
-  };
-
-  const redoCam = () => {
-    const next = camFutureRef.current.pop();
-    if (!next) return;
-    camPastRef.current.push(cloneCamView(viewRef.current));
-    camApplyingRef.current = true;
-    onViewChange(() => next);
-    camApplyingRef.current = false;
-    setCamHistVer((v) => v + 1);
-  };
-  void camHistVer;
 
   const markInteracting = (holdMs = 160) => {
     if (!interactingRef.current) {
       interactingRef.current = true;
       setInteracting(true);
     }
-    if (interactTimerRef.current !== null) window.clearTimeout(interactTimerRef.current);
-    interactTimerRef.current = window.setTimeout(() => {
+    if (interactTimerRef.current !== null) {
+      window.clearTimeout(interactTimerRef.current);
       interactTimerRef.current = null;
-      interactingRef.current = false;
-      setInteracting(false);
-      if (camStartRef.current) {
-        pushCamHistory(camStartRef.current, viewRef.current);
-        camStartRef.current = null;
-      }
-    }, holdMs);
+    }
+    if (!isPointerHeld()) {
+      interactTimerRef.current = window.setTimeout(() => {
+        interactTimerRef.current = null;
+        if (isPointerHeld()) return;
+        interactingRef.current = false;
+        setInteracting(false);
+      }, holdMs);
+    }
   };
-
-  // 数式入力にフォーカスがないときの Ctrl+Z / Ctrl+Shift+Z でカメラ移動を戻す / やり直す
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
-      const el = document.activeElement;
-      if (
-        el &&
-        (el.tagName === 'INPUT' ||
-          el.tagName === 'TEXTAREA' ||
-          el.tagName === 'SELECT' ||
-          el.tagName === 'MATH-FIELD' ||
-          (el as HTMLElement).isContentEditable)
-      ) {
-        return;
-      }
-      const key = e.key.toLowerCase();
-      if (key === 'z' && !e.shiftKey && camPastRef.current.length > 0) {
-        e.preventDefault();
-        undoCam();
-      } else if (((key === 'z' && e.shiftKey) || key === 'y') && camFutureRef.current.length > 0) {
-        e.preventDefault();
-        redoCam();
-      }
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
 
   // 陽関数曲面メッシュ再計算用 Web Worker
   const surfWorkerRef = useRef<Worker | null>(null);
@@ -491,7 +423,6 @@ export function SpaceCanvas({ program, source, t, view, dark, onViewChange, onEr
   };
 
   // ドラッグで回転、Shift+ドラッグ / 右ドラッグでパン、2本指ピンチで拡大縮小＆パン
-  const pointers = useRef<Map<number, { x: number; y: number }>>(new Map());
   const pinch = useRef<{ dist: number; mx: number; my: number } | null>(null);
   const drag = useRef<{ x: number; y: number; pan: boolean } | null>(null);
 
@@ -512,7 +443,6 @@ export function SpaceCanvas({ program, source, t, view, dark, onViewChange, onEr
   const onPointerDown = (e: React.PointerEvent) => {
     if (e.button === 1) e.preventDefault();
     (e.target as Element).setPointerCapture(e.pointerId);
-    if (!camStartRef.current) camStartRef.current = cloneCamView(viewRef.current);
     pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
     if (pointers.current.size === 2) {
       const [a, b] = Array.from(pointers.current.values());
@@ -581,10 +511,7 @@ export function SpaceCanvas({ program, source, t, view, dark, onViewChange, onEr
     } else if (pointers.current.size === 0) {
       drag.current = null;
       pinch.current = null;
-      if (camStartRef.current) {
-        pushCamHistory(camStartRef.current, viewRef.current);
-        camStartRef.current = null;
-      }
+      if (!isPointerHeld()) endInteracting();
     }
   };
 
@@ -593,7 +520,6 @@ export function SpaceCanvas({ program, source, t, view, dark, onViewChange, onEr
     const el = labelRef.current!;
     const onWheel = (e: WheelEvent) => {
       e.preventDefault();
-      if (!camStartRef.current) camStartRef.current = cloneCamView(viewRef.current);
       markInteracting(200);
       const speed = e.ctrlKey ? 0.008 : 0.0015;
       const k = Math.exp(e.deltaY * speed);
@@ -613,8 +539,13 @@ export function SpaceCanvas({ program, source, t, view, dark, onViewChange, onEr
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [onViewChange]);
 
+  const hasAlphaBg =
+    override?.bgColor !== undefined &&
+    override.bgColor.length >= 4 &&
+    (override.bgColor[3] ?? 1) < 0.999;
+
   return (
-    <div className="space-canvas">
+    <div className={'space-canvas' + (hasAlphaBg ? ' has-alpha-bg' : '')}>
       <canvas ref={glRef} />
       <canvas
         ref={labelRef}
@@ -623,6 +554,7 @@ export function SpaceCanvas({ program, source, t, view, dark, onViewChange, onEr
         onPointerMove={onPointerMove}
         onPointerUp={onPointerUp}
         onPointerCancel={onPointerUp}
+        onLostPointerCapture={onPointerUp}
         onAuxClick={(e) => {
           if (e.button === 1) e.preventDefault();
         }}
@@ -631,33 +563,19 @@ export function SpaceCanvas({ program, source, t, view, dark, onViewChange, onEr
       <ViewGizmo
         view={view}
         override={override}
+        onHoldChange={(held) => {
+          gizmoHeldRef.current = held;
+          if (!held && !isPointerHeld()) endInteracting();
+        }}
         onOrbit={(dx, dy) => {
-          if (!camStartRef.current) camStartRef.current = cloneCamView(viewRef.current);
           markInteracting();
           orbitBy(dx, dy, 0.012);
-        }}
-        onSnapStart={(yaw, pitch) => {
-          pushCamHistory(viewRef.current, { ...viewRef.current, yaw, pitch });
         }}
         onSnap={(yaw, pitch) => {
           markInteracting(120);
           onViewChange((v) => ({ ...v, yaw, pitch }));
         }}
-        onDragEnd={() => {
-          if (camStartRef.current) {
-            pushCamHistory(camStartRef.current, viewRef.current);
-            camStartRef.current = null;
-          }
-        }}
       />
-      <div className="cam-history" role="group" aria-label="カメラ履歴">
-        <button type="button" onClick={undoCam} disabled={!canCamUndo} title="視点を戻す (Ctrl+Z)" aria-label="視点を戻す">
-          ↶
-        </button>
-        <button type="button" onClick={redoCam} disabled={!canCamRedo} title="視点をやり直す (Ctrl+Shift+Z)" aria-label="視点をやり直す">
-          ↷
-        </button>
-      </div>
       {computing && <div className="graph-busy">計算中…</div>}
       {failure && <div className="space-failure">{failure}</div>}
     </div>
@@ -735,17 +653,15 @@ function angleDiff(a: number, b: number): number {
 function ViewGizmo({
   view,
   override,
+  onHoldChange,
   onOrbit,
-  onSnapStart,
   onSnap,
-  onDragEnd,
 }: {
   view: View3D;
   override?: CameraOverride;
+  onHoldChange?: (held: boolean) => void;
   onOrbit: (dx: number, dy: number) => void;
-  onSnapStart?: (yaw: number, pitch: number) => void;
   onSnap: (yaw: number, pitch: number) => void;
-  onDragEnd?: () => void;
 }) {
   const dragRef = useRef<{ x: number; y: number; startX: number; startY: number; axis: GizmoAxis | null; moved: boolean } | null>(null);
   const animRef = useRef<number | null>(null);
@@ -775,7 +691,6 @@ function ViewGizmo({
 
   const animateSnap = (targetYaw: number, targetPitch: number) => {
     if (animRef.current !== null) cancelAnimationFrame(animRef.current);
-    onSnapStart?.(targetYaw, targetPitch);
     const startYaw = view.yaw;
     const startPitch = view.pitch;
     // 最短経路で yaw を補間する
@@ -814,6 +729,7 @@ function ViewGizmo({
       animRef.current = null;
     }
     (e.currentTarget as Element).setPointerCapture(e.pointerId);
+    onHoldChange?.(true);
     dragRef.current = { x: e.clientX, y: e.clientY, startX: e.clientX, startY: e.clientY, axis, moved: false };
   };
 
@@ -835,8 +751,8 @@ function ViewGizmo({
     dragRef.current = null;
     if (!d) return;
     e.stopPropagation();
+    onHoldChange?.(false);
     if (!d.moved && d.axis) snapToAxis(d.axis);
-    else if (d.moved) onDragEnd?.();
   };
 
   return (
@@ -847,6 +763,7 @@ function ViewGizmo({
       onPointerMove={onPointerMove}
       onPointerUp={onPointerUp}
       onPointerCancel={onPointerUp}
+      onLostPointerCapture={onPointerUp}
       onContextMenu={(e) => e.preventDefault()}
     >
       <svg width="88" height="88" viewBox="0 0 88 88" aria-label="3D 視点ギズモ">
@@ -885,14 +802,15 @@ function ViewGizmo({
               onPointerMove={onPointerMove}
               onPointerUp={onPointerUp}
               onPointerCancel={onPointerUp}
+              onLostPointerCapture={onPointerUp}
             >
               <circle
                 cx={sx}
                 cy={sy}
                 r={r}
-                fill={axis.positive ? axis.color : isHover ? axis.color : 'transparent'}
+                fill={axis.positive ? axis.color : isHover ? axis.color : 'rgba(255, 255, 255, 0.85)'}
                 stroke={axis.color}
-                strokeWidth={axis.positive ? (isHover ? 1.8 : 0) : 1.5}
+                strokeWidth={axis.positive ? (isHover ? 1.8 : 0) : 1.8}
               />
               {(axis.positive || isHover) && (
                 <text

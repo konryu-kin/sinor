@@ -135,6 +135,36 @@ describe('3次元のプログラム', () => {
     const ov = evalCameraOverride(p, 0)!;
     expect(ov.lightDir).toEqual([1, 0, 1]);
     expect(ov.bgColor).toEqual([0.1, 0.12, 0.2]);
+
+    // 4 成分 RGBA の bgColor export（透明度つき）も受け付ける
+    const p4 = buildProgram(
+      [
+        {
+          name: 'main',
+          exports: [{ target: 'bgColor', varName: 'B' }],
+          rows: [{ id: '1', latex: 'B=\\left(0.1,0.2,0.3,0.4\\right)', color: '#a37acc' }],
+        },
+      ],
+      'main',
+      { space: true },
+    );
+    expect(p4.exportErrors.size).toBe(0);
+    expect(evalCameraOverride(p4, 0)?.bgColor).toEqual([0.1, 0.2, 0.3, 0.4]);
+
+    // HSV（3 成分 / 4 成分）の bgColor export も RGB へ変換される
+    const pHsv = buildProgram(
+      [
+        {
+          name: 'main',
+          exports: [{ target: 'bgColor', varName: 'B', space: 'hsv' }],
+          rows: [{ id: '1', latex: 'B=\\left(0,1,1,0.5\\right)', color: '#a37acc' }],
+        },
+      ],
+      'main',
+      { space: true },
+    );
+    expect(pHsv.exportErrors.size).toBe(0);
+    expect(evalCameraOverride(pHsv, 0)?.bgColor).toEqual([1, 0, 0, 0.5]);
   });
 
   it('スタイル数式に構文エラーや未定義変数があると styleErrors に記録される', () => {

@@ -32,6 +32,8 @@ export interface View3D {
   surfaceRes?: number;
   // ドラッグ・ズーム中に品質を一時的に落とすか（既定 true）
   adaptiveQuality?: boolean;
+  // 3D グラフの背景色モード（auto は OS テーマに従う）
+  bgMode?: 'auto' | 'light' | 'dark';
 }
 
 // export 欄で数式から上書きされるカメラ・環境パラメータ（数学座標・ラジアン・RGB 0..1）
@@ -41,7 +43,7 @@ export interface CameraOverride {
   fov?: number;
   range?: number;
   lightDir?: Vec3;
-  bgColor?: [number, number, number];
+  bgColor?: [number, number, number] | [number, number, number, number];
 }
 
 export const DEFAULT_VIEW_3D: View3D = {
@@ -96,6 +98,7 @@ export function sanitizeView3D(raw: unknown): View3D {
     rayQuality: ok(v.rayQuality) ? Math.min(2, Math.max(0.25, v.rayQuality)) : DEFAULT_VIEW_3D.rayQuality,
     surfaceRes: ok(v.surfaceRes) ? Math.round(Math.min(320, Math.max(24, v.surfaceRes))) : DEFAULT_VIEW_3D.surfaceRes,
     adaptiveQuality: v.adaptiveQuality !== false,
+    ...(v.bgMode === 'light' || v.bgMode === 'dark' ? { bgMode: v.bgMode } : {}),
   };
 }
 

@@ -951,6 +951,7 @@ function RowBadge(p: {
       inner = <span className="badge-ineq-disc" />;
       break;
     case 'line':
+    case 'curve3d':
       inner = (
         <svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true">
           {style.dash === 'solid' && (
@@ -980,6 +981,7 @@ function RowBadge(p: {
       );
       break;
     case 'point':
+    case 'point3d':
       inner = (
         <svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true">
           {style.pointShape === 'circle' && <circle cx="10" cy="10" r="4.5" fill="currentColor" />}
@@ -998,28 +1000,6 @@ function RowBadge(p: {
           <rect x="8.8" y="4" width="2.4" height="12" rx="1.2" fill="currentColor" />
           <rect x="13.6" y="6.5" width="2.4" height="7" rx="1.2" fill="currentColor" />
           {hidden && <path d="M 3.5 16.5 L 16.5 3.5" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />}
-        </svg>
-      );
-      break;
-    case 'curve3d':
-      // 空間曲線（2D と統一した滑らかな曲線）
-      inner = (
-        <svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true">
-          <path
-            d="M 2.5 13.5 C 5.5 4.5, 8 4.5, 10 10 S 14.5 15.5, 17.5 6.5"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="2.1"
-            strokeLinecap="round"
-          />
-        </svg>
-      );
-      break;
-    case 'point3d':
-      // 3D の点（2D と統一したシンプルな丸点）
-      inner = (
-        <svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true">
-          <circle cx="10" cy="10" r="4.5" fill="currentColor" />
         </svg>
       );
       break;
