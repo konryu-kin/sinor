@@ -58,4 +58,14 @@ describe('元に戻す / やり直し', () => {
     const added: Doc = { ...a, files: [{ ...a.files[0], rows: [...a.files[0].rows, { id: 'r2', latex: '', color: '#000' }] }] };
     expect(whereChanged(a, added)).toEqual({ key: null, file: 'main', rowId: null });
   });
+
+  it('200 件を超える編集履歴も上限なしで保持できる', () => {
+    let d = doc('x');
+    let s = initUndo(d);
+    for (let i = 1; i <= 250; i++) {
+      d = edit(d, 0, `x+${i}`);
+      s = record(s, d, i * 2000);
+    }
+    expect(s.past.length).toBe(250);
+  });
 });

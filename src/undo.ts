@@ -20,7 +20,6 @@ export interface UndoState {
   groupStart: number;
 }
 
-const LIMIT = 200;
 // この間隔より短く続けて同じ所を変えたら1つにまとめる。ただしまとめるのはこの長さまで
 const MERGE_GAP_MS = 1000;
 const MERGE_SPAN_MS = 5000;
@@ -66,7 +65,7 @@ export function record(s: UndoState, doc: Doc, now: number): UndoState {
   const merge = key !== null && key === s.lastKey && now - s.lastTime < MERGE_GAP_MS && now - s.groupStart < MERGE_SPAN_MS;
   if (merge) return { ...s, present: doc, future: [], lastTime: now };
   return {
-    past: [...s.past, s.present].slice(-LIMIT),
+    past: [...s.past, s.present],
     present: doc,
     future: [],
     lastKey: key,
