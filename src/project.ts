@@ -9,6 +9,7 @@ import {
   type ComputeLimits,
   type ExportBinding,
   type ExportTarget,
+  type LiveInputKind,
   type Row,
   type RowInterpret,
   type RowSlider,
@@ -18,9 +19,9 @@ import { DEFAULT_VIEW, type View } from './engine/renderer';
 import { DEFAULT_GRAPH_STYLE, sanitizeGraphStyle, sanitizeStyle, type GraphStyle, type RowStyle } from './engine/style';
 import { buildZip, readZip } from './exporters';
 import { extFromMime, type MediaAsset } from './media';
-import { sanitizeView3D } from './space/geometry';
+import { sanitizeView3D, type View3D } from './space/geometry';
 
-// タイムラプス用の作業記録。その時点の、表示していたファイルの全行
+// タイムラプス用の作業記録。その時点の、表示していたファイルの全行と見た目・設定
 export interface Snapshot {
   time: number;
   file: string;
@@ -28,6 +29,21 @@ export interface Snapshot {
   // そのときの表示範囲と時刻 t（古い記録にはない）
   view?: View;
   t?: number;
+  // 2D 表示設定（方眼・軸・目盛・背景色・色モード）
+  graph?: GraphStyle;
+  // 3D 視点と表示設定
+  view3d?: View3D;
+  // タブの次元モード
+  dim?: '2d' | '3d';
+  // そのときの import / export 状態
+  imports?: string[];
+  renderImports?: string[];
+  liveInputs?: LiveInputKind[];
+  exports?: ExportBinding[];
+  // 描画パラメータ（解像度・媒介変数の精度・許容誤差指数）
+  step?: number;
+  curveSteps?: number;
+  tolExp?: number | null;
 }
 
 // 再生時に t が末尾（tMax）へ達したときの挙動
@@ -76,6 +92,16 @@ export interface StoredSnapshot {
   patch?: [number, number, ...StoredRow[]];
   view?: View;
   t?: number;
+  graph?: GraphStyle;
+  view3d?: View3D;
+  dim?: '2d' | '3d';
+  imports?: string[];
+  renderImports?: string[];
+  liveInputs?: LiveInputKind[];
+  exports?: ExportBinding[];
+  step?: number;
+  curveSteps?: number;
+  tolExp?: number | null;
 }
 
 // 既定値と同じ項目を省いて保存サイズを抑える
@@ -94,8 +120,61 @@ function compactRow(r: StoredRow): StoredRow {
 const sameView = (a?: View, b?: View) =>
   a === b || (!!a && !!b && a.cx === b.cx && a.cy === b.cy && a.scale === b.scale);
 
+const sameJson = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+
 const validT = (v: unknown): number | undefined =>
   typeof v === 'number' && Number.isFinite(v) ? v : undefined;
+
+const validDim = (v: unknown): '2d' | '3d' | undefined =>
+  v === '2d' || v === '3d' ? v : undefined;
+
+const validPosNum = (v: unknown): number | undefined =>
+  typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : undefined;
+
+const VALID_EXPORT_TARGETS = new Set<ExportTarget>([
+  'camPos',
+  'camTarget',
+  'camFov',
+  'viewRange',
+  'lightDir',
+  'bgColor',
+  'viewCenter',
+  'viewScale',
+]);
+
+function sanitizeExports(raw: unknown): ExportBinding[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<ExportTarget>();
+  const out: ExportBinding[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const o = item as Partial<ExportBinding>;
+    if (typeof o.target !== 'string' || !VALID_EXPORT_TARGETS.has(o.target as ExportTarget)) continue;
+    const target = o.target as ExportTarget;
+    if (seen.has(target)) continue;
+    const varName = typeof o.varName === 'string' ? o.varName.trim() : '';
+    if (!varName) continue;
+    seen.add(target);
+    const space = target === 'bgColor' && o.space === 'hsv' ? 'hsv' : undefined;
+    out.push({
+      target,
+      varName,
+      ...(o.enabled === false ? { enabled: false } : {}),
+      ...(space ? { space } : {}),
+    });
+  }
+  return out;
+}
+
+function sanitizeTabList(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  return [...new Set(raw.map((s) => sanitizeName(String(s))).filter((s) => s && s !== PRELUDE))];
+}
+
+function sanitizeLiveInputs(raw: unknown): LiveInputKind[] {
+  if (!Array.isArray(raw)) return [];
+  return [...new Set(raw.filter((s): s is 'pointer' => s === 'pointer'))];
+}
 
 const validView = (v: unknown): View | undefined => {
   if (!v || typeof v !== 'object') return undefined;
@@ -114,24 +193,57 @@ export function encodeHistory(history: Snapshot[]): StoredSnapshot[] {
   let prevKeys: string[] | null = null;
   let prevView: View | undefined;
   let prevT: number | undefined;
+  let prevGraph: GraphStyle | undefined;
+  let prevView3d: View3D | undefined;
+  let prevDim: '2d' | '3d' | undefined;
+  let prevImports: string[] | undefined;
+  let prevRenderImports: string[] | undefined;
+  let prevLiveInputs: LiveInputKind[] | undefined;
+  let prevExports: ExportBinding[] | undefined;
+  let prevStep: number | undefined;
+  let prevCurveSteps: number | undefined;
+  let prevTolExp: number | null | undefined;
   let sinceKey = 0;
+
+  const extraKeyFields = (s: Snapshot): Partial<StoredSnapshot> => ({
+    ...(s.view ? { view: s.view } : {}),
+    ...(s.t !== undefined ? { t: s.t } : {}),
+    ...(s.graph ? { graph: s.graph } : {}),
+    ...(s.view3d ? { view3d: s.view3d } : {}),
+    ...(s.dim ? { dim: s.dim } : {}),
+    ...(s.imports !== undefined ? { imports: s.imports } : {}),
+    ...(s.renderImports !== undefined ? { renderImports: s.renderImports } : {}),
+    ...(s.liveInputs !== undefined ? { liveInputs: s.liveInputs } : {}),
+    ...(s.exports !== undefined ? { exports: s.exports } : {}),
+    ...(s.step !== undefined ? { step: s.step } : {}),
+    ...(s.curveSteps !== undefined ? { curveSteps: s.curveSteps } : {}),
+    ...(s.tolExp !== undefined ? { tolExp: s.tolExp } : {}),
+  });
+
+  const remember = (s: Snapshot) => {
+    prevView = s.view;
+    prevT = s.t;
+    prevGraph = s.graph;
+    prevView3d = s.view3d;
+    prevDim = s.dim;
+    prevImports = s.imports;
+    prevRenderImports = s.renderImports;
+    prevLiveInputs = s.liveInputs;
+    prevExports = s.exports;
+    prevStep = s.step;
+    prevCurveSteps = s.curveSteps;
+    prevTolExp = s.tolExp;
+  };
 
   for (const s of history) {
     const curRows = s.rows.map(compactRow);
     const curKeys = curRows.map((r) => JSON.stringify(r));
     if (prevRows === null || prevKeys === null || s.file !== prevFile || sinceKey >= KEYFRAME_INTERVAL) {
-      out.push({
-        time: s.time,
-        file: s.file,
-        rows: curRows,
-        ...(s.view ? { view: s.view } : {}),
-        ...(s.t !== undefined ? { t: s.t } : {}),
-      });
+      out.push({ time: s.time, file: s.file, rows: curRows, ...extraKeyFields(s) });
       prevFile = s.file;
       prevRows = curRows;
       prevKeys = curKeys;
-      prevView = s.view;
-      prevT = s.t;
+      remember(s);
       sinceKey = 0;
       continue;
     }
@@ -147,18 +259,11 @@ export function encodeHistory(history: Snapshot[]): StoredSnapshot[] {
 
     // 変更が全体の半分以上なら、差分ではなくキーフレームにする
     if (curRows.length >= 4 && inserted.length * 2 >= curRows.length) {
-      out.push({
-        time: s.time,
-        file: s.file,
-        rows: curRows,
-        ...(s.view ? { view: s.view } : {}),
-        ...(s.t !== undefined ? { t: s.t } : {}),
-      });
+      out.push({ time: s.time, file: s.file, rows: curRows, ...extraKeyFields(s) });
       prevFile = s.file;
       prevRows = curRows;
       prevKeys = curKeys;
-      prevView = s.view;
-      prevT = s.t;
+      remember(s);
       sinceKey = 0;
       continue;
     }
@@ -167,11 +272,31 @@ export function encodeHistory(history: Snapshot[]): StoredSnapshot[] {
     if (delCount > 0 || inserted.length > 0) entry.patch = [head, delCount, ...inserted];
     if (s.view && !sameView(s.view, prevView)) entry.view = s.view;
     if (s.t !== undefined && s.t !== prevT) entry.t = s.t;
+    if (s.graph && !sameJson(s.graph, prevGraph)) entry.graph = s.graph;
+    if (s.view3d && !sameJson(s.view3d, prevView3d)) entry.view3d = s.view3d;
+    if (s.dim && s.dim !== prevDim) entry.dim = s.dim;
+    if (s.imports !== undefined && !sameJson(s.imports, prevImports)) entry.imports = s.imports;
+    if (s.renderImports !== undefined && !sameJson(s.renderImports, prevRenderImports)) entry.renderImports = s.renderImports;
+    if (s.liveInputs !== undefined && !sameJson(s.liveInputs, prevLiveInputs)) entry.liveInputs = s.liveInputs;
+    if (s.exports !== undefined && !sameJson(s.exports, prevExports)) entry.exports = s.exports;
+    if (s.step !== undefined && s.step !== prevStep) entry.step = s.step;
+    if (s.curveSteps !== undefined && s.curveSteps !== prevCurveSteps) entry.curveSteps = s.curveSteps;
+    if (s.tolExp !== undefined && s.tolExp !== prevTolExp) entry.tolExp = s.tolExp;
     out.push(entry);
     prevRows = curRows;
     prevKeys = curKeys;
-    prevView = s.view ?? prevView;
-    prevT = s.t ?? prevT;
+    if (s.view !== undefined) prevView = s.view;
+    if (s.t !== undefined) prevT = s.t;
+    if (s.graph !== undefined) prevGraph = s.graph;
+    if (s.view3d !== undefined) prevView3d = s.view3d;
+    if (s.dim !== undefined) prevDim = s.dim;
+    if (s.imports !== undefined) prevImports = s.imports;
+    if (s.renderImports !== undefined) prevRenderImports = s.renderImports;
+    if (s.liveInputs !== undefined) prevLiveInputs = s.liveInputs;
+    if (s.exports !== undefined) prevExports = s.exports;
+    if (s.step !== undefined) prevStep = s.step;
+    if (s.curveSteps !== undefined) prevCurveSteps = s.curveSteps;
+    if (s.tolExp !== undefined) prevTolExp = s.tolExp;
     sinceKey++;
   }
   return out;
@@ -186,6 +311,50 @@ export function decodeHistory(raw: unknown): Snapshot[] {
   let prevRows: StoredRow[] | null = null;
   let prevView: View | undefined;
   let prevT: number | undefined;
+  let prevGraph: GraphStyle | undefined;
+  let prevView3d: View3D | undefined;
+  let prevDim: '2d' | '3d' | undefined;
+  let prevImports: string[] | undefined;
+  let prevRenderImports: string[] | undefined;
+  let prevLiveInputs: LiveInputKind[] | undefined;
+  let prevExports: ExportBinding[] | undefined;
+  let prevStep: number | undefined;
+  let prevCurveSteps: number | undefined;
+  let prevTolExp: number | null | undefined;
+
+  const buildSnap = (
+    time: number,
+    file: string,
+    rows: StoredRow[],
+    view: View | undefined,
+    t: number | undefined,
+    graph: GraphStyle | undefined,
+    view3d: View3D | undefined,
+    dim: '2d' | '3d' | undefined,
+    imports: string[] | undefined,
+    renderImports: string[] | undefined,
+    liveInputs: LiveInputKind[] | undefined,
+    exports: ExportBinding[] | undefined,
+    step: number | undefined,
+    curveSteps: number | undefined,
+    tolExp: number | null | undefined,
+  ): Snapshot => ({
+    time,
+    file,
+    rows,
+    ...(view ? { view } : {}),
+    ...(t !== undefined ? { t } : {}),
+    ...(graph ? { graph } : {}),
+    ...(view3d ? { view3d } : {}),
+    ...(dim ? { dim } : {}),
+    ...(imports !== undefined ? { imports } : {}),
+    ...(renderImports !== undefined ? { renderImports } : {}),
+    ...(liveInputs !== undefined ? { liveInputs } : {}),
+    ...(exports !== undefined ? { exports } : {}),
+    ...(step !== undefined ? { step } : {}),
+    ...(curveSteps !== undefined ? { curveSteps } : {}),
+    ...(tolExp !== undefined ? { tolExp } : {}),
+  });
 
   for (const item of raw) {
     if (!item || typeof item !== 'object') continue;
@@ -193,21 +362,36 @@ export function decodeHistory(raw: unknown): Snapshot[] {
     if (typeof e.time !== 'number') continue;
     const v = validView(e.view);
     const t = validT(e.t);
+    const g = e.graph && typeof e.graph === 'object' ? sanitizeGraphStyle(e.graph) : undefined;
+    const v3 = e.view3d && typeof e.view3d === 'object' ? sanitizeView3D(e.view3d) : undefined;
+    const dim = validDim(e.dim);
+    const imps = Array.isArray(e.imports) ? sanitizeTabList(e.imports) : undefined;
+    const renderImps = Array.isArray(e.renderImports) ? sanitizeTabList(e.renderImports) : undefined;
+    const liveImps = Array.isArray(e.liveInputs) ? sanitizeLiveInputs(e.liveInputs) : undefined;
+    const exps = Array.isArray(e.exports) ? sanitizeExports(e.exports) : undefined;
+    const step = validPosNum(e.step);
+    const curveSteps = validPosNum(e.curveSteps);
+    const hasTol = Object.prototype.hasOwnProperty.call(e, 'tolExp');
+    const tolExp = hasTol ? (e.tolExp === null ? null : typeof e.tolExp === 'number' && Number.isFinite(e.tolExp) ? e.tolExp : undefined) : undefined;
 
     if (Array.isArray(e.rows)) {
       const rows = parseRows(e.rows).map(({ id: _, ...rest }) => compactRow(rest));
       const file = typeof e.file === 'string' && e.file ? e.file : prevFile;
-      out.push({
-        time: e.time,
-        file,
-        rows,
-        ...(v ? { view: v } : {}),
-        ...(t !== undefined ? { t } : {}),
-      });
+      out.push(buildSnap(e.time, file, rows, v, t, g, v3, dim, imps, renderImps, liveImps, exps, step, curveSteps, tolExp));
       prevFile = file;
       prevRows = rows;
       prevView = v;
       prevT = t;
+      prevGraph = g;
+      prevView3d = v3;
+      prevDim = dim;
+      prevImports = imps;
+      prevRenderImports = renderImps;
+      prevLiveInputs = liveImps;
+      prevExports = exps;
+      prevStep = step;
+      prevCurveSteps = curveSteps;
+      prevTolExp = tolExp;
       continue;
     }
 
@@ -235,17 +419,31 @@ export function decodeHistory(raw: unknown): Snapshot[] {
     const file = typeof e.file === 'string' && e.file ? e.file : prevFile;
     const nextView = v ?? prevView;
     const nextT = t ?? prevT;
-    out.push({
-      time: e.time,
-      file,
-      rows: nextRows,
-      ...(nextView ? { view: nextView } : {}),
-      ...(nextT !== undefined ? { t: nextT } : {}),
-    });
+    const nextGraph = g ?? prevGraph;
+    const nextView3d = v3 ?? prevView3d;
+    const nextDim = dim ?? prevDim;
+    const nextImports = imps !== undefined ? imps : prevImports;
+    const nextRenderImports = renderImps !== undefined ? renderImps : prevRenderImports;
+    const nextLiveInputs = liveImps !== undefined ? liveImps : prevLiveInputs;
+    const nextExports = exps !== undefined ? exps : prevExports;
+    const nextStep = step ?? prevStep;
+    const nextCurveSteps = curveSteps ?? prevCurveSteps;
+    const nextTolExp = hasTol ? tolExp : prevTolExp;
+    out.push(buildSnap(e.time, file, nextRows, nextView, nextT, nextGraph, nextView3d, nextDim, nextImports, nextRenderImports, nextLiveInputs, nextExports, nextStep, nextCurveSteps, nextTolExp));
     prevFile = file;
     prevRows = nextRows;
     prevView = nextView;
     prevT = nextT;
+    prevGraph = nextGraph;
+    prevView3d = nextView3d;
+    prevDim = nextDim;
+    prevImports = nextImports;
+    prevRenderImports = nextRenderImports;
+    prevLiveInputs = nextLiveInputs;
+    prevExports = nextExports;
+    prevStep = nextStep;
+    prevCurveSteps = nextCurveSteps;
+    prevTolExp = nextTolExp;
   }
   return out;
 }
@@ -484,39 +682,6 @@ export function parseProject(text: string, fileName?: string): Project {
     };
   }
 
-  const VALID_EXPORT_TARGETS = new Set<ExportTarget>([
-    'camPos',
-    'camTarget',
-    'camFov',
-    'viewRange',
-    'lightDir',
-    'bgColor',
-    'viewCenter',
-    'viewScale',
-  ]);
-  const sanitizeExports = (raw: unknown): ExportBinding[] => {
-    if (!Array.isArray(raw)) return [];
-    const seen = new Set<ExportTarget>();
-    const out: ExportBinding[] = [];
-    for (const item of raw) {
-      if (!item || typeof item !== 'object') continue;
-      const o = item as Partial<ExportBinding>;
-      if (typeof o.target !== 'string' || !VALID_EXPORT_TARGETS.has(o.target as ExportTarget)) continue;
-      const target = o.target as ExportTarget;
-      if (seen.has(target)) continue;
-      const varName = typeof o.varName === 'string' ? o.varName.trim() : '';
-      if (!varName) continue;
-      seen.add(target);
-      const space = target === 'bgColor' && o.space === 'hsv' ? 'hsv' : undefined;
-      out.push({
-        target,
-        varName,
-        ...(o.enabled === false ? { enabled: false } : {}),
-        ...(space ? { space } : {}),
-      });
-    }
-    return out;
-  };
   const files: SourceFile[] = data.files.map(
     (
       f: {
@@ -532,15 +697,9 @@ export function parseProject(text: string, fileName?: string): Project {
       },
       i: number,
     ) => {
-      const imps = Array.isArray(f.imports)
-        ? [...new Set(f.imports.map((s) => sanitizeName(String(s))).filter((s) => s && s !== PRELUDE))]
-        : [];
-      const renderImps = Array.isArray(f.renderImports)
-        ? [...new Set(f.renderImports.map((s) => sanitizeName(String(s))).filter((s) => s && s !== PRELUDE))]
-        : [];
-      const liveImps = Array.isArray(f.liveInputs)
-        ? ([...new Set(f.liveInputs.filter((s): s is 'pointer' => s === 'pointer'))] as ('pointer')[])
-        : [];
+      const imps = sanitizeTabList(f.imports);
+      const renderImps = sanitizeTabList(f.renderImports);
+      const liveImps = sanitizeLiveInputs(f.liveInputs);
       const exps = sanitizeExports(f.exports);
       const fv = validView(f.view);
       const fv3 = sanitizeView3D(f.view3d);

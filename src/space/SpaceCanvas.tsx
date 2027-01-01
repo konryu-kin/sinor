@@ -40,6 +40,8 @@ interface Props {
   onSize?: (size: { w: number; h: number }) => void;
   // 3D の描画時間（ms）をステータスバー・メタ情報へ通知する
   onDrawMs?: (ms: number) => void;
+  // 1 フレーム描画完了の通知（タイムラプス再生の進行用）
+  onFrame?: () => void;
   // 媒介変数曲線の分割精度（省略時は標準 1500）
   curveSteps?: number;
   // 因果的入力信号の操作モードと更新バージョン
@@ -51,7 +53,7 @@ interface Props {
 const LIGHT: Theme & { text: string } = { background: rgb('#fcfcfc'), frame: rgb('#6b6e73'), text: '#5c6166' };
 const DARK: Theme & { text: string } = { background: rgb('#242936'), frame: rgb('#8a9199'), text: '#cccac2' };
 
-export function SpaceCanvas({ program, source, t, view, dark, onViewChange, onErrors, snapshotRef, onSize, onDrawMs, curveSteps, inputMode = 'camera', onLivePointer, liveVersion }: Props) {
+export function SpaceCanvas({ program, source, t, view, dark, onViewChange, onErrors, snapshotRef, onSize, onDrawMs, onFrame, curveSteps, inputMode = 'camera', onLivePointer, liveVersion }: Props) {
   const glRef = useRef<HTMLCanvasElement>(null);
   const labelRef = useRef<HTMLCanvasElement>(null);
   const renderer = useRef<SpaceRenderer | null>(null);
@@ -60,6 +62,8 @@ export function SpaceCanvas({ program, source, t, view, dark, onViewChange, onEr
   onSizeRef.current = onSize;
   const onDrawMsRef = useRef(onDrawMs);
   onDrawMsRef.current = onDrawMs;
+  const onFrameRef = useRef(onFrame);
+  onFrameRef.current = onFrame;
   const [failure, setFailure] = useState<string | null>(null);
   const [computing, setComputing] = useState(false);
   const effDark = view.bgMode === 'light' ? false : view.bgMode === 'dark' ? true : dark;
@@ -264,6 +268,7 @@ export function SpaceCanvas({ program, source, t, view, dark, onViewChange, onEr
       applyBuildErrors(finalErrors);
       compilingRef.current = false;
       setComputing(false);
+      onFrameRef.current?.();
     };
     // 未コンパイルのシェーダーがあるときは buildScene より前に「計算中…」を確定描画し、
     // シェーダーを 1 つずつ区切ってコンパイルする
@@ -404,6 +409,7 @@ export function SpaceCanvas({ program, source, t, view, dark, onViewChange, onEr
       lastDrawMsAt.current = now;
       onDrawMsRef.current?.(now - t0);
     }
+    onFrameRef.current?.();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [program, view, theme, ovKey, t, size, activeStepScale]);
 

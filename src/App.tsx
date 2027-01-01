@@ -268,19 +268,35 @@ export function App() {
   const activeFile = files.find((f) => f.name === active) ?? files[0];
   const rows = activeFile.rows;
 
-  // タイムラプス中は、記録したコマの内容を表示する
+  // タイムラプス中は、記録したコマの内容・次元・import/export を表示する
   const snap = timelapse !== null && history.length > 0 ? history[Math.min(timelapse, history.length - 1)] : null;
   const shownFiles = useMemo(() => {
     if (!snap) return files;
     const snapRows: Row[] = snap.rows.map((r, i) => ({ ...r, id: `snap${i}` }));
+    const applySnap = (base?: SourceFile): SourceFile => ({
+      ...(base ?? { name: snap.file, rows: snapRows }),
+      rows: snapRows,
+      ...(snap.dim ? { dim: snap.dim } : {}),
+      ...(snap.imports !== undefined ? { imports: snap.imports.length > 0 ? snap.imports : undefined } : {}),
+      ...(snap.renderImports !== undefined ? { renderImports: snap.renderImports.length > 0 ? snap.renderImports : undefined } : {}),
+      ...(snap.liveInputs !== undefined ? { liveInputs: snap.liveInputs.length > 0 ? snap.liveInputs : undefined } : {}),
+      ...(snap.exports !== undefined ? { exports: snap.exports.length > 0 ? snap.exports : undefined } : {}),
+    });
     return files.some((f) => f.name === snap.file)
-      ? files.map((f) => (f.name === snap.file ? { ...f, rows: snapRows } : f))
-      : [...files, { name: snap.file, rows: snapRows }];
+      ? files.map((f) => (f.name === snap.file ? applySnap(f) : f))
+      : [...files, applySnap()];
   }, [files, snap]);
   const shownActive = snap ? snap.file : activeFile.name;
-  // 記録した表示範囲・時刻 t があればそれを見せる（そのあいだはグラフを動かせない）
+  // 記録した表示範囲・時刻 t・表示設定・描画設定があればそれを見せる（そのあいだはグラフを動かせない）
   const shownView = snap?.view ?? view;
+  const shownView3d = snap?.view3d ?? view3d;
   const shownT = snap?.t ?? t;
+  const shownGraph = snap?.graph ?? graph;
+  const shownDim: '2d' | '3d' = snap?.dim ?? (activeFile.dim === '3d' ? '3d' : '2d');
+  const shownStep = snap?.step ?? step;
+  const shownCurveSteps = snap?.curveSteps ?? curveSteps;
+  const shownTolExp = snap?.tolExp !== undefined ? snap.tolExp : tolExp;
+  const shownTolerance = shownTolExp === null ? 0 : Math.pow(10, shownTolExp);
   const shownRows = shownFiles.find((f) => f.name === shownActive)?.rows ?? [];
 
   const hasCustomLimits = Object.keys(limits).length > 0;
@@ -313,8 +329,8 @@ export function App() {
   }, [shownFiles, shownActive]);
   // 式の元データ。描画用の Web Worker にも同じものを送って、Worker 側でもプログラムを組み立てる
   const source = useMemo(
-    () => ({ files: programFiles, active: shownActive, options: { maxDepth, tolerance, space: activeFile.dim === '3d', ...(hasCustomLimits ? { limits } : {}) } }),
-    [programFiles, shownActive, maxDepth, tolerance, activeFile.dim, hasCustomLimits, limits],
+    () => ({ files: programFiles, active: shownActive, options: { maxDepth, tolerance: shownTolerance, space: shownDim === '3d', ...(hasCustomLimits ? { limits } : {}) } }),
+    [programFiles, shownActive, maxDepth, shownTolerance, shownDim, hasCustomLimits, limits],
   );
   const mediaSamplers = useMemo(() => (mediaEntries.length > 0 ? entriesToSamplers(mediaEntries) : undefined), [mediaEntries]);
   const pendingMedia = useMemo(() => {
@@ -337,7 +353,7 @@ export function App() {
 
   // 2D の export 欄（viewCenter / viewScale）が有効なときは表示範囲を上書きする
   const effectiveView = useMemo(() => {
-    if (snap?.view || activeFile.dim === '3d' || program.exportFns.size === 0) return shownView;
+    if (snap?.view || shownDim === '3d' || program.exportFns.size === 0) return shownView;
     const prevT = clock.t;
     clock.t = shownT;
     let cx = shownView.cx;
@@ -363,7 +379,7 @@ export function App() {
     }
     if (cx === shownView.cx && cy === shownView.cy && scale === shownView.scale) return shownView;
     return { cx, cy, scale };
-  }, [snap?.view, activeFile.dim, program, shownView, shownT]);
+  }, [snap?.view, shownDim, program, shownView, shownT]);
 
   // 少し間をおいて自動保存
   useEffect(() => {
@@ -395,6 +411,8 @@ export function App() {
 
   const selectFile = (nextName: string) => {
     if (nextName === active) return;
+    // タブを切り替える前に、今のタブの最新状態を即座にタイムラプスへ残す
+    flushHistory();
     // 切り替える前に今のタブの視点を即座に保存し、移動先タブの視点を復元する
     setFiles((fs) =>
       fs.map((f) =>
@@ -435,21 +453,89 @@ export function App() {
     if (where.rowId) setFocusId(where.rowId);
   };
 
-  // 作業記録: 編集・表示範囲・t の移動が2秒止まったら、そのときの内容・表示範囲・t を1コマとして残す（再生中はスキップ）
+  // 作業記録: 編集・表示範囲・t・表示設定・import/export・描画設定の変化が2秒止まったら1コマとして残す（再生中はスキップ）
+  // 現在の状態のタイムラプススナップショットを構築する（行移動・タブ切替・2秒静止・タイムラプス開始で共用）
+  const buildCurrentSnapshot = useCallback((): Snapshot => {
+    const rowsSnap = rows.map(({ id: _id, ...rest }) => rest);
+    const curDim: '2d' | '3d' = activeFile.dim === '3d' ? '3d' : '2d';
+    return {
+      time: Date.now(),
+      file: active,
+      rows: rowsSnap,
+      view,
+      t,
+      graph,
+      view3d,
+      dim: curDim,
+      imports: activeFile.imports ?? [],
+      renderImports: activeFile.renderImports ?? [],
+      liveInputs: activeFile.liveInputs ?? [],
+      exports: activeFile.exports ?? [],
+      step,
+      curveSteps,
+      tolExp,
+    };
+  }, [
+    rows,
+    active,
+    activeFile.dim,
+    activeFile.imports,
+    activeFile.renderImports,
+    activeFile.liveInputs,
+    activeFile.exports,
+    view,
+    view3d,
+    t,
+    graph,
+    step,
+    curveSteps,
+    tolExp,
+  ]);
+  const buildSnapRef = useRef(buildCurrentSnapshot);
+  buildSnapRef.current = buildCurrentSnapshot;
+  const sameSnapshot = (last: Snapshot | undefined, nextSnap: Snapshot) =>
+    !!last &&
+    last.file === nextSnap.file &&
+    last.view?.cx === nextSnap.view?.cx &&
+    last.view?.cy === nextSnap.view?.cy &&
+    last.view?.scale === nextSnap.view?.scale &&
+    last.t === nextSnap.t &&
+    last.dim === nextSnap.dim &&
+    last.step === nextSnap.step &&
+    last.curveSteps === nextSnap.curveSteps &&
+    last.tolExp === nextSnap.tolExp &&
+    JSON.stringify(last.graph) === JSON.stringify(nextSnap.graph) &&
+    JSON.stringify(last.view3d) === JSON.stringify(nextSnap.view3d) &&
+    JSON.stringify(last.imports ?? []) === JSON.stringify(nextSnap.imports ?? []) &&
+    JSON.stringify(last.renderImports ?? []) === JSON.stringify(nextSnap.renderImports ?? []) &&
+    JSON.stringify(last.liveInputs ?? []) === JSON.stringify(nextSnap.liveInputs ?? []) &&
+    JSON.stringify(last.exports ?? []) === JSON.stringify(nextSnap.exports ?? []) &&
+    JSON.stringify(last.rows) === JSON.stringify(nextSnap.rows);
+  const commitSnapshot = useCallback((nextSnap: Snapshot) => {
+    setHistory((h) => (sameSnapshot(h[h.length - 1], nextSnap) ? h : [...h, nextSnap]));
+  }, []);
+  const timelapseRef = useRef(timelapse);
+  timelapseRef.current = timelapse;
+  const flushHistory = useCallback(() => {
+    if (timelapseRef.current !== null || playingRef.current) return false;
+    commitSnapshot(buildSnapRef.current());
+    return true;
+  }, [commitSnapshot]);
+
+  // 別の行へフォーカスが移ったとき（またはフォーカスが外れたとき）は即座に記録する
+  const prevFocusForHistoryRef = useRef<string | null>(focusId);
+  useEffect(() => {
+    const prev = prevFocusForHistoryRef.current;
+    prevFocusForHistoryRef.current = focusId;
+    if (prev !== null && prev !== focusId) flushHistory();
+  }, [focusId, flushHistory]);
+
+  // 同じ行の編集・表示範囲・t・表示設定・import/export・描画設定は2秒静止したら記録する（再生中はスキップ）
   useEffect(() => {
     if (timelapse !== null || playing) return;
-    const id = setTimeout(() => {
-      const rowsSnap = rows.map(({ id: _id, ...rest }) => rest);
-      setHistory((h) => {
-        const last = h[h.length - 1];
-        const sameView = last?.view && last.view.cx === view.cx && last.view.cy === view.cy && last.view.scale === view.scale;
-        const sameT = last?.t === t;
-        if (last && last.file === active && sameView && sameT && JSON.stringify(last.rows) === JSON.stringify(rowsSnap)) return h;
-        return [...h, { time: Date.now(), file: active, rows: rowsSnap, view, t }];
-      });
-    }, 2000);
+    const id = setTimeout(() => commitSnapshot(buildSnapRef.current()), 2000);
     return () => clearTimeout(id);
-  }, [rows, active, view, t, playing, timelapse]);
+  }, [buildCurrentSnapshot, commitSnapshot, playing, timelapse]);
 
   // 再生: 毎フレーム t を進め、音を更新する
   const tRef = useRef(0);
@@ -643,6 +729,7 @@ export function App() {
     setFrameSeq((n) => n + 1);
     setCanvasSize((prev) => (prev.w === size.w && prev.h === size.h ? prev : size));
   }, []);
+  const onFrame3d = useCallback(() => setFrameSeq((n) => n + 1), []);
 
   // ---- 行の編集 ----
 
@@ -1396,25 +1483,37 @@ export function App() {
       program={program}
       view={shownView}
       onViewChange={setView}
-      view3d={view3d}
+      view3d={shownView3d}
       onView3dChange={setView3d}
       canvasSize={canvasSize}
-      step={step}
+      step={shownStep}
       onStepChange={setStep}
-      curveSteps={curveSteps}
+      curveSteps={shownCurveSteps}
       onCurveStepsChange={setCurveSteps}
       maxDepth={maxDepth}
       onMaxDepthChange={setMaxDepth}
-      tolExp={tolExp}
+      tolExp={shownTolExp}
       onTolExpChange={setTolExp}
       limits={limits}
       onLimitsChange={setLimits}
-      graph={graph}
+      graph={shownGraph}
       onGraphChange={setGraph}
       onExportImage={() => setExporting('image')}
       onExportVideo={() => setExporting('video')}
       onTimelapse={() => {
-        setTimelapse(timelapse === null ? Math.max(0, history.length - 1) : null);
+        if (timelapse === null) {
+          if (!playingRef.current) {
+            const nextSnap = buildSnapRef.current();
+            const isDup = sameSnapshot(history[history.length - 1], nextSnap);
+            const nextLen = isDup ? history.length : history.length + 1;
+            if (!isDup) setHistory((h) => [...h, nextSnap]);
+            setTimelapse(Math.max(0, nextLen - 1));
+          } else {
+            setTimelapse(Math.max(0, history.length - 1));
+          }
+        } else {
+          setTimelapse(null);
+        }
         if (mobileSheet.isMobile) mobileSheet.selectTab('expr');
       }}
       playback={{
@@ -1440,19 +1539,20 @@ export function App() {
           onPointerDownCapture={notifyExportLocked}
           onWheel={notifyExportLocked}
         >
-        {activeFile.dim === '3d' ? (
+        {shownDim === '3d' ? (
           <SpaceCanvas
             program={program}
             source={source}
             t={shownT}
-            curveSteps={curveSteps}
-            view={view3d}
+            curveSteps={shownCurveSteps}
+            view={shownView3d}
             dark={dark}
-            onViewChange={setView3d}
+            onViewChange={snap?.view3d ? ignoreViewChange : setView3d}
             onErrors={setErrors3d}
             snapshotRef={snapshotRef}
             onSize={setCanvasSize}
             onDrawMs={setMs3d}
+            onFrame={onFrame3d}
             inputMode={activeInputMode}
             onLivePointer={handleLivePointer}
             liveVersion={liveVersion}
@@ -1460,7 +1560,7 @@ export function App() {
         ) : (
           <GraphCanvas
             view={effectiveView}
-            view3d={view3d}
+            view3d={shownView3d}
             onViewChange={snap?.view ? ignoreViewChange : onViewChange}
             program={program}
             source={source}
@@ -1470,12 +1570,12 @@ export function App() {
             liveInputResetSeq={liveResetSeq}
             inputMode={activeInputMode}
             onLivePointer={handleLivePointer}
-            step={step}
-            curveSteps={curveSteps}
+            step={shownStep}
+            curveSteps={shownCurveSteps}
             dark={dark}
             mode="gpu"
             t={shownT}
-            graph={graph}
+            graph={shownGraph}
             canvasRef={canvasRef}
             snapshotRef={snapshotRef}
             onStats={onStats}
@@ -1519,9 +1619,9 @@ export function App() {
               )}
             </div>
             <div className="graph-tools-right">
-              {activeFile.dim === '3d' ? (
+              {shownDim === '3d' ? (
                 <SpaceSettings
-                  view={view3d}
+                  view={shownView3d}
                   onChange={setView3d}
                   fovLocked={program.exportFns.has('camFov')}
                   overrideFov={evalCameraOverride(program, shownT)?.fov}
@@ -1532,7 +1632,7 @@ export function App() {
                   }}
                 />
               ) : (
-                <GraphSettings graph={graph} onChange={setGraph} />
+                <GraphSettings graph={shownGraph} onChange={setGraph} />
               )}
             </div>
           </div>
@@ -1834,9 +1934,9 @@ export function App() {
       stats={activeStats}
       program={program}
       throughput={throughput.current}
-      step={step}
-      graph={graph}
-      cursor={activeFile.dim === '3d' ? null : hoverCoord}
+      step={shownStep}
+      graph={shownGraph}
+      cursor={shownDim === '3d' ? null : hoverCoord}
       viewScale={effectiveView.scale}
       onExport={() => setExporting('image')}
     />

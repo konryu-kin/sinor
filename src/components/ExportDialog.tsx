@@ -154,20 +154,24 @@ export function ExportDialog(p: Props) {
     view: View = frame.view,
     bgTransparent = false,
     baseScale: number = p.view.scale,
+    overrides?: { graph?: GraphStyle; step?: number; curveSteps?: number; view3d?: Snapshot['view3d'] },
   ) => {
     // 書き出し解像度が画面と違っても、図形に対する線幅・点サイズ・文字サイズの見た目を画面と一致させる
     const dpr = baseScale > 0 && view.scale > 0 ? Math.max(0.25, Math.min(16, view.scale / baseScale)) : 1;
+    const baseGraph = overrides?.graph ?? p.graph;
     return p.snapshot({
       view,
+      ...(overrides?.view3d ? { view3d: overrides.view3d } : {}),
       w: frame.w,
       h: frame.h,
       dpr,
       opts: {
-        step: p.step,
+        step: overrides?.step ?? p.step,
+        ...(overrides?.curveSteps !== undefined ? { curveSteps: overrides.curveSteps } : {}),
         dark: p.dark,
         mode: p.mode,
         t,
-        graph: rawRgb ? { ...p.graph, colorMode: 'rgb' } : p.graph,
+        graph: rawRgb ? { ...baseGraph, colorMode: 'rgb' } : baseGraph,
         ...(bgTransparent ? { transparent: true } : {}),
       },
       source,
@@ -298,9 +302,18 @@ export function ExportDialog(p: Props) {
       const getFrame = async (i: number) => {
         const snap = p.history[i];
         const rows: Row[] = snap.rows.map((r, k) => ({ ...r, id: `snap${k}` }));
+        const applySnap = (base?: SourceFile): SourceFile => ({
+          ...(base ?? { name: snap.file, rows }),
+          rows,
+          ...(snap.dim ? { dim: snap.dim } : {}),
+          ...(snap.imports !== undefined ? { imports: snap.imports.length > 0 ? snap.imports : undefined } : {}),
+          ...(snap.renderImports !== undefined ? { renderImports: snap.renderImports.length > 0 ? snap.renderImports : undefined } : {}),
+          ...(snap.liveInputs !== undefined ? { liveInputs: snap.liveInputs.length > 0 ? snap.liveInputs : undefined } : {}),
+          ...(snap.exports !== undefined ? { exports: snap.exports.length > 0 ? snap.exports : undefined } : {}),
+        });
         const files = p.files.some((f) => f.name === snap.file)
-          ? p.files.map((f) => (f.name === snap.file ? { ...f, rows } : f))
-          : [...p.files, { name: snap.file, rows }];
+          ? p.files.map((f) => (f.name === snap.file ? applySnap(f) : f))
+          : [...p.files, applySnap()];
         // 「表示範囲」のときは、記録したときの表示範囲で描く（画像の大きさは全コマ同じ）
         const view =
           range.mode === 'view' && snap.view
@@ -308,7 +321,20 @@ export function ExportDialog(p: Props) {
             : frame.view;
         const baseScale = range.mode === 'view' && snap.view ? snap.view.scale : p.view.scale;
         const frameT = snap.t ?? p.t;
-        const image = await shoot(frameT, false, { files, active: snap.file, options: p.options }, view, false, baseScale);
+        const frameOptions: BuildOptions = {
+          ...p.options,
+          ...(snap.dim ? { space: snap.dim === '3d' } : {}),
+          ...(snap.tolExp !== undefined ? { tolerance: snap.tolExp === null ? 0 : Math.pow(10, snap.tolExp) } : {}),
+        };
+        const image = await shoot(
+          frameT,
+          false,
+          { files, active: snap.file, options: frameOptions },
+          view,
+          false,
+          baseScale,
+          { graph: snap.graph, step: snap.step, curveSteps: snap.curveSteps, view3d: snap.view3d },
+        );
         // 最後のコマは余韻のぶん長く表示する
         const durationUs = (frameMs + (i === n - 1 ? holdSec * 1000 : 0)) * 1000;
         return { image, durationUs };

@@ -151,6 +151,28 @@ describe('プロジェクトの名前', () => {
     expect(decodeHistory(encoded)).toEqual(history);
   });
 
+  it('history の graph・view3d・dim・import/export・描画設定を差分圧縮・復元できる', () => {
+    const rows = [{ latex: 'z=\\sin(x)', color: '#399ee6' }];
+    const g1 = { grid: true, minorGrid: true, axes: true, labels: true, background: 'auto' as const, colorMode: 'rgb' as const };
+    const g2 = { ...g1, grid: false, minorGrid: false, background: 'dark' as const };
+    const v3a = { yaw: -0.9, pitch: 0.45, range: 5, target: [0, 0, 0] as [number, number, number], ortho: false, clip: true, showBox: true, showAxes: true, showGrid: true, ao: true, shadows: false, cullBack: false, rayQuality: 1, surfaceRes: 120, adaptiveQuality: true };
+    const v3b = { ...v3a, yaw: 0.5, showGrid: false, shadows: true };
+    const history: Snapshot[] = [
+      { time: 1000, file: 'main', rows, view: { cx: 0, cy: 0, scale: 50 }, t: 0, graph: g1, view3d: v3a, dim: '2d', imports: ['lib'], renderImports: [], liveInputs: ['pointer'], exports: [{ target: 'viewCenter', varName: 'C' }], step: 1, curveSteps: 1500, tolExp: null },
+      { time: 2000, file: 'main', rows, view: { cx: 0, cy: 0, scale: 50 }, t: 0, graph: g2, view3d: v3b, dim: '3d', imports: [], renderImports: ['bg'], liveInputs: [], exports: [], step: 2, curveSteps: 3000, tolExp: -6 },
+      { time: 3000, file: 'main', rows, view: { cx: 0, cy: 0, scale: 50 }, t: 0, graph: g2, view3d: v3b, dim: '3d', imports: [], renderImports: ['bg'], liveInputs: [], exports: [], step: 2, curveSteps: 3000, tolExp: null },
+    ];
+    const encoded = encodeHistory(history);
+    expect(encoded[1].graph).toEqual(g2);
+    expect(encoded[1].dim).toBe('3d');
+    expect(encoded[1].imports).toEqual([]);
+    expect(encoded[1].tolExp).toBe(-6);
+    expect(encoded[2].graph).toBeUndefined();
+    expect(encoded[2].imports).toBeUndefined();
+    expect(encoded[2].tolExp).toBeNull();
+    expect(decodeHistory(encoded)).toEqual(history);
+  });
+
   it('標準ライブラリの全関数がエラーなく計算できる', () => {
     const prelude = { name: PRELUDE, rows: PRELUDE_ROWS() };
     const evalOne = (latex: string) => {
