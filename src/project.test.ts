@@ -133,6 +133,24 @@ describe('プロジェクトの名前', () => {
     expect(parsed.history.length).toBe(650);
   });
 
+  it('history の時刻 t を差分圧縮・復元できる（t = 0 や省略時の継承も含む）', () => {
+    const rows = [{ latex: 'y=\\sin(x+t)', color: '#399ee6' }];
+    const history: Snapshot[] = [
+      { time: 1000, file: 'main', rows, view: { cx: 0, cy: 0, scale: 50 }, t: 0 },
+      { time: 2000, file: 'main', rows, view: { cx: 0, cy: 0, scale: 50 }, t: 0 },
+      { time: 3000, file: 'main', rows, view: { cx: 0, cy: 0, scale: 50 }, t: 2.5 },
+      { time: 4000, file: 'main', rows, view: { cx: 1, cy: 0, scale: 50 }, t: 2.5 },
+      { time: 5000, file: 'main', rows, view: { cx: 1, cy: 0, scale: 50 }, t: 0 },
+    ];
+    const encoded = encodeHistory(history);
+    expect(encoded[0].t).toBe(0);
+    expect(encoded[1].t).toBeUndefined();
+    expect(encoded[2].t).toBe(2.5);
+    expect(encoded[3].t).toBeUndefined();
+    expect(encoded[4].t).toBe(0);
+    expect(decodeHistory(encoded)).toEqual(history);
+  });
+
   it('標準ライブラリの全関数がエラーなく計算できる', () => {
     const prelude = { name: PRELUDE, rows: PRELUDE_ROWS() };
     const evalOne = (latex: string) => {

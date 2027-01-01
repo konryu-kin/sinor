@@ -25,8 +25,9 @@ export interface Snapshot {
   time: number;
   file: string;
   rows: Omit<Row, 'id'>[];
-  // そのときの表示範囲（古い記録にはない）
+  // そのときの表示範囲と時刻 t（古い記録にはない）
   view?: View;
+  t?: number;
 }
 
 // 再生時に t が末尾（tMax）へ達したときの挙動
@@ -74,6 +75,7 @@ export interface StoredSnapshot {
   rows?: StoredRow[];
   patch?: [number, number, ...StoredRow[]];
   view?: View;
+  t?: number;
 }
 
 // 既定値と同じ項目を省いて保存サイズを抑える
@@ -92,6 +94,9 @@ function compactRow(r: StoredRow): StoredRow {
 const sameView = (a?: View, b?: View) =>
   a === b || (!!a && !!b && a.cx === b.cx && a.cy === b.cy && a.scale === b.scale);
 
+const validT = (v: unknown): number | undefined =>
+  typeof v === 'number' && Number.isFinite(v) ? v : undefined;
+
 const validView = (v: unknown): View | undefined => {
   if (!v || typeof v !== 'object') return undefined;
   const o = v as Partial<View>;
@@ -108,17 +113,25 @@ export function encodeHistory(history: Snapshot[]): StoredSnapshot[] {
   let prevRows: StoredRow[] | null = null;
   let prevKeys: string[] | null = null;
   let prevView: View | undefined;
+  let prevT: number | undefined;
   let sinceKey = 0;
 
   for (const s of history) {
     const curRows = s.rows.map(compactRow);
     const curKeys = curRows.map((r) => JSON.stringify(r));
     if (prevRows === null || prevKeys === null || s.file !== prevFile || sinceKey >= KEYFRAME_INTERVAL) {
-      out.push({ time: s.time, file: s.file, rows: curRows, ...(s.view ? { view: s.view } : {}) });
+      out.push({
+        time: s.time,
+        file: s.file,
+        rows: curRows,
+        ...(s.view ? { view: s.view } : {}),
+        ...(s.t !== undefined ? { t: s.t } : {}),
+      });
       prevFile = s.file;
       prevRows = curRows;
       prevKeys = curKeys;
       prevView = s.view;
+      prevT = s.t;
       sinceKey = 0;
       continue;
     }
@@ -134,11 +147,18 @@ export function encodeHistory(history: Snapshot[]): StoredSnapshot[] {
 
     // 変更が全体の半分以上なら、差分ではなくキーフレームにする
     if (curRows.length >= 4 && inserted.length * 2 >= curRows.length) {
-      out.push({ time: s.time, file: s.file, rows: curRows, ...(s.view ? { view: s.view } : {}) });
+      out.push({
+        time: s.time,
+        file: s.file,
+        rows: curRows,
+        ...(s.view ? { view: s.view } : {}),
+        ...(s.t !== undefined ? { t: s.t } : {}),
+      });
       prevFile = s.file;
       prevRows = curRows;
       prevKeys = curKeys;
       prevView = s.view;
+      prevT = s.t;
       sinceKey = 0;
       continue;
     }
@@ -146,10 +166,12 @@ export function encodeHistory(history: Snapshot[]): StoredSnapshot[] {
     const entry: StoredSnapshot = { time: s.time };
     if (delCount > 0 || inserted.length > 0) entry.patch = [head, delCount, ...inserted];
     if (s.view && !sameView(s.view, prevView)) entry.view = s.view;
+    if (s.t !== undefined && s.t !== prevT) entry.t = s.t;
     out.push(entry);
     prevRows = curRows;
     prevKeys = curKeys;
     prevView = s.view ?? prevView;
+    prevT = s.t ?? prevT;
     sinceKey++;
   }
   return out;
@@ -163,20 +185,29 @@ export function decodeHistory(raw: unknown): Snapshot[] {
   let prevFile = 'main';
   let prevRows: StoredRow[] | null = null;
   let prevView: View | undefined;
+  let prevT: number | undefined;
 
   for (const item of raw) {
     if (!item || typeof item !== 'object') continue;
     const e = item as StoredSnapshot;
     if (typeof e.time !== 'number') continue;
     const v = validView(e.view);
+    const t = validT(e.t);
 
     if (Array.isArray(e.rows)) {
       const rows = parseRows(e.rows).map(({ id: _, ...rest }) => compactRow(rest));
       const file = typeof e.file === 'string' && e.file ? e.file : prevFile;
-      out.push({ time: e.time, file, rows, ...(v ? { view: v } : {}) });
+      out.push({
+        time: e.time,
+        file,
+        rows,
+        ...(v ? { view: v } : {}),
+        ...(t !== undefined ? { t } : {}),
+      });
       prevFile = file;
       prevRows = rows;
       prevView = v;
+      prevT = t;
       continue;
     }
 
@@ -203,10 +234,18 @@ export function decodeHistory(raw: unknown): Snapshot[] {
     }
     const file = typeof e.file === 'string' && e.file ? e.file : prevFile;
     const nextView = v ?? prevView;
-    out.push({ time: e.time, file, rows: nextRows, ...(nextView ? { view: nextView } : {}) });
+    const nextT = t ?? prevT;
+    out.push({
+      time: e.time,
+      file,
+      rows: nextRows,
+      ...(nextView ? { view: nextView } : {}),
+      ...(nextT !== undefined ? { t: nextT } : {}),
+    });
     prevFile = file;
     prevRows = nextRows;
     prevView = nextView;
+    prevT = nextT;
   }
   return out;
 }

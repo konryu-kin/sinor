@@ -307,7 +307,8 @@ export function ExportDialog(p: Props) {
             ? { cx: snap.view.cx, cy: snap.view.cy, scale: (snap.view.scale * frame.w) / p.canvasSize.w }
             : frame.view;
         const baseScale = range.mode === 'view' && snap.view ? snap.view.scale : p.view.scale;
-        const image = await shoot(p.t, false, { files, active: snap.file, options: p.options }, view, false, baseScale);
+        const frameT = snap.t ?? p.t;
+        const image = await shoot(frameT, false, { files, active: snap.file, options: p.options }, view, false, baseScale);
         // 最後のコマは余韻のぶん長く表示する
         const durationUs = (frameMs + (i === n - 1 ? holdSec * 1000 : 0)) * 1000;
         return { image, durationUs };

@@ -278,8 +278,9 @@ export function App() {
       : [...files, { name: snap.file, rows: snapRows }];
   }, [files, snap]);
   const shownActive = snap ? snap.file : activeFile.name;
-  // 記録した表示範囲があればそれを見せる（そのあいだはグラフを動かせない）
+  // 記録した表示範囲・時刻 t があればそれを見せる（そのあいだはグラフを動かせない）
   const shownView = snap?.view ?? view;
+  const shownT = snap?.t ?? t;
   const shownRows = shownFiles.find((f) => f.name === shownActive)?.rows ?? [];
 
   const hasCustomLimits = Object.keys(limits).length > 0;
@@ -338,7 +339,7 @@ export function App() {
   const effectiveView = useMemo(() => {
     if (snap?.view || activeFile.dim === '3d' || program.exportFns.size === 0) return shownView;
     const prevT = clock.t;
-    clock.t = t;
+    clock.t = shownT;
     let cx = shownView.cx;
     let cy = shownView.cy;
     let scale = shownView.scale;
@@ -362,7 +363,7 @@ export function App() {
     }
     if (cx === shownView.cx && cy === shownView.cy && scale === shownView.scale) return shownView;
     return { cx, cy, scale };
-  }, [snap?.view, activeFile.dim, program, shownView, t]);
+  }, [snap?.view, activeFile.dim, program, shownView, shownT]);
 
   // 少し間をおいて自動保存
   useEffect(() => {
@@ -434,20 +435,21 @@ export function App() {
     if (where.rowId) setFocusId(where.rowId);
   };
 
-  // 作業記録: 編集や表示範囲の移動が2秒止まったら、そのときの内容と表示範囲を1コマとして残す
+  // 作業記録: 編集・表示範囲・t の移動が2秒止まったら、そのときの内容・表示範囲・t を1コマとして残す（再生中はスキップ）
   useEffect(() => {
-    if (timelapse !== null) return;
+    if (timelapse !== null || playing) return;
     const id = setTimeout(() => {
       const rowsSnap = rows.map(({ id: _id, ...rest }) => rest);
       setHistory((h) => {
         const last = h[h.length - 1];
         const sameView = last?.view && last.view.cx === view.cx && last.view.cy === view.cy && last.view.scale === view.scale;
-        if (last && last.file === active && sameView && JSON.stringify(last.rows) === JSON.stringify(rowsSnap)) return h;
-        return [...h, { time: Date.now(), file: active, rows: rowsSnap, view }];
+        const sameT = last?.t === t;
+        if (last && last.file === active && sameView && sameT && JSON.stringify(last.rows) === JSON.stringify(rowsSnap)) return h;
+        return [...h, { time: Date.now(), file: active, rows: rowsSnap, view, t }];
       });
     }, 2000);
     return () => clearTimeout(id);
-  }, [rows, active, view, timelapse]);
+  }, [rows, active, view, t, playing, timelapse]);
 
   // 再生: 毎フレーム t を進め、音を更新する
   const tRef = useRef(0);
@@ -1288,7 +1290,7 @@ export function App() {
     const m = new Map<string, StyleColorEntry>();
     if (program.styleColors.size === 0) return m;
     const saved = clock.t;
-    clock.t = t;
+    clock.t = shownT;
     try {
       for (const [id, info] of program.styleColors) {
         if (info.varies) {
@@ -1321,7 +1323,7 @@ export function App() {
       clock.t = saved;
     }
     return m;
-  }, [program, t]);
+  }, [program, shownT]);
 
   // 描画中のエラー・スタイル式エラー・音のエラーをまとめて行の下に出す
   const warnings = useMemo(() => {
@@ -1369,7 +1371,7 @@ export function App() {
   const playBarEl = (
     <PlayBar
       playing={playing}
-      t={t}
+      t={shownT}
       tMax={tMax}
       tMaxExpr={tMaxExpr}
       tEnd={tEnd}
@@ -1442,7 +1444,7 @@ export function App() {
           <SpaceCanvas
             program={program}
             source={source}
-            t={t}
+            t={shownT}
             curveSteps={curveSteps}
             view={view3d}
             dark={dark}
@@ -1472,7 +1474,7 @@ export function App() {
             curveSteps={curveSteps}
             dark={dark}
             mode="gpu"
-            t={t}
+            t={shownT}
             graph={graph}
             canvasRef={canvasRef}
             snapshotRef={snapshotRef}
@@ -1522,7 +1524,7 @@ export function App() {
                   view={view3d}
                   onChange={setView3d}
                   fovLocked={program.exportFns.has('camFov')}
-                  overrideFov={evalCameraOverride(program, t)?.fov}
+                  overrideFov={evalCameraOverride(program, shownT)?.fov}
                   bgLocked={program.exportFns.has('bgColor')}
                   onOpenExport={(target) => {
                     if (mobileSheet.isMobile) mobileSheet.selectTab('expr');
@@ -1592,7 +1594,7 @@ export function App() {
             tab={mobileSheet.tab}
             detent={mobileSheet.detent}
             playing={playing}
-            t={t}
+            t={shownT}
             animated={program.animated}
             onSelectTab={mobileSheet.selectTab}
             onTogglePeek={mobileSheet.togglePeek}
