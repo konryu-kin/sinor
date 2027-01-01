@@ -58,7 +58,10 @@ export interface Project {
 }
 
 const STORAGE_KEY = 'sinor:project';
-export const HISTORY_LIMIT = 500;
+const HISTORY_IN_IDB_KEY = 'sinor:historyInIdb';
+const HISTORY_DB_NAME = 'sinor-history-v1';
+const HISTORY_STORE = 'history';
+const HISTORY_RECORD_KEY = 'current';
 const KEYFRAME_INTERVAL = 25;
 
 type StoredRow = Omit<Row, 'id'>;
@@ -205,7 +208,7 @@ export function decodeHistory(raw: unknown): Snapshot[] {
     prevRows = nextRows;
     prevView = nextView;
   }
-  return out.slice(-HISTORY_LIMIT);
+  return out;
 }
 
 function serializeProject(p: Project) {
@@ -291,13 +294,93 @@ export function loadProject(): Project {
   return newProject();
 }
 
+function openHistoryDb(): Promise<IDBDatabase | null> {
+  if (typeof indexedDB === 'undefined') return Promise.resolve(null);
+  return new Promise((resolve) => {
+    try {
+      const req = indexedDB.open(HISTORY_DB_NAME, 1);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains(HISTORY_STORE)) db.createObjectStore(HISTORY_STORE);
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => resolve(null);
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+export function hasHistoryInIdb(): boolean {
+  try {
+    return localStorage.getItem(HISTORY_IN_IDB_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+export async function saveHistoryToIdb(history: Snapshot[]): Promise<void> {
+  const db = await openHistoryDb();
+  if (!db) return;
+  const encoded = encodeHistory(history);
+  await new Promise<void>((resolve) => {
+    try {
+      const tx = db.transaction(HISTORY_STORE, 'readwrite');
+      tx.objectStore(HISTORY_STORE).put(encoded, HISTORY_RECORD_KEY);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+    } catch {
+      resolve();
+    }
+  });
+}
+
+export async function loadHistoryFromIdb(): Promise<Snapshot[]> {
+  const db = await openHistoryDb();
+  if (!db) return [];
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(HISTORY_STORE, 'readonly');
+      const req = tx.objectStore(HISTORY_STORE).get(HISTORY_RECORD_KEY);
+      req.onsuccess = () => resolve(Array.isArray(req.result) ? decodeHistory(req.result) : []);
+      req.onerror = () => resolve([]);
+    } catch {
+      resolve([]);
+    }
+  });
+}
+
+export async function clearHistoryFromIdb(): Promise<void> {
+  try {
+    localStorage.removeItem(HISTORY_IN_IDB_KEY);
+  } catch {
+    // 無視
+  }
+  const db = await openHistoryDb();
+  if (!db) return;
+  await new Promise<void>((resolve) => {
+    try {
+      const tx = db.transaction(HISTORY_STORE, 'readwrite');
+      tx.objectStore(HISTORY_STORE).delete(HISTORY_RECORD_KEY);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+    } catch {
+      resolve();
+    }
+  });
+}
+
 export function saveProject(p: Project) {
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(serializeProject(p)));
+    // localStorage に収まった場合は IndexedDB 側の退避フラグを消す
+    if (hasHistoryInIdb()) void clearHistoryFromIdb();
   } catch {
-    // 容量オーバーのときは履歴を減らしてもう一度試す
+    // 容量オーバーのときは本体を localStorage に、全履歴を IndexedDB に退避して保存する
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(serializeProject({ ...p, history: p.history.slice(-50) })));
+      localStorage.setItem(STORAGE_KEY, JSON.stringify({ ...p, history: [] }));
+      localStorage.setItem(HISTORY_IN_IDB_KEY, '1');
+      void saveHistoryToIdb(p.history);
     } catch {
       // 保存できなくても動作は続ける
     }

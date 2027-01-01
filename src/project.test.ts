@@ -116,6 +116,23 @@ describe('プロジェクトの名前', () => {
     expect(recovered[recovered.length - 1]).toEqual(history[history.length - 1]);
   });
 
+  it('500 コマを超える履歴も上限で切り捨てられずに保存・復元できる', () => {
+    const history: Snapshot[] = Array.from({ length: 650 }, (_, i) => ({
+      time: 1000 + i * 100,
+      file: 'main',
+      rows: [{ latex: `y=x+${i}`, color: '#399ee6' }],
+      view: { cx: 0, cy: 0, scale: 50 },
+    }));
+    const encoded = encodeHistory(history);
+    const decoded = decodeHistory(encoded);
+    expect(decoded.length).toBe(650);
+    expect(decoded[0]).toEqual(history[0]);
+    expect(decoded[649]).toEqual(history[649]);
+
+    const parsed = parseProject(JSON.stringify({ ...newProject(), history: encoded }));
+    expect(parsed.history.length).toBe(650);
+  });
+
   it('標準ライブラリの全関数がエラーなく計算できる', () => {
     const prelude = { name: PRELUDE, rows: PRELUDE_ROWS() };
     const evalOne = (latex: string) => {

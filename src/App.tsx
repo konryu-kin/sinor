@@ -27,11 +27,13 @@ import { Throughput } from './timeOrder';
 import { initUndo, record, redo, undo, whereChanged } from './undo';
 import { usePrefersDark } from './usePrefersDark';
 import {
+  clearHistoryFromIdb,
   DEFAULT_T_END,
   DEFAULT_T_MAX,
   downloadProject,
   fileBase,
-  HISTORY_LIMIT,
+  hasHistoryInIdb,
+  loadHistoryFromIdb,
   loadProject,
   newId,
   PALETTE,
@@ -81,6 +83,20 @@ export function App() {
   const exportFocusSeq = useRef(0);
   const exportHintTimer = useRef<number | null>(null);
   const [history, setHistory] = useState<Snapshot[]>(initial.history);
+  // localStorage 容量超過で履歴が IndexedDB に退避されている場合は、読み込み完了まで上書き保存しない
+  const historyReadyRef = useRef(!hasHistoryInIdb());
+  useEffect(() => {
+    if (historyReadyRef.current) return;
+    let cancelled = false;
+    loadHistoryFromIdb().then((loaded) => {
+      if (cancelled) return;
+      historyReadyRef.current = true;
+      if (loaded.length > 0) setHistory((cur) => [...loaded, ...cur]);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
   const [graph, setGraph] = useState<GraphStyle>(initial.graph);
   const [step, setStep] = useState(1);
   const [maxDepth, setMaxDepth] = useState(DEFAULT_MAX_DEPTH);
@@ -350,6 +366,7 @@ export function App() {
 
   // 少し間をおいて自動保存
   useEffect(() => {
+    if (!historyReadyRef.current) return;
     const id = setTimeout(
       () => saveProject({ format: 'sinor', version: 2, name, files, active, view, history, graph, tMax, ...(tMaxExpr ? { tMaxExpr } : {}), tEnd, ...(media.length > 0 ? { media } : {}), ...(hasCustomLimits ? { limits } : {}), ...(curveSteps !== 1500 ? { curveSteps } : {}) }),
       300,
@@ -426,7 +443,7 @@ export function App() {
         const last = h[h.length - 1];
         const sameView = last?.view && last.view.cx === view.cx && last.view.cy === view.cy && last.view.scale === view.scale;
         if (last && last.file === active && sameView && JSON.stringify(last.rows) === JSON.stringify(rowsSnap)) return h;
-        return [...h, { time: Date.now(), file: active, rows: rowsSnap, view }].slice(-HISTORY_LIMIT);
+        return [...h, { time: Date.now(), file: active, rows: rowsSnap, view }];
       });
     }, 2000);
     return () => clearTimeout(id);
@@ -1167,6 +1184,8 @@ export function App() {
       setView(p.view);
       const activeLoaded = p.files.find((x) => x.name === p.active);
       setView3d(activeLoaded?.view3d ?? DEFAULT_VIEW_3D);
+      historyReadyRef.current = true;
+      void clearHistoryFromIdb();
       setHistory(p.history);
       setGraph(p.graph);
       setTMax(p.tMax);
@@ -1215,6 +1234,8 @@ export function App() {
     setFiles(nextFiles);
     setActive('main');
     setView(DEFAULT_VIEW);
+    historyReadyRef.current = true;
+    void clearHistoryFromIdb();
     setHistory([]);
     setGraph(DEFAULT_GRAPH_STYLE);
     setTMax(DEFAULT_T_MAX);
